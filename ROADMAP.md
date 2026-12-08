@@ -77,7 +77,7 @@
 
 ### F3 — Каналы 2.0
 
-- [x] **FOUNDATION / SOURCE (R2):** [ChannelFeed](https://github.com/rafaelisraelyan/grchat_client/blob/fb5188ba4c2ecf9d5755091de01c180086c66423/lib/src/chat/widgets/channel_feed.dart), [ChatRepository](https://github.com/rafaelisraelyan/grchat_client/blob/fb5188ba4c2ecf9d5755091de01c180086c66423/lib/src/chat/chat_repository.dart), [CommunityService](https://github.com/rafaelisraelyan/grchat-server/blob/e188fec275db04e668696f5acb2851b86fe8062a/src/main/java/com/grchat/server/community/CommunityService.java), [V7](https://github.com/rafaelisraelyan/grchat-server/blob/e188fec275db04e668696f5acb2851b86fe8062a/src/main/resources/db/migration/V7__broadcast_channels.sql) — standalone broadcast, подписки, публикации и права owner/admin/member. Не реализовывать повторно.
+- [x] **FOUNDATION / SOURCE (R2):** [channel_feed.dart](https://github.com/rafaelisraelyan/grchat_client/blob/fb5188ba4c2ecf9d5755091de01c180086c66423/lib/src/chat/widgets/channel_feed.dart), [ChatRepository](https://github.com/rafaelisraelyan/grchat_client/blob/fb5188ba4c2ecf9d5755091de01c180086c66423/lib/src/chat/chat_repository.dart), [CommunityService](https://github.com/rafaelisraelyan/grchat-server/blob/e188fec275db04e668696f5acb2851b86fe8062a/src/main/java/com/grchat/server/community/CommunityService.java), [V7](https://github.com/rafaelisraelyan/grchat-server/blob/e188fec275db04e668696f5acb2851b86fe8062a/src/main/resources/db/migration/V7__broadcast_channels.sql) — standalone broadcast, подписки, публикации и права owner/admin/member. Не реализовывать повторно.
 - [ ] **F3.1** Реакции и их идемпотентные счётчики; обсуждения post_id с пагинацией и серверной модерацией.
 - [ ] **F3.2** Семантика просмотров, приватность, закрепления, улучшенный header и post composer; интеграция F1/F2.
 - [ ] **F3.3** Черновики, серверные отложенные публикации с устойчивостью после рестарта, настройки уведомлений и unread state.
@@ -256,11 +256,11 @@
 
 **Принцип:** для беты не обязателен идеальный ICE restart во всех сетях, но обязательно отсутствие зависших звонков, потери управления, неправомерного восстановления и утечек устройств. Если восстановление не удалось — корректное завершение.
 
-- [ ] **CALL-01** Завершить и интегрировать с regression gate локальные Stage 2A/2B, проверить server call ownership, authorisation `call_resume`, TCP/TLS reconnect, 10-секундный grace, multi-device и session reset.
-- [ ] **CALL-02** Stage 2C: после R5.3 провести native glare-control (renegotiation без glare → одновременные offers → проверка RTP). **Не интегрировать непрошедший Perfect Negotiation.** Если rollback продолжает губить media, использовать безопасную pre-offer serialization после native доказательства.
-- [ ] **CALL-03** Если ICE restart не готов к бете, ввести fail-safe политику на `ICE disconnected/failed/closed`: нет бесконечного ожидания/шторма, явный статус, корректное завершение и освобождение микрофона/камеры; не запускать restart на закрытом PC. Проверить две GUI-копии и RTP stats на реальных медиоустройствах.
-- [ ] **CALL-04** Stage 2D / LiveKit: устранить userId-scoped `voice.leaveAll(userId)` при disconnect одной из сессий; связать presence с конкретным connection/session, reconnect и roster reconciliation, проверить ghost participants, server mute/limits и границы доступа.
-- [ ] **CALL-05** На двух внешних сетях проверить 1:1 (аудио/видео) и SFU-группу/voice с доступным TURN и публичным LiveKit WSS, освобождение ресурсов после hangup, неуспешный звонок и повторный звонок.
+- [ ] **CALL-01** **CI VERIFIED R2.** Stage 2A/2B, call_resume и reconnect реализованы; закрепить совместимую пару при выпускной интеграции, проверить затронутые контракты при изменениях.
+- [ ] **CALL-02** **LOCAL VERIFIED R3 / R2 native tests.** Perfect Negotiation/renegotiation и native RTP имеют подтверждения; исходный единичный дефект аудио A→B в первом видеозвонке остаётся наблюдением. Адресное расследование при повторении.
+- [ ] **CALL-03** **LOCAL VERIFIED R3 для C1–C7.** Восстановление после отказа TURN подтверждено. Не повторять матрицу; открыты независимая системная проверка освобождения камеры и внешняя сеть.
+- [ ] **CALL-04** **PARTIAL / R2 SOURCE + native verification.** Voice leases, ownership и SFU moderation реализованы; остаётся продуктовый LiveKit-сценарий в двух окнах и внешнее развёртывание.
+- [ ] **CALL-05** Проверить минимальный пилот на двух внешних сетях: TLS/WSS/TURN, 1:1 и SFU, реальная слышимость и корректное завершение. Остальные продуктовые наблюдения вести в backlog по риску.
 
 ## 8. Этап B5 — CI, сборки и запуск закрытой беты (P0)
 
@@ -327,6 +327,7 @@
 5. Параллельно — минимальный пилот закрытой беты после безопасного внешнего deploy, согласованного backup БД+файлов, CI и signed release/rollback. Принятые C1–C7 не повторять без причины.
 
 Связанный серверный план: [Server ROADMAP](https://github.com/rafaelisraelyan/grchat-server/blob/master/ROADMAP.md).
+
 ---
 
 ### Связанные документы
