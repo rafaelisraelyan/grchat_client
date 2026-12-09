@@ -1,0 +1,107 @@
+{
+  "schema_version": "0.1",
+  "status": "design_candidates",
+  "source_date": "2026-12-09",
+  "description": "Палитры из согласованного направления персонализации GRChat. Это исходные визуальные кандидаты, не полный ThemeData и не утверждение окончательной темы по умолчанию.",
+  "presets": [
+    {
+      "id": "black-jade",
+      "name": "Black Jade",
+      "description": "Глубокий нефрит и холодная мята",
+      "mode": "dark",
+      "colors": {
+        "canvas": "#0B1210",
+        "surface": "#101D18",
+        "elevated": "#182A23",
+        "selection": "#294139",
+        "accent": "#9EDEC3",
+        "text": "#E1EEE7"
+      }
+    },
+    {
+      "id": "black-cherry",
+      "name": "Black Cherry",
+      "description": "Чёрная вишня и пыльная роза",
+      "mode": "dark",
+      "colors": {
+        "canvas": "#130D13",
+        "surface": "#1E141E",
+        "elevated": "#2C1E2B",
+        "selection": "#432B40",
+        "accent": "#DBA0BD",
+        "text": "#F0E2E9"
+      }
+    },
+    {
+      "id": "deep-petrol",
+      "name": "Deep Petrol",
+      "description": "Чернильный сине-зелёный и бирюза",
+      "mode": "dark",
+      "colors": {
+        "canvas": "#0B1118",
+        "surface": "#111E28",
+        "elevated": "#192B36",
+        "selection": "#263E4B",
+        "accent": "#8DD5D9",
+        "text": "#E0ECF0"
+      }
+    },
+    {
+      "id": "ember",
+      "name": "Ember",
+      "description": "Тёмный тёплый графит и медь",
+      "mode": "dark",
+      "colors": {
+        "canvas": "#14110F",
+        "surface": "#1E1915",
+        "elevated": "#2B231E",
+        "selection": "#423329",
+        "accent": "#E8B88B",
+        "text": "#F1E7DB"
+      }
+    }
+  ],
+  "constructor_preview": {
+    "id": "graphite-rose-preview",
+    "name": "Graphite Rose",
+    "status": "constructor_preview_candidate",
+    "settings": {
+      "base": "neutral",
+      "darkness_percent": 100,
+      "accent": "#DBA0BD"
+    },
+    "surface_hsl": {
+      "hue": 250,
+      "saturation_percent": 3.84,
+      "lightness_percent": {
+        "canvas": 4,
+        "sidebar": 7,
+        "surface": 9,
+        "elevated": 14
+      }
+    },
+    "colors": {
+      "canvas": "#0A0A0B",
+      "sidebar": "#111113",
+      "surface": "#161618",
+      "elevated": "#232225",
+      "accent": "#DBA0BD"
+    },
+    "note": "Зафиксирован последний выбранный вариант интерактивного конструктора. HEX поверхностей округлены из HSL; остальные семантические токены, включая текст и selection, требуют отдельного проектирования и проверки."
+  },
+  "accent_options": [
+    "#9EDEC3",
+    "#DBA0BD",
+    "#8DD5D9",
+    "#E8B88B",
+    "#AA96F5",
+    "#E5D38B",
+    "#B6C8ED",
+    "#E9E9EF"
+  ],
+  "notes": [
+    "Сохранить оригинальную зелёную тему текущего редизайна как дополнительный кандидат; её точные токены извлечь из фактической экспериментальной сборки, не угадывать.",
+    "Все значения являются исходными ориентирами; проверка контраста, состояний и целостности интерфейса обязательна перед реализацией и продуктовой приёмкой.",
+    "Семантические роли статуса, ошибок, фокуса, текста на акценте и hover/pressed/disabled определяются отдельно; произвольная смена accent не должна их нарушать."
+  ]
+}
