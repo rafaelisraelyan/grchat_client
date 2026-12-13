@@ -1,5 +1,7 @@
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
+import 'package:cryptography/cryptography.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:grchat_client/src/update/update_service.dart';
 
@@ -18,60 +20,163 @@ void main() {
     'Windows update fixtures stage safely and restore a failed launch',
     () async {
       final root = await Directory.systemTemp.createTemp('grchat-r1-updater-');
-      addTearDown(() => root.delete(recursive: true));
+      addTearDown(() async {
+        // The successful fixture must outlive the updater's 4 s startup check.
+        // Windows keeps its EXE and working directory open until it exits.
+        final deadline = DateTime.now().add(const Duration(seconds: 6));
+        while (await root.exists()) {
+          try {
+            await root.delete(recursive: true);
+          } on PathAccessException {
+            if (DateTime.now().isAfter(deadline)) rethrow;
+            await Future<void>.delayed(const Duration(milliseconds: 100));
+          }
+        }
+      });
       String path(String relative) => '${root.path}\\$relative';
+      const install = 'Тест установки';
       const exe = 'grchat_client.exe';
       final fixture = await File(path('fixture.ps1')).writeAsString(r'''
-param($Root)
+param($Root,$Install)
 $ErrorActionPreference = 'Stop'
-$old = Join-Path $Root 'install'
+$old = Join-Path $Root $Install
 $new = Join-Path $Root 'bundle'
 New-Item -ItemType Directory -Path $old, (Join-Path $new 'data\flutter_assets') | Out-Null
 $source = @"
 using System.Reflection;
-[assembly: AssemblyFileVersion("1.0.0.0")]
-[assembly: AssemblyInformationalVersion("1.0.0")]
+[assembly: AssemblyFileVersion("2.0.0.1")]
+[assembly: AssemblyInformationalVersion("2.0.0-beta.1+1")]
 public static class PreviousBuild { public static void Main() {} }
 "@
 Add-Type -TypeDefinition $source -OutputType WindowsApplication -OutputAssembly (Join-Path $old 'grchat_client.exe')
 $source = @"
 using System.Reflection;
-[assembly: AssemblyFileVersion("2.0.0.0")]
-[assembly: AssemblyInformationalVersion("2.0.0")]
+[assembly: AssemblyFileVersion("2.0.0.2")]
+[assembly: AssemblyInformationalVersion("2.0.0-beta.2+2")]
 public static class FailedBuild { public static int Main() { return 9; } }
 "@
 Add-Type -TypeDefinition $source -OutputType WindowsApplication -OutputAssembly (Join-Path $new 'grchat_client.exe')
 Set-Content -LiteralPath (Join-Path $old 'old.marker') -Value 'previous installation'
 Set-Content -LiteralPath (Join-Path $new 'flutter_windows.dll') -Value 'fixture'
 Set-Content -LiteralPath (Join-Path $new 'data\icudtl.dat') -Value 'fixture'
+Set-Content -LiteralPath (Join-Path $new 'data\app.so') -Value 'fixture'
 Set-Content -LiteralPath (Join-Path $new 'data\flutter_assets\fixture') -Value 'fixture'
-New-Item -ItemType Directory -Path (Join-Path $Root 'valid'), (Join-Path $Root 'missing'), (Join-Path $Root 'corrupt') | Out-Null
+foreach ($attempt in @('valid', 'missing', 'corrupt', 'mismatch', 'cancel', 'interrupted', 'tampered', 'beta', 'stable')) {
+  New-Item -ItemType Directory -Path (Join-Path $Root $attempt) | Out-Null
+}
 Compress-Archive -Path (Join-Path $new '*') -DestinationPath (Join-Path $Root 'valid\update.zip')
+foreach ($attempt in @('mismatch', 'cancel', 'interrupted', 'tampered')) {
+  Copy-Item -LiteralPath (Join-Path $Root 'valid\update.zip') -Destination (Join-Path $Root "$attempt\update.zip")
+}
 Compress-Archive -Path (Join-Path $new 'data') -DestinationPath (Join-Path $Root 'missing\update.zip')
 Set-Content -LiteralPath (Join-Path $Root 'corrupt\update.zip') -Value 'not an archive'
+$source = @"
+using System.Reflection;
+[assembly: AssemblyFileVersion("2.0.0.2")]
+[assembly: AssemblyInformationalVersion("2.0.0-beta.2+2")]
+public static class BetaBuild { public static void Main() { System.Threading.Thread.Sleep(5000); } }
+"@
+$runner = Join-Path $new 'grchat_client.exe'
+Remove-Item -LiteralPath $runner
+Add-Type -TypeDefinition $source -OutputType WindowsApplication -OutputAssembly $runner
+Compress-Archive -Path (Join-Path $new '*') -DestinationPath (Join-Path $Root 'beta\update.zip')
+$source = $source.Replace('2.0.0.2', '2.0.0.3').Replace('2.0.0-beta.2+2', '2.0.0+3').Replace('BetaBuild', 'StableBuild')
+Remove-Item -LiteralPath $runner
+Add-Type -TypeDefinition $source -OutputType WindowsApplication -OutputAssembly $runner
+Compress-Archive -Path (Join-Path $new '*') -DestinationPath (Join-Path $Root 'stable\update.zip')
 ''');
-      final setup = await powerShell(fixture.path, [root.path]);
+      final setup = await powerShell(fixture.path, [root.path, install]);
       expect(setup.exitCode, 0, reason: '${setup.stderr}');
-      Future<String> updater(String id, {String version = '2.0.0'}) async {
+      final signing = Ed25519();
+      final key = await signing.newKeyPair();
+      final public = (await key.extractPublicKey()).bytes;
+      Future<String> updater(
+        String id, {
+        String version = '2.0.0-beta.2+2',
+        String installed = '2.0.0-beta.1+1',
+      }) async {
         final script = File(path('$id\\apply.ps1'));
-        await script.writeAsString(
-          UpdateCenter.buildApplyScript(
-            pid: 2147483647,
-            zipPath: path('$id\\update.zip'),
-            dir: path('install'),
-            exe: path('install\\$exe'),
-            log: path('$id\\apply.log'),
-            version: version,
-          ),
+        final zip = File(path('$id\\update.zip'));
+        final bytes = await zip.readAsBytes();
+        final signature = (await signing.sign(bytes, keyPair: key)).bytes;
+        final digest = await UpdateCenter.verifyArchive(
+          zip,
+          size: bytes.length,
+          signature: signature,
+          publicKey: public,
+          sha256Sidecar: sha256.convert(bytes).toString(),
         );
+        expect(digest, isNotNull, reason: id);
+        final body = UpdateCenter.buildApplyScript(
+          pid: 2147483647,
+          zipPath: zip.path,
+          dir: path(install),
+          exe: path('$install\\$exe'),
+          log: path('$id\\apply.log'),
+          version: version,
+          installedVersion: installed,
+          archiveSha256: digest!,
+        );
+        await script.writeAsString('\uFEFF$body');
         return script.path;
+      }
+
+      final previous = File(path('$install\\old.marker'));
+      Future<void> runCheck(
+        String script,
+        List<String> options,
+        int code,
+      ) async {
+        final result = await powerShell(script, options);
+        final log = File.fromUri(File(script).parent.uri.resolve('apply.log'));
+        final contents = await log.exists() ? await log.readAsString() : '';
+        expect(
+          result.exitCode,
+          code,
+          reason: '$script $options\n${result.stderr}\n$contents',
+        );
       }
 
       for (final id in ['missing', 'corrupt']) {
         final rejected = await powerShell(await updater(id), ['-StageOnly']);
-        expect(rejected.exitCode, 1, reason: id);
-        expect(File(path('install\\old.marker')).existsSync(), isTrue);
+        expect(rejected.exitCode, 1, reason: '$id ${rejected.stderr}');
+        expect(previous.existsSync(), isTrue);
+        expect(
+          Directory(path('$install.grchat-stage-$id')).existsSync(),
+          isFalse,
+        );
       }
+      final mismatch = await updater('mismatch', version: '2.0.0-beta.3+2');
+      expect((await powerShell(mismatch, ['-StageOnly'])).exitCode, 1);
+      expect(previous.existsSync(), isTrue);
+
+      final cancel = await updater('cancel');
+      await runCheck(cancel, ['-StageOnly'], 0);
+      await runCheck(cancel, ['-DiscardStage'], 0);
+      expect(
+        Directory(path('$install.grchat-stage-cancel')).existsSync(),
+        isFalse,
+      );
+      expect(previous.existsSync(), isTrue);
+
+      final tampered = await updater('tampered');
+      await runCheck(tampered, ['-StageOnly'], 0);
+      await File(path('$install.grchat-stage-tampered\\data\\app.so'))
+          .writeAsString('changed');
+      expect((await powerShell(tampered, [])).exitCode, 1);
+      expect(previous.existsSync(), isTrue);
+
+      final interrupted = await updater('interrupted');
+      await runCheck(interrupted, ['-StageOnly'], 0);
+      // Reproduce the observable state between directory moves after a process
+      // stop. Recovery uses only the saved backup and the known identity.
+      await Directory(path(install))
+          .rename(path('$install.grchat-backup-interrupted'));
+      expect(previous.existsSync(), isFalse);
+      await runCheck(interrupted, ['-Recover'], 0);
+      expect(previous.existsSync(), isTrue);
+      await runCheck(interrupted, ['-Recover'], 0);
+
       final valid = await updater('valid');
       expect(
         (await powerShell(valid, ['-StageOnly'])).exitCode,
@@ -83,33 +188,81 @@ Set-Content -LiteralPath (Join-Path $Root 'corrupt\update.zip') -Value 'not an a
         1,
         reason: 'same attempt may not overwrite the validated stage',
       );
-      expect(File(path('install\\old.marker')).existsSync(), isTrue);
-      final blockedBackup = await Directory(path('install.grchat-backup-valid'))
-          .create();
+      expect(previous.existsSync(), isTrue);
+      final blockedBackup = await Directory(
+        path('$install.grchat-backup-valid'),
+      ).create();
       final blocked = await powerShell(valid, []);
       expect(
         blocked.exitCode,
         1,
         reason: 'activation cannot overwrite a backup',
       );
-      expect(File(path('install\\old.marker')).existsSync(), isTrue);
+      expect(previous.existsSync(), isTrue);
       expect(
-        File(path('install.grchat-stage-valid\\$exe')).existsSync(),
+        File(path('$install.grchat-stage-valid\\$exe')).existsSync(),
         isTrue,
       );
       await blockedBackup.delete();
 
       final launched = await powerShell(valid, []);
       expect(launched.exitCode, 1);
-      expect(File(path('install\\old.marker')).existsSync(), isTrue);
+      expect(previous.existsSync(), isTrue);
       expect(
-        File(path('install.grchat-failed-valid\\$exe')).existsSync(),
+        File(path('$install.grchat-failed-valid\\$exe')).existsSync(),
         isTrue,
       );
       expect(
         File(path('valid\\apply.log')).readAsStringSync(),
         contains('ROLLBACK restored previous directory'),
       );
+
+      final profileMarker = await File(path('profile.marker'))
+          .writeAsString('synthetic profile');
+      final beta = await updater('beta');
+      await runCheck(beta, ['-StageOnly'], 0);
+      await runCheck(beta, [], 0);
+      expect(
+        File(path('$install.grchat-backup-beta\\old.marker')).existsSync(),
+        isTrue,
+      );
+      expect(
+        File(path('beta\\apply.log')).readAsStringSync(),
+        contains('OK retained previous version'),
+      );
+      final stable = await updater(
+        'stable',
+        version: '2.0.0+3',
+        installed: '2.0.0-beta.2+2',
+      );
+      await runCheck(stable, ['-StageOnly'], 0);
+      await runCheck(stable, [], 0);
+      expect(
+        File(path('stable\\apply.log')).readAsStringSync(),
+        contains('OK retained previous version'),
+      );
+      expect(await profileMarker.readAsString(), 'synthetic profile');
+
+      final launcherDir = await Directory(path('Путь со скриптом')).create();
+      final launcher = File.fromUri(launcherDir.uri.resolve('start test.ps1'));
+      final launchedMarker = File.fromUri(
+        launcherDir.uri.resolve('launched.txt'),
+      );
+      await launcher.writeAsString(
+        r"[IO.File]::WriteAllText((Join-Path $PSScriptRoot 'launched.txt'), 'started')",
+      );
+      final cmd = await Process.start(
+        'cmd.exe',
+        UpdateCenter.updaterArgv(launcher.path),
+        workingDirectory: launcherDir.path,
+      );
+      expect(await cmd.exitCode.timeout(const Duration(seconds: 10)), 0);
+      final deadline = DateTime.now().add(const Duration(seconds: 10));
+      while (!await launchedMarker.exists() &&
+          DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+      expect(await launchedMarker.readAsString(), 'started');
     },
     skip: !Platform.isWindows,
     timeout: const Timeout(Duration(minutes: 3)),
