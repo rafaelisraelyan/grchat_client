@@ -19,10 +19,23 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: '3.47.6'
-          cache: true
+      - name: Install pinned Flutter for Windows
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'flutter-windows-3.47.6.zip'
+          $sdk = Join-Path $env:RUNNER_TEMP 'flutter'
+          curl.exe --fail --location --retry 3 --silent --show-error --output $archive https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/flutter_windows_3.47.6-stable.zip
+          if ($LASTEXITCODE -ne 0) { throw 'Flutter SDK download failed' }
+          $expected = 'A01BB0D26DE91BC23C97CD9CCFAAD281A612FB8304213FDD5DF1119A09404796'
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expected) {
+            throw 'Unexpected Flutter SDK checksum'
+          }
+          tar.exe -xf $archive -C $env:RUNNER_TEMP
+          if ($LASTEXITCODE -ne 0) { throw 'Flutter SDK extraction failed' }
+          $bin = Join-Path $sdk 'bin'
+          $bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          & (Join-Path $bin 'flutter.bat') --version
+          if ($LASTEXITCODE -ne 0) { throw 'Flutter SDK startup failed' }
       - run: flutter pub get --enforce-lockfile
       - name: Check formatting of changed Dart files
         shell: pwsh
@@ -69,7 +82,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: windows-r2-evidence
+          name: windows-r3-evidence
           path: |
             evidence/flutter-summary.json
             evidence/windows-build.log
