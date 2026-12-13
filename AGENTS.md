@@ -1,11 +1,24 @@
 # Регламент работы над grchat_client
 
+## Работа с кандидатом R3
+
+Для расследования структуры используй CodeGraph в актуальной копии. Сначала
+проверь Git-корень, ветку, HEAD и `codegraph.cmd status`. При наличии локального
+индекса используй `codegraph_explore` с точным `projectPath`. SQL, динамический
+JSONL и FFI проверяй также по исходникам. После изменений выполняй
+`codegraph.cmd sync` и `codegraph.cmd status`. Индексы и локальная Project
+Memory остаются вне Git. Функциональную пару проверяй по точным SHA.
+
+Перед независимым ревью R3 допускается подготовка черновых PR. Сохраняй Java 21,
+JSONL/TLS и экспериментальный статус MLS. Патчи производительности Windows и
+лабораторная смена транспорта рассматриваются отдельно.
+
 ## 1. Команды (проверены на этой машине)
 ```
 dart analyze lib test                       # должен быть «No issues found!»
 C:\src\flutter\bin\flutter.bat test         # сейчас 347/347
 C:\src\flutter\bin\flutter.bat build windows --debug `
-    --dart-define=GRCHAT_DEV_CA=C:\Users\GR\.grchat_dev\grchat_dev.pem
+    --dart-define=GRCHAT_DEV_CA=<профиль-пользователя>/.grchat_dev\grchat_dev.pem
 ```
 Два окна для живой проверки — отдельными `Start-Process` из
 `build\windows\x64\runner\Debug` (не параллельные `flutter run`), логи в
