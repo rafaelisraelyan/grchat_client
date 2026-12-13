@@ -596,6 +596,20 @@ function Get-InstallProcesses {
     Where-Object { $_.Path -eq $entry }
 }
 
+function Wait-ForUpdatedWindow([Diagnostics.Process]$process) {
+  $clock = [Diagnostics.Stopwatch]::StartNew()
+  do {
+    $process.Refresh()
+    if ($process.HasExited) { throw 'Updated application exited during launch' }
+    if ($clock.Elapsed.TotalSeconds -ge 4 -and
+        $process.MainWindowHandle -ne [IntPtr]::Zero) {
+      return
+    }
+    Start-Sleep -Milliseconds 150
+  } while ($clock.Elapsed.TotalSeconds -lt 30)
+  throw 'Updated application did not show a window'
+}
+
 function Remove-OwnedStage {
   if (!(Test-Path -LiteralPath $stage -PathType Container)) { return }
   $stageItem = Get-Item -LiteralPath $stage -Force
@@ -690,7 +704,7 @@ try {
     $moved = $true
     [IO.Directory]::Move($stage, $install)
     $started = Start-Process -FilePath $entry -WorkingDirectory $install -PassThru -ErrorAction Stop
-    if ($started.WaitForExit(4000)) { throw 'Updated application exited during launch' }
+    Wait-ForUpdatedWindow $started
     Write-UpdateLog "OK retained previous version at $backup"
   } catch {
     Write-UpdateLog ('ACTIVATION FAILED ' + $_.Exception.GetType().Name)

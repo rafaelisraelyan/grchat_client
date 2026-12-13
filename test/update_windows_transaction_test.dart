@@ -21,7 +21,7 @@ void main() {
     () async {
       final root = await Directory.systemTemp.createTemp('grchat-r1-updater-');
       addTearDown(() async {
-        // The successful fixture must outlive the updater's 4 s startup check.
+        // The successful fixture leaves its window open across the startup check.
         // Windows keeps its EXE and working directory open until it exits.
         final deadline = DateTime.now().add(const Duration(seconds: 6));
         while (await root.exists()) {
@@ -61,7 +61,7 @@ Set-Content -LiteralPath (Join-Path $new 'flutter_windows.dll') -Value 'fixture'
 Set-Content -LiteralPath (Join-Path $new 'data\icudtl.dat') -Value 'fixture'
 Set-Content -LiteralPath (Join-Path $new 'data\app.so') -Value 'fixture'
 Set-Content -LiteralPath (Join-Path $new 'data\flutter_assets\fixture') -Value 'fixture'
-foreach ($attempt in @('valid', 'missing', 'corrupt', 'mismatch', 'cancel', 'interrupted', 'tampered', 'beta', 'stable')) {
+foreach ($attempt in @('valid', 'missing', 'corrupt', 'mismatch', 'cancel', 'interrupted', 'tampered', 'headless', 'beta', 'stable')) {
   New-Item -ItemType Directory -Path (Join-Path $Root $attempt) | Out-Null
 }
 Compress-Archive -Path (Join-Path $new '*') -DestinationPath (Join-Path $Root 'valid\update.zip')
@@ -74,15 +74,35 @@ $source = @"
 using System.Reflection;
 [assembly: AssemblyFileVersion("2.0.0.2")]
 [assembly: AssemblyInformationalVersion("2.0.0-beta.2+2")]
-public static class BetaBuild { public static void Main() { System.Threading.Thread.Sleep(5000); } }
+public static class HeadlessBuild { public static void Main() { System.Threading.Thread.Sleep(5000); } }
 "@
 $runner = Join-Path $new 'grchat_client.exe'
 Remove-Item -LiteralPath $runner
 Add-Type -TypeDefinition $source -OutputType WindowsApplication -OutputAssembly $runner
+Compress-Archive -Path (Join-Path $new '*') -DestinationPath (Join-Path $Root 'headless\update.zip')
+$source = @"
+using System;
+using System.Reflection;
+using System.Windows.Forms;
+[assembly: AssemblyFileVersion("2.0.0.2")]
+[assembly: AssemblyInformationalVersion("2.0.0-beta.2+2")]
+public static class BetaBuild {
+  [STAThread] public static void Main() {
+    using (var window = new Form { Text = "GRChat Update Fixture" })
+    using (var timer = new Timer { Interval = 6000 }) {
+      timer.Tick += (sender, args) => window.Close();
+      timer.Start();
+      Application.Run(window);
+    }
+  }
+}
+"@
+Remove-Item -LiteralPath $runner
+Add-Type -TypeDefinition $source -ReferencedAssemblies 'System.dll','System.Windows.Forms.dll','System.Drawing.dll' -OutputType WindowsApplication -OutputAssembly $runner
 Compress-Archive -Path (Join-Path $new '*') -DestinationPath (Join-Path $Root 'beta\update.zip')
 $source = $source.Replace('2.0.0.2', '2.0.0.3').Replace('2.0.0-beta.2+2', '2.0.0+3').Replace('BetaBuild', 'StableBuild')
 Remove-Item -LiteralPath $runner
-Add-Type -TypeDefinition $source -OutputType WindowsApplication -OutputAssembly $runner
+Add-Type -TypeDefinition $source -ReferencedAssemblies 'System.dll','System.Windows.Forms.dll','System.Drawing.dll' -OutputType WindowsApplication -OutputAssembly $runner
 Compress-Archive -Path (Join-Path $new '*') -DestinationPath (Join-Path $Root 'stable\update.zip')
 ''');
       final setup = await powerShell(fixture.path, [root.path, install]);
@@ -214,6 +234,15 @@ Compress-Archive -Path (Join-Path $new '*') -DestinationPath (Join-Path $Root 's
       );
       expect(
         File(path('valid\\apply.log')).readAsStringSync(),
+        contains('ROLLBACK restored previous directory'),
+      );
+
+      final headless = await updater('headless');
+      await runCheck(headless, ['-StageOnly'], 0);
+      await runCheck(headless, [], 1);
+      expect(previous.existsSync(), isTrue);
+      expect(
+        File(path('headless\\apply.log')).readAsStringSync(),
         contains('ROLLBACK restored previous directory'),
       );
 
