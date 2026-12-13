@@ -16,6 +16,7 @@ import 'chat_repository.dart';
 import 'community_roster.dart';
 import 'file_api.dart';
 import 'models.dart';
+import 'pending_operations.dart';
 import '../transport/client_request_id.dart';
 
 List<Message> mergeHistoryPage(List<Message> page, List<Message> arrived) {
@@ -218,11 +219,29 @@ class HomeData {
   );
 }
 
+final pendingOperationsProvider = Provider<PendingOperations>(
+  (ref) => const PendingOperations.profile(),
+);
+
 final chatRepositoryProvider = Provider<ChatRepository>((ref) {
   final s = ref.watch(sessionProvider);
   if (s == null) throw StateError('no session');
-  return ChatRepository(ref.watch(connectionProvider), s);
+  return ChatRepository(
+    ref.watch(connectionProvider),
+    s,
+    pending: ref.watch(pendingOperationsProvider),
+  );
 });
+
+final pendingMessagesProvider = FutureProvider.autoDispose
+    .family<List<PendingOperation>, (String?, String?)>((ref, target) {
+      if (ref.watch(sessionProvider) == null) return const [];
+      ref.watch(connStatusProvider);
+      final (channel, dm) = target;
+      return ref
+          .watch(chatRepositoryProvider)
+          .pendingMessages(channelId: channel, dmId: dm);
+    });
 
 final fileApiProvider = Provider<FileApi>((ref) {
   final s = ref.watch(sessionProvider);

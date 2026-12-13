@@ -15,6 +15,8 @@ import '../broadcast_notifications.dart';
 import '../post_repository.dart';
 import '../post_state.dart';
 import '../pending_publication.dart';
+import '../pending_operations.dart';
+import 'pending_message_banner.dart';
 import '../community_channel_access.dart';
 import '../../media/media_cache_provider.dart';
 import 'broadcast_composer.dart';
@@ -174,6 +176,7 @@ class ChatViewState extends ConsumerState<ChatView>
   double? _uploading;
   bool _cancelUpload = false;
   final _sendingText = <String>{};
+  final _pendingText = <String, ({String text, String? reply})>{};
   bool _replySending = false;
   String? _pendingReplyId;
   (String, String, String)? _pendingReply;
@@ -737,6 +740,9 @@ class ChatViewState extends ConsumerState<ChatView>
       });
     }
     ref.listen(homeStateProvider, _watchHistory);
+    ref.listen(sessionProvider, (before, after) {
+      if (before?.userId != after?.userId) _pendingText.clear();
+    });
     ref.listen(homeStateProvider, (before, after) {
       if (before?.messages != after.messages ||
           before?.unread != after.unread ||
@@ -997,6 +1003,7 @@ class ChatViewState extends ConsumerState<ChatView>
   ) => Column(
     mainAxisSize: MainAxisSize.min,
     children: [
+      _pendingSummary(scope),
       const _EditBanner(),
       ListenableBuilder(
         listenable: _inputFocus,
@@ -1061,6 +1068,145 @@ class ChatViewState extends ConsumerState<ChatView>
       ),
     ],
   );
+
+  (String?, String?) _messageTarget(Scope scope) => switch (scope) {
+    DmScope() => (null, scope.thread.id),
+    ChannelScope() => (scope.channel.id, null),
+    _ => (null, null),
+  };
+
+  Widget _pendingSummary(Scope scope) {
+    final items = ref
+        .watch(pendingMessagesProvider(_messageTarget(scope)))
+        .asData
+        ?.value;
+    if (items == null || items.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: PendingMessageBanner(
+        count: items.length,
+        onOpen: () => _openPending(scope, items),
+      ),
+    );
+  }
+
+  void _rememberPendingText(
+    ChatRepository repo,
+    Scope scope,
+    String text,
+    String? reply,
+  ) {
+    final (channel, dm) = _messageTarget(scope);
+    final key = repo.pendingTextIntent(
+      text,
+      channelId: channel,
+      dmId: dm,
+      replyTo: reply,
+    );
+    if (key == null) return;
+    _pendingText.remove(key);
+    _pendingText[key] = (text: text, reply: reply);
+    if (_pendingText.length > 16) _pendingText.remove(_pendingText.keys.first);
+  }
+
+  Future<void> _openPending(Scope scope, List<PendingOperation> items) async {
+    final session = ref.read(sessionProvider);
+    final conn = ref.read(connectionProvider);
+    final endpoint = conn.cacheEndpoint;
+    final target = _messageTarget(scope);
+    final (channel, dm) = target;
+    final repo = ref.read(chatRepositoryProvider);
+    bool current() =>
+        mounted &&
+        ref.read(sessionProvider) == session &&
+        ref.read(connectionProvider) == conn &&
+        conn.cacheEndpoint == endpoint &&
+        ref.read(homeStateProvider).scope?.key == scope.key;
+
+    final reply = ref.read(replyingMessageProvider)?.id;
+    final entered = reply == null ? _input.text.trim() : _input.text;
+    final fromInput =
+        ref.read(editingMessageProvider) == null && entered.isNotEmpty
+        ? repo.pendingTextIntent(
+            entered,
+            channelId: channel,
+            dmId: dm,
+            replyTo: reply,
+          )
+        : null;
+    final choices = {
+      ..._pendingText,
+      ?fromInput: (text: entered, reply: reply),
+    };
+    final action = await showPendingMessages(
+      context,
+      items,
+      (item) => choices.containsKey(item.key),
+    );
+    if (!mounted || action == null || !current()) return;
+    final selected = action.item;
+    try {
+      if (!action.retry) {
+        if (!await confirmForgetPendingMessage(context) || !current()) return;
+        await repo.forgetPendingMessage(selected, channelId: channel, dmId: dm);
+        if (current()) _pendingText.remove(selected.key);
+        return;
+      }
+      final payload = choices[selected.key];
+      if (payload == null || !conn.isOpen) {
+        throw GrchatException('OPERATION_OFFLINE');
+      }
+      final generation = conn.socketGeneration;
+      final ping = await conn.request('ping');
+      if (!current() || generation != conn.socketGeneration) return;
+      if (ping['type'] != 'pong' || ping['message_reply_v'] != 1) {
+        throw GrchatException('OPERATION_OFFLINE');
+      }
+      final before = _input.value;
+      final beforeReply = ref.read(replyingMessageProvider)?.id;
+      await repo.messageAction(
+        'message_send',
+        requestId: selected.id,
+        expectedPendingId: selected.id,
+        channelId: channel,
+        dmId: dm,
+        origin: payload.reply,
+        text: payload.text,
+      );
+      if (!mounted || !current()) return;
+      _pendingText.remove(selected.key);
+      if (_pendingReply == (scope.key, payload.reply, payload.text)) {
+        _pendingReply = null;
+        _pendingReplyId = null;
+      }
+      if (_input.value == before &&
+          before.text.trim() == payload.text.trim() &&
+          beforeReply == payload.reply &&
+          ref.read(replyingMessageProvider)?.id == beforeReply &&
+          ref.read(editingMessageProvider) == null) {
+        _input.clear();
+        if (beforeReply != null) {
+          ref.read(replyingMessageProvider.notifier).clear();
+        }
+      }
+      Toast.show(context, 'Отправка подтверждена.');
+    } catch (error) {
+      if (!mounted || !current()) return;
+      Toast.show(context, switch (error is GrchatException
+          ? error.code
+          : null) {
+        'REQUEST_EXPIRED' => 'Срок подтверждения истёк. Проверьте историю.',
+        'NOT_MEMBER' || 'NO_PERMISSION' => 'Доступ к отправке отозван.',
+        'OPERATION_MISSING' =>
+          'Локальная запись уже обработана. Проверьте историю.',
+        'OPERATION_OFFLINE' =>
+          'Дождитесь подключения к серверу с поддержкой подтверждений.',
+        _ => 'Подтверждение пока недоступно. Запись сохранена для повтора.',
+      });
+    } finally {
+      if (mounted) ref.invalidate(pendingMessagesProvider(target));
+    }
+  }
 
   void _onInputChanged() {
     if (_typingSent) return;
@@ -2052,8 +2198,12 @@ class ChatViewState extends ConsumerState<ChatView>
 
   Future<void> _sendText(String draft) async {
     final session = ref.read(sessionProvider);
-    final key = ref.read(homeStateProvider).scope?.key;
-    if (session == null || key == null || !_sendingText.add(key)) return;
+    final scope = ref.read(homeStateProvider).scope;
+    if (session == null || scope == null || !_sendingText.add(scope.key)) {
+      return;
+    }
+    final key = scope.key;
+    final repo = ref.read(chatRepositoryProvider);
     try {
       await ref.read(homeStateProvider.notifier).send(draft);
       if (!mounted || ref.read(sessionProvider) != session) return;
@@ -2068,6 +2218,9 @@ class ChatViewState extends ConsumerState<ChatView>
         _draftsByScope.remove(key);
       }
     } catch (error) {
+      if (mounted && ref.read(sessionProvider) == session) {
+        _rememberPendingText(repo, scope, draft.trim(), null);
+      }
       if (!mounted ||
           ref.read(sessionProvider) != session ||
           ref.read(homeStateProvider).scope?.key != key) {
@@ -2075,6 +2228,10 @@ class ChatViewState extends ConsumerState<ChatView>
       }
       final code = error is GrchatException ? error.code : null;
       Toast.show(context, switch (code) {
+        'BATCH_NOT_SAVED' =>
+          'Не удалось сохранить подтверждение отправки на этом устройстве.',
+        'OPERATION_LIMIT' =>
+          'Слишком много незавершённых отправок. Разберите сохранённые записи.',
         'REQUEST_EXPIRED' =>
           'Срок подтверждения истёк. Проверьте историю. Повтор остановлен.',
         'BAD_TEXT' || 'NOT_MEMBER' || 'NO_PERMISSION' || 'RATE_LIMITED' =>
@@ -2083,6 +2240,9 @@ class ChatViewState extends ConsumerState<ChatView>
       });
     } finally {
       _sendingText.remove(key);
+      if (mounted) {
+        ref.invalidate(pendingMessagesProvider(_messageTarget(scope)));
+      }
     }
   }
 
@@ -2091,6 +2251,7 @@ class ChatViewState extends ConsumerState<ChatView>
     final scope = ref.read(homeStateProvider).scope;
     final session = ref.read(sessionProvider);
     if (scope == null || session == null) return;
+    final repo = ref.read(chatRepositoryProvider);
     final key = (scope.key, original.id, text);
     if (_pendingReply != key) {
       _pendingReply = key;
@@ -2105,16 +2266,14 @@ class ChatViewState extends ConsumerState<ChatView>
           true) {
         throw StateError('unavailable');
       }
-      await ref
-          .read(chatRepositoryProvider)
-          .messageAction(
-            'message_send',
-            requestId: _pendingReplyId!,
-            origin: original.id,
-            text: text,
-            dmId: scope is DmScope ? scope.thread.id : null,
-            channelId: scope is ChannelScope ? scope.channel.id : null,
-          );
+      await repo.messageAction(
+        'message_send',
+        requestId: _pendingReplyId!,
+        origin: original.id,
+        text: text,
+        dmId: scope is DmScope ? scope.thread.id : null,
+        channelId: scope is ChannelScope ? scope.channel.id : null,
+      );
       _pendingReply = null;
       if (!mounted ||
           ref.read(sessionProvider) != session ||
@@ -2127,6 +2286,7 @@ class ChatViewState extends ConsumerState<ChatView>
       ref.read(replyingMessageProvider.notifier).clear();
     } catch (_) {
       if (mounted && ref.read(sessionProvider) == session) {
+        _rememberPendingText(repo, scope, text, original.id);
         Toast.show(
           context,
           'Нет подтверждения ответа. Проверьте историю перед повтором.',
@@ -2134,6 +2294,9 @@ class ChatViewState extends ConsumerState<ChatView>
       }
     } finally {
       _replySending = false;
+      if (mounted) {
+        ref.invalidate(pendingMessagesProvider(_messageTarget(scope)));
+      }
     }
   }
 

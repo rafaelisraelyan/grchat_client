@@ -12,9 +12,14 @@ part 'message_operations.dart';
 
 /// Server API: communities, DMs, messages, members. Token from [Session].
 class ChatRepository {
-  ChatRepository(this._conn, this._session);
+  ChatRepository(
+    this._conn,
+    this._session, {
+    this._pending = const PendingOperations.preferences(),
+  });
   final GrchatConnection _conn;
   final Session _session;
+  final PendingOperations _pending;
 
   Map<String, String> get _auth => {'session_token': _session.token};
 

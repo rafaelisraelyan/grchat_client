@@ -5,6 +5,9 @@ import 'package:grchat_client/src/app/isolated_startup.dart';
 import 'package:grchat_client/src/app/providers.dart';
 import 'package:grchat_client/src/app/theme.dart';
 import 'package:grchat_client/src/auth/auth_repository.dart';
+import 'package:grchat_client/src/chat/chat_repository.dart';
+import 'package:grchat_client/src/chat/home_state.dart';
+import 'package:grchat_client/src/chat/pending_operations.dart';
 import 'package:grchat_client/src/chat/post_repository.dart';
 import 'package:grchat_client/src/settings/account_panel.dart';
 import 'package:grchat_client/src/settings/settings_screen.dart';
@@ -22,7 +25,27 @@ void main() {
     expect(isolatedStartupConnection(), isNull);
     expect(app.read(connectionProvider), isNot(isA<DemoConnection>()));
     expect(app.read(sessionProvider), isNull);
+    expect(
+      app.read(pendingOperationsProvider),
+      same(const PendingOperations.profile()),
+    );
   });
+
+  test(
+    'Demo keeps operation recovery on the synthetic preferences provider',
+    () async {
+      final app = await createDemoContainer(DemoConnection());
+      addTearDown(app.dispose);
+      expect(
+        app.read(pendingOperationsProvider),
+        same(const PendingOperations.preferences()),
+      );
+      expect(
+        await app.read(chatRepositoryProvider).pendingMessages(dmId: 'lena'),
+        isEmpty,
+      );
+    },
+  );
 
   test(
     'welcome, logout, reconnect and a new session keep account state',

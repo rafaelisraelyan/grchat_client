@@ -108,6 +108,43 @@ extension MessageOperations on ChatRepository {
         .toList();
   }
 
+  PendingScope? _pendingScope(String? channelId, String? dmId) {
+    final endpoint = _conn.cacheEndpoint;
+    return endpoint == null
+        ? null
+        : (endpoint, _session.userId, channelId, dmId);
+  }
+
+  Future<List<PendingOperation>> pendingMessages({
+    String? channelId,
+    String? dmId,
+  }) async {
+    final scope = _pendingScope(channelId, dmId);
+    return scope == null ? const [] : _pending.entries(scope);
+  }
+
+  String? pendingTextIntent(
+    String text, {
+    String? channelId,
+    String? dmId,
+    String? replyTo,
+  }) {
+    final scope = _pendingScope(channelId, dmId);
+    return scope == null
+        ? null
+        : _pending.intentKey(scope, 'message_send', replyTo, text);
+  }
+
+  Future<void> forgetPendingMessage(
+    PendingOperation operation, {
+    String? channelId,
+    String? dmId,
+  }) async {
+    final scope = _pendingScope(channelId, dmId);
+    if (scope == null) throw GrchatException('OPERATION_MISSING');
+    await _pending.forget(scope, operation);
+  }
+
   Future<Map<String, dynamic>> messageAction(
     String action, {
     required String requestId,
@@ -117,6 +154,7 @@ extension MessageOperations on ChatRepository {
     String? origin,
     String? reaction,
     bool legacyPlainText = false,
+    String? expectedPendingId,
   }) async {
     if (legacyPlainText && (action != 'message_send' || origin != null)) {
       throw ArgumentError('Legacy compatibility is limited to plain messages');
@@ -148,12 +186,15 @@ extension MessageOperations on ChatRepository {
 
     final result = action == 'message_react'
         ? await send(requestId)
-        : await PendingOperations.run(
-            endpoint: _conn.cacheEndpoint,
-            identity: [_session.userId, action, channelId, dmId, origin, text],
+        : await _pending.run(
+            scope: _pendingScope(channelId, dmId),
+            action: action,
+            origin: origin,
+            text: text,
             proposed: requestId,
             legacy: legacyPlainText,
             send: send,
+            expected: expectedPendingId,
           );
     _throwIfError(result);
     return result;

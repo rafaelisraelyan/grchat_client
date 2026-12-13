@@ -1,11 +1,13 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:grchat_client/src/auth/auth_repository.dart';
 import 'package:grchat_client/src/chat/chat_repository.dart';
 import 'package:grchat_client/src/chat/file_api.dart';
+import 'package:grchat_client/src/chat/pending_operations.dart';
 import 'package:grchat_client/src/transport/grchat_connection.dart';
 
 class _Peer extends GrchatConnection {
@@ -117,6 +119,144 @@ void main() {
       },
     );
   }
+  test(
+    'profile journal imports existing IDs and isolates reconnect recovery',
+    () async {
+      final directory = await Directory.systemTemp.createTemp(
+        'grchat-pending-',
+      );
+      addTearDown(() => directory.delete(recursive: true));
+      final old = _Peer()..lose = true;
+      await expectLater(
+        ChatRepository(old, session).messageAction(
+          'message_send',
+          requestId: 'original',
+          dmId: 'private-room',
+          text: 'private-first-message',
+        ),
+        throwsA(isA<TimeoutException>()),
+      );
+      final store = PendingOperations.profile(() async => directory);
+      final peer = _Peer()..lose = true;
+      final repo = ChatRepository(peer, session, pending: store);
+      Future<void> send(String text, String id, {String? expected}) =>
+          repo.messageAction(
+            'message_send',
+            requestId: id,
+            dmId: 'private-room',
+            text: text,
+            expectedPendingId: expected,
+          );
+      await expectLater(
+        send('private-first-message', 'replacement'),
+        throwsA(isA<TimeoutException>()),
+      );
+      expect(peer.requestId, 'original');
+      final pending = (await repo.pendingMessages(dmId: 'private-room')).single;
+      expect(pending.id, 'original');
+      expect(await repo.pendingMessages(dmId: 'other-room'), isEmpty);
+      final outsider = ChatRepository(
+        peer,
+        Session(userId: 'other-account', nick: 'Other', token: 'other-private'),
+        pending: store,
+      );
+      expect(await outsider.pendingMessages(dmId: 'private-room'), isEmpty);
+      await expectLater(
+        outsider.forgetPendingMessage(pending, dmId: 'private-room'),
+        throwsA(
+          isA<GrchatException>().having(
+            (e) => e.code,
+            'code',
+            'OPERATION_MISSING',
+          ),
+        ),
+      );
+      final saved = await File(
+        '${directory.path}/pending-operations/journal.json',
+      ).readAsString();
+      for (final literal in [
+        'loopback.invalid',
+        'private-room',
+        'private-first-message',
+        'user-id',
+        'session-secret',
+      ]) {
+        expect(saved, isNot(contains(literal)));
+      }
+      peer.lose = false;
+      await send('private-first-message', 'new', expected: pending.id);
+      expect(peer.requestId, 'original');
+      expect(await repo.pendingMessages(dmId: 'private-room'), isEmpty);
+      await expectLater(
+        send('private-first-message', 'never-send', expected: pending.id),
+        throwsA(
+          isA<GrchatException>().having(
+            (e) => e.code,
+            'code',
+            'OPERATION_MISSING',
+          ),
+        ),
+      );
+      expect(peer.calls, ['message_send', 'message_send']);
+    },
+  );
+
+  test('journal protects an in-flight receipt and retains revoked or expired retries', () async {
+    final directory = await Directory.systemTemp.createTemp('grchat-pending-');
+    addTearDown(() => directory.delete(recursive: true));
+    final store = PendingOperations.profile(() async => directory);
+    const scope = ('loopback.invalid:100', 'user-id', null, 'chat');
+    final held = Completer<void>();
+    final outcome = Completer<Map<String, dynamic>>();
+    Future<Map<String, dynamic>> send(
+      String? expected,
+      Future<Map<String, dynamic>> Function(String) action,
+    ) => store.run(
+      scope: scope,
+      action: 'message_send',
+      origin: null,
+      text: 'private text',
+      proposed: 'stored-id',
+      expected: expected,
+      send: action,
+    );
+    Matcher code(String value) =>
+        throwsA(isA<GrchatException>().having((e) => e.code, 'code', value));
+    final first = send(null, (id) {
+      expect(id, 'stored-id');
+      held.complete();
+      return outcome.future;
+    });
+    final failure = expectLater(first, throwsA(isA<TimeoutException>()));
+    await held.future;
+    final item = (await store.entries(scope)).single;
+    await expectLater(store.forget(scope, item), code('OPERATION_PENDING'));
+    await expectLater(
+      send(item.id, (_) => throw StateError('must not send')),
+      code('OPERATION_PENDING'),
+    );
+    outcome.completeError(
+      TimeoutException('record committed, response unknown'),
+    );
+    await failure;
+    for (final error in ['NO_PERMISSION', 'REQUEST_EXPIRED']) {
+      expect(
+        await send(item.id, (id) async {
+          expect(id, item.id);
+          return {'type': 'error', 'code': error};
+        }),
+        {'type': 'error', 'code': error},
+      );
+      expect((await store.entries(scope)).single.id, item.id);
+    }
+    await store.forget(scope, item);
+    expect(await store.entries(scope), isEmpty);
+    await expectLater(
+      send(item.id, (_) => throw StateError('must not send')),
+      code('OPERATION_MISSING'),
+    );
+  });
+
   test('single commit is confirmed after restart without another offer, with explicit lost and expired outcomes', () async {
     Future<void> send(_Peer peer, {bool reliable = true}) =>
         FileApi(peer, session, recovery: () => reliable).uploadFiles(

@@ -892,6 +892,10 @@ class AtlasEvidence {
         'search.results',
         'collections.list',
         'video.controls',
+        'pending.summary',
+        'pending.manage',
+        'pending.dialog',
+        'pending.retry',
       ])
         id: find.byKey(ValueKey(id)),
       'auth.form': find.byKey(const ValueKey('auth-form')),
@@ -974,6 +978,8 @@ class AtlasEvidence {
           entry.key.endsWith('.confirm') ||
           entry.key.startsWith('appearance.card') ||
           entry.key.startsWith('action.') ||
+          entry.key == 'pending.manage' ||
+          entry.key == 'pending.retry' ||
           entry.key.startsWith('navigation.settings.');
       yield {
         'id': entry.key,

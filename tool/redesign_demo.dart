@@ -11,6 +11,8 @@ import 'package:grchat_client/src/app/appearance.dart';
 import 'package:grchat_client/src/app/providers.dart';
 import 'package:grchat_client/src/auth/auth_screen.dart' show authHintsProvider;
 import 'package:grchat_client/src/call/call_state.dart';
+import 'package:grchat_client/src/chat/home_state.dart';
+import 'package:grchat_client/src/chat/pending_operations.dart';
 import 'package:grchat_client/src/media/media_cache_provider.dart';
 import 'package:grchat_client/src/media/media_disk_cache.dart';
 import 'package:grchat_client/src/voice/voice_state.dart';
@@ -18,8 +20,9 @@ import 'package:grchat_client/src/voice/voice_state.dart';
 import 'redesign_demo_data.dart';
 
 Future<void> main(List<String> args) async {
-  if (!kDebugMode || !Platform.isWindows) {
-    throw UnsupportedError('GRChat demo requires Windows Debug');
+  if (!Platform.isWindows ||
+      (!kDebugMode && !const bool.fromEnvironment('GRCHAT_ATLAS31_DEMO'))) {
+    throw UnsupportedError('GRChat demo needs an explicit Windows demo build');
   }
   WidgetsFlutterBinding.ensureInitialized();
   // Demo state is independent of the installed app and its account.
@@ -77,6 +80,9 @@ Future<ProviderContainer> createDemoContainer(
       appearancePreferencesProvider.overrideWithValue(preferences),
       callStateProvider.overrideWith(DemoCalls.new),
       voiceSessionProvider.overrideWith(DemoVoice.new),
+      pendingOperationsProvider.overrideWithValue(
+        const PendingOperations.preferences(),
+      ),
       mediaDiskCacheProvider.overrideWith((ref) {
         Directory? root;
         return MediaDiskCache(
