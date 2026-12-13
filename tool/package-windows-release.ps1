@@ -56,10 +56,22 @@ try {
         $required = @(
             'grchat_client.exe', 'flutter_windows.dll', 'camera_windows_plugin.dll',
             'flutter_webrtc_plugin.dll', 'libwebrtc.dll', 'livekit_client_plugin.dll',
-            'dartjni.dll', 'openmls_frb.dll', 'data/app.so', 'data/icudtl.dat',
+            'openmls_frb.dll', 'data/app.so', 'data/icudtl.dat',
             'data/flutter_assets/AssetManifest.bin', 'data/flutter_assets/NOTICES.Z',
             'OPENMLS_LICENSE.txt', 'OPENMLS_THIRD_PARTY_NOTICES.txt', 'OPENMLS_SOURCES.md'
         )
+        $nativeManifest = Get-Content -LiteralPath (Join-Path $bundle 'data/flutter_assets/NativeAssetsManifest.json') -Raw | ConvertFrom-Json
+        $assets = $nativeManifest.'native-assets'.windows_x64.PSObject.Properties
+        foreach ($asset in $assets) {
+            $location = $asset.Value
+            if ($location[0] -eq 'absolute') {
+                $dll = $location[1]
+                if (!$dll -or [IO.Path]::GetFileName($dll) -ne $dll) {
+                    throw "Unexpected Windows native asset location for $($asset.Name)"
+                }
+                $required += $dll
+            }
+        }
         if ($demo) { $required += @('demo-media/route.mp4', 'demo-media/radio.m4a') }
         foreach ($path in $required) {
             $item = Get-Item -LiteralPath (Join-Path $bundle $path)

@@ -9,11 +9,17 @@ import 'package:integration_test/integration_test.dart';
 import 'package:livekit_client/livekit_client.dart' as lk;
 
 import 'package:grchat_client/src/app/providers.dart';
+import 'package:grchat_client/src/auth/auth_repository.dart';
+import 'package:grchat_client/src/call/media_session.dart';
+import 'package:grchat_client/src/transport/grchat_connection.dart';
 import 'package:grchat_client/src/voice/voice_state.dart';
 
 import 'media_fixture.dart';
 
 const _fixtureRoot = String.fromEnvironment('GRCHAT_FEATURE_FIXTURE');
+const _reconnectFixture = bool.fromEnvironment(
+  'GRCHAT_VOICE_RECONNECT_FIXTURE',
+);
 
 class _FixtureTrust extends HttpOverrides {
   _FixtureTrust(this.trust);
@@ -27,6 +33,191 @@ class _FixtureTrust extends HttpOverrides {
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+
+  test(
+    'R3.1 production coordinator rooms recover and leave after active revoke',
+    () async {
+      final fixture = jsonDecode(
+        await File('$_fixtureRoot/ready.json').readAsString(),
+      ) as Map<String, dynamic>;
+      final ports = fixture['ports'] as Map<String, dynamic>;
+      final suffix = Random.secure().nextInt(0xffffff).toRadixString(16);
+      final owner = await openMediaFixtureAccount(
+        fixture,
+        ports['A'] as int,
+        'voice_owner_$suffix',
+      );
+      addTearDown(owner.dispose);
+      final member = await openMediaFixtureAccount(
+        fixture,
+        ports['B'] as int,
+        'voice_member_$suffix',
+      );
+      addTearDown(member.dispose);
+      final previous = HttpOverrides.current;
+      HttpOverrides.global = _FixtureTrust(
+        SecurityContext(withTrustedRoots: false)
+          ..setTrustedCertificates(fixture['mediaCa'] as String),
+      );
+      addTearDown(() => HttpOverrides.global = previous);
+
+      final ping = await owner.read(connectionProvider).request('ping');
+      expect(ping['community_voice_acl_v'], 1);
+      final community = await _ok(owner, 'create_community', {
+        'name': 'Проверка голосовой комнаты R3.1',
+        'alias': 'voice_r31_$suffix',
+      });
+      final communityId = community['community_id'] as String;
+      final created = await _ok(owner, 'create_channel', {
+        'community_id': communityId,
+        'channel_type': 'voice',
+        'name': 'Комната синхронизации',
+      });
+      final channelId = created['channel_id'] as String;
+      final invite = await _ok(owner, 'create_invite', {
+        'community_id': communityId,
+      });
+      await _ok(member, 'join_by_invite', {'code': invite['code']});
+
+      for (final client in [owner, member]) {
+        // HomeScreen starts the signaling roster listener on a real login.
+        client.read(voiceStateProvider.notifier).ensureListening();
+        // Keep the call overlay's subscriptions live without mounting UI.
+        addTearDown(client.listen(voiceSessionProvider, (_, _) {}).close);
+        addTearDown(client.listen(connStatusProvider, (_, _) {}).close);
+        final voice = client.read(voiceSessionProvider.notifier);
+        final coordinator = client.read(mediaCoordinatorProvider.notifier);
+        addTearDown(voice.leave);
+        expect(coordinator.requestSlot('fixture voice'), SessionRequest.free);
+        final started = await coordinator.switchStart(
+          () => voice.join(channelId: channelId, title: 'Комната'),
+          'fixture voice',
+        );
+        expect(started, SwitchResult.switched);
+        expect(coordinator.activeMedia()?.kind, MediaSessionKind.voice);
+        expect(client.read(voiceSessionProvider)?.muted, isTrue);
+      }
+      final ownerState = owner.read(voiceSessionProvider.notifier);
+      final memberState = member.read(voiceSessionProvider.notifier);
+      final userId = member.read(sessionProvider)!.userId;
+      await _waitUntil(
+        'both clients see a connected voice peer',
+        () => [owner, member].every(
+          (client) => client
+              .read(voiceSessionProvider)!
+              .peers
+              .any((peer) => !peer.self),
+        ),
+      );
+
+      await ownerState.serverMute(
+        channelId: channelId,
+        userId: userId,
+        muted: true,
+      );
+      await _waitUntil(
+        'member observes moderator microphone lock',
+        () => member.read(voiceSessionProvider)?.serverMutedMe == true,
+      );
+      await expectLater(
+        memberState.toggleMute(),
+        throwsA(
+          isA<GrchatException>().having(
+            (error) => error.code,
+            'code',
+            'MUTED_BY_SERVER',
+          ),
+        ),
+      );
+      await ownerState.serverMute(
+        channelId: channelId,
+        userId: userId,
+        muted: false,
+      );
+      await _waitUntil(
+        'member observes release of microphone lock but stays muted',
+        () =>
+            member.read(voiceSessionProvider)?.serverMutedMe == false &&
+            member.read(voiceSessionProvider)?.muted == true,
+      );
+      // ignore: avoid_print
+      print(
+        'VOICE-R31 two production rooms joined muted; moderator lock/unlock observed',
+      );
+
+      final connection = member.read(connectionProvider);
+      final before = connection.socketGeneration;
+      // Drop only the member's loopback JSONL connection. LiveKit stays up.
+      await File('$_fixtureRoot/cut-B.txt').writeAsString('1200', flush: true);
+      await _waitUntil(
+        'member reconnects over a new signaling socket',
+        () =>
+            connection.socketGeneration > before &&
+            member.read(connStatusProvider).value == ConnStatus.connected,
+      );
+      final recovery = member.read(voiceStateProvider.notifier);
+      var admitted = false;
+      for (var attempt = 0; attempt < 30; attempt++) {
+        await recovery.refresh(channelId);
+        // The server issues a token only after the new socket owns the lease.
+        final token = await _raw(member, 'voice_token', {
+          'channel_id': channelId,
+        });
+        admitted = token['token'] is String;
+        if (admitted &&
+            recovery.joinedChannelId == channelId &&
+            member.read(voiceSessionProvider)?.channelId == channelId) {
+          break;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+      expect(admitted, isTrue);
+      expect(recovery.joinedChannelId, channelId);
+      expect(member.read(voiceSessionProvider)?.channelId, channelId);
+      expect(member.read(voiceSessionProvider)?.muted, isTrue);
+      // ignore: avoid_print
+      print(
+        'VOICE-R31 signaling socket changed; room, roster and muted state recovered',
+      );
+
+      final changed = await _ok(owner, 'community_voice_acl_set', {
+        'community_id': communityId,
+        'channel_id': channelId,
+        'voice_level': 'admin',
+      });
+      expect(changed['voice_level'], 'admin');
+      await _waitUntil(
+        'member exits on SFU participant removal',
+        () => member.read(voiceSessionProvider) == null,
+      );
+      final memberCoordinator = member.read(mediaCoordinatorProvider.notifier);
+      expect(memberCoordinator.activeMedia(), isNull);
+      expect(
+        memberCoordinator.requestSlot('fixture voice'),
+        SessionRequest.free,
+      );
+      final denied = await _raw(member, 'voice_token', {
+        'channel_id': channelId,
+      });
+      expect(denied['type'], 'error');
+      final roster = await _raw(member, 'voice_members', {
+        'channel_id': channelId,
+      });
+      expect(roster['type'], 'error');
+      expect(owner.read(voiceSessionProvider)?.channelId, channelId);
+      await ownerState.leave();
+      expect(
+        owner.read(mediaCoordinatorProvider.notifier).activeMedia(),
+        isNull,
+      );
+      // ignore: avoid_print
+      print(
+        'VOICE-R31 ACL revoke removed member; token and roster denied; both coordinator slots released',
+      );
+    },
+    skip: !Platform.isWindows || _fixtureRoot.isEmpty || !_reconnectFixture,
+    timeout: const Timeout(Duration(minutes: 2)),
+  );
 
   test(
     'CALL-01 joins muted and only publishes after explicit unmute',
