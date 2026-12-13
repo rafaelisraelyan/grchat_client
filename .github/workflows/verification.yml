@@ -15,6 +15,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -62,33 +63,61 @@ jobs:
           $testExit = $LASTEXITCODE
           python tool/check-flutter-r2.py evidence/flutter-events.jsonl evidence/flutter-summary.json
           if ($testExit -ne 0 -or $LASTEXITCODE -ne 0) { throw 'Flutter test gate failed' }
-      - name: Build Windows debug and verify the bundle
-        if: ${{ !cancelled() && (steps.flutter_tests.outcome == 'success' || steps.flutter_tests.outcome == 'failure') }}
+      - name: Build and verify Windows Standard and Demo Release ZIPs
+        if: steps.flutter_tests.outcome == 'success'
         shell: pwsh
         run: |
-          flutter build windows --debug --no-pub *> evidence/windows-build.log
-          if ($LASTEXITCODE -ne 0) { throw 'Windows debug build failed' }
-          $bundle = 'build/windows/x64/runner/Debug'
-          $required = @('grchat_client.exe','flutter_windows.dll','flutter_webrtc_plugin.dll',
-            'libwebrtc.dll','livekit_client_plugin.dll','dartjni.dll','data/icudtl.dat',
-            'data/flutter_assets/AssetManifest.bin')
-          $hashes = foreach ($file in $required) {
-            $path = Join-Path $bundle $file
-            if (!(Test-Path -LiteralPath $path -PathType Leaf) -or (Get-Item $path).Length -eq 0) {
-              throw "Missing Windows bundle file $file"
+          $packages = Join-Path $env:RUNNER_TEMP 'r31-packages'
+          $buildSource = Join-Path $env:RUNNER_TEMP 'r31-source'
+          git -c core.longpaths=true clone --local --no-hardlinks --no-checkout . $buildSource
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to isolate the Release checkout' }
+          git -C $buildSource checkout --detach $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to check out the verified revision' }
+          & (Join-Path $buildSource 'tool/package-windows-release.ps1') -Destination $packages
+          $result = foreach ($flavor in 'Standard', 'Demo') {
+            $zip = Get-ChildItem -LiteralPath $packages -Filter "*-$flavor.zip"
+            $expanded = Join-Path $env:RUNNER_TEMP "GRChat Packaged $flavor"
+            Expand-Archive -LiteralPath $zip.FullName -DestinationPath $expanded
+            $exe = Join-Path $expanded 'grchat_client.exe'
+            $proc = Start-Process -FilePath $exe -WorkingDirectory $expanded -PassThru
+            try {
+              $limit = [DateTime]::UtcNow.AddSeconds(35)
+              $title = ''
+              do {
+                Start-Sleep -Milliseconds 250
+                $proc.Refresh()
+                if ($proc.HasExited) { throw "$flavor exited before first frame, code $($proc.ExitCode)" }
+                $title = $proc.MainWindowTitle
+                $expectedTitle = if ($flavor -eq 'Demo') { 'GRChat · Демонстрация' } else { 'GRChat' }
+              } while ($title -cne $expectedTitle -and [DateTime]::UtcNow -lt $limit)
+              if ($title -cne $expectedTitle) { throw "$flavor did not show the expected window" }
+              [ordered]@{ flavor=$flavor; title=$title; exe_sha256=(Get-FileHash -LiteralPath $exe).Hash }
+            } finally {
+              if (!$proc.HasExited) { Stop-Process -InputObject $proc }
+              $proc.Dispose()
             }
-            [ordered]@{path=$file; sha256=(Get-FileHash $path -Algorithm SHA256).Hash}
+            Copy-Item -LiteralPath (Join-Path $expanded 'build-manifest.json') -Destination "evidence/$flavor-build-manifest.json"
           }
-          $hashes | ConvertTo-Json | Set-Content -Encoding utf8 evidence/windows-bundle.json
+          $result | ConvertTo-Json | Set-Content -Encoding utf8 evidence/windows-launch.json
+      - name: Collect package logs and checksums
+        if: always()
+        shell: pwsh
+        run: |
+          $packages = Join-Path $env:RUNNER_TEMP 'r31-packages'
+          if (Test-Path -LiteralPath $packages) {
+            Copy-Item -Path "$packages/*.log", "$packages/*.sha256" -Destination evidence
+          }
       - name: Upload Windows verification evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: windows-r3-evidence
+          name: windows-r31-evidence
           path: |
             evidence/flutter-summary.json
-            evidence/windows-build.log
-            evidence/windows-bundle.json
+            evidence/*-build-manifest.json
+            evidence/windows-launch.json
+            evidence/*.log
+            evidence/*.sha256
 
   dependencies:
     runs-on: ubuntu-24.04

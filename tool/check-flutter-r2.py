@@ -6,7 +6,10 @@ from pathlib import Path
 parser = argparse.ArgumentParser()
 parser.add_argument("events", type=Path)
 parser.add_argument("report", type=Path)
-parser.add_argument("--strict-stage2", action="store_true")
+mode = parser.add_mutually_exclusive_group()
+mode.add_argument("--strict-stage2", action="store_true")
+mode.add_argument("--strict-auth", action="store_true")
+mode.add_argument("--strict-connected", action="store_true")
 args = parser.parse_args()
 
 tests = {}
@@ -67,5 +70,17 @@ if done != [True] or failed:
 if args.strict_stage2:
     if passed != 7 or skipped or len(recovery) != 2:
         raise SystemExit("Strict Stage 2B requires seven passes and two recovery measurements")
+elif args.strict_auth:
+    if passed != 1 or skipped or not any(
+        test["name"].startswith("AUTH-01 register, verify and reset")
+        for test in tests.values()
+    ):
+        raise SystemExit("Strict AUTH-01 requires the connected account scenario to pass")
+elif args.strict_connected:
+    if passed < 796 or skipped or len(recovery) != 2 or not any(
+        test["name"].startswith("AUTH-01 register, verify and reset")
+        for test in tests.values()
+    ):
+        raise SystemExit("Connected verification requires AUTH-01, two recovery measurements and at least 796 passes without skips")
 elif passed < 788 or len(skipped) != 8 or skipped != allowed_skips:
     raise SystemExit("Unexpected Flutter test count or skipped tests")
