@@ -30,7 +30,11 @@ class PendingMessageBanner extends StatelessWidget {
           Expanded(child: Text('Незавершённые отправки · $count')),
           TextButton(
             key: const ValueKey('pending.manage'),
-            style: TextButton.styleFrom(minimumSize: const Size(44, 36)),
+            style: TextButton.styleFrom(
+              minimumSize: const Size(44, 36),
+              visualDensity: VisualDensity.standard,
+              tapTargetSize: MaterialTapTargetSize.padded,
+            ),
             onPressed: onOpen,
             child: const Text('Открыть'),
           ),
@@ -51,8 +55,8 @@ Future<PendingMessageAction?> showPendingMessages(
     title: const Text('Незавершённые отправки'),
     content: SizedBox(
       width: 440,
-      height: (MediaQuery.sizeOf(context).height * .45)
-          .clamp(120, 420)
+      height: (items.length * 116 * MediaQuery.textScalerOf(context).scale(1))
+          .clamp(116, (MediaQuery.sizeOf(context).height * .45).clamp(116, 420))
           .toDouble(),
       child: ListView.separated(
         shrinkWrap: true,
@@ -61,8 +65,9 @@ Future<PendingMessageAction?> showPendingMessages(
         itemBuilder: (context, index) {
           final item = items[index];
           final date = item.since.toLocal();
-          final format = MaterialLocalizations.of(context);
-          final time = format.formatTimeOfDay(TimeOfDay.fromDateTime(date));
+          String two(int number) => number.toString().padLeft(2, '0');
+          final shortDate = '${two(date.day)}.${two(date.month)}.${date.year}';
+          final time = '${two(date.hour)}:${two(date.minute)}';
           final type = switch (item.kind) {
             'forward' => 'Пересылка',
             'reply' => 'Ответ',
@@ -71,7 +76,7 @@ Future<PendingMessageAction?> showPendingMessages(
           return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('$type · ${format.formatCompactDate(date)}, $time'),
+              Text('$type · $shortDate, $time'),
               Text(
                 canRetry(item)
                     ? 'Сервер мог уже принять отправку. Повтор использует ту же операцию.'
@@ -85,7 +90,7 @@ Future<PendingMessageAction?> showPendingMessages(
                     child: const Text('Забыть запись'),
                   ),
                   if (canRetry(item))
-                    TextButton(
+                    FilledButton.tonal(
                       key: const ValueKey('pending.retry'),
                       onPressed: () =>
                           Navigator.pop(context, (item: item, retry: true)),

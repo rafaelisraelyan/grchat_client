@@ -99,9 +99,14 @@ void main() {
     final home = container.read(homeStateProvider);
     await container.read(homeStateProvider.notifier).selectDm(home.dms.first);
     await tester.pumpAndSettle();
-    final input = find
-        .descendant(of: find.byType(ChatView), matching: find.byType(TextField))
-        .last;
+    final input = find.descendant(
+      of: find.byType(ChatView),
+      matching: find.byWidgetPredicate(
+        (widget) =>
+            widget is TextField &&
+            widget.decoration?.hintText == 'Написать сообщение…',
+      ),
+    );
     final pending = find.byKey(const ValueKey('pending.summary'));
     expect(pending, findsNothing);
     await capture.save('pending-before', 'dark');
@@ -113,8 +118,14 @@ void main() {
     }
     expect(pending, findsOneWidget);
     expect(peer.submitted, hasLength(1));
+    expect(find.byType(SnackBar), findsNothing);
+    await tester.tap(input);
     await tester.enterText(input, 'Новый черновик остаётся в поле');
     await tester.pumpAndSettle();
+    expect(
+      tester.widget<TextField>(input).controller?.text,
+      'Новый черновик остаётся в поле',
+    );
     await capture.save('pending-summary', 'dark');
 
     await tester.tap(find.byKey(const ValueKey('pending.manage')));

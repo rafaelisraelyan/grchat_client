@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:grchat_client/src/auth/auth_repository.dart';
@@ -126,19 +127,26 @@ void main() {
         'grchat-pending-',
       );
       addTearDown(() => directory.delete(recursive: true));
-      final old = _Peer()..lose = true;
-      await expectLater(
-        ChatRepository(old, session).messageAction(
-          'message_send',
-          requestId: 'original',
-          dmId: 'private-room',
-          text: 'private-first-message',
+      final oldDigest = sha256.convert(
+        utf8.encode(
+          jsonEncode([
+            'loopback.invalid:100',
+            'user-id',
+            'message_send',
+            null,
+            'private-room',
+            null,
+            'private-first-message',
+          ]),
         ),
-        throwsA(isA<TimeoutException>()),
       );
+      final oldKey = 'grchat.pending.v2.$oldDigest';
+      final oldReceipt = ['original', '2026-12-01T22:00:00.000Z'];
+      SharedPreferences.setMockInitialValues({oldKey: oldReceipt});
       final store = PendingOperations.profile(() async => directory);
       final peer = _Peer()..lose = true;
       final repo = ChatRepository(peer, session, pending: store);
+      expect(await repo.pendingMessages(dmId: 'private-room'), isEmpty);
       Future<void> send(String text, String id, {String? expected}) =>
           repo.messageAction(
             'message_send',
@@ -198,6 +206,10 @@ void main() {
         ),
       );
       expect(peer.calls, ['message_send', 'message_send']);
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getStringList(oldKey), oldReceipt);
+      await send('private-first-message', 'new-distinct-operation');
+      expect(peer.requestId, 'new-distinct-operation');
     },
   );
 

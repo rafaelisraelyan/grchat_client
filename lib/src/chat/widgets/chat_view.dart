@@ -1085,17 +1085,18 @@ class ChatViewState extends ConsumerState<ChatView>
       padding: const EdgeInsets.only(bottom: 6),
       child: PendingMessageBanner(
         count: items.length,
-        onOpen: () => _openPending(scope, items),
+        onOpen: () => _openPending(scope),
       ),
     );
   }
 
-  void _rememberPendingText(
+  Future<bool> _rememberPendingText(
     ChatRepository repo,
     Scope scope,
     String text,
     String? reply,
-  ) {
+  ) async {
+    final session = ref.read(sessionProvider);
     final (channel, dm) = _messageTarget(scope);
     final key = repo.pendingTextIntent(
       text,
@@ -1103,13 +1104,56 @@ class ChatViewState extends ConsumerState<ChatView>
       dmId: dm,
       replyTo: reply,
     );
-    if (key == null) return;
+    if (key == null) return false;
+    try {
+      final items = await repo.pendingMessages(channelId: channel, dmId: dm);
+      if (!mounted ||
+          ref.read(sessionProvider) != session ||
+          !items.any((item) => item.key == key)) {
+        return false;
+      }
+    } on Exception {
+      return false;
+    }
     _pendingText.remove(key);
     _pendingText[key] = (text: text, reply: reply);
     if (_pendingText.length > 16) _pendingText.remove(_pendingText.keys.first);
+    return true;
   }
 
-  Future<void> _openPending(Scope scope, List<PendingOperation> items) async {
+  Future<void> _showSendFailure(
+    ChatRepository repo,
+    Scope scope,
+    String text,
+    String? reply,
+    Object error,
+  ) async {
+    final session = ref.read(sessionProvider);
+    final hasRecord = await _rememberPendingText(repo, scope, text, reply);
+    if (!mounted ||
+        ref.read(sessionProvider) != session ||
+        ref.read(homeStateProvider).scope?.key != scope.key) {
+      return;
+    }
+    final code = error is GrchatException ? error.code : null;
+    final notice = switch (code) {
+      'BATCH_NOT_SAVED' =>
+        'Не удалось сохранить операцию на этом устройстве. Проверьте историю.',
+      'OPERATION_LIMIT' =>
+        'Слишком много незавершённых отправок. Разберите сохранённые записи.',
+      'REQUEST_EXPIRED' =>
+        'Срок подтверждения истёк. Проверьте историю. Повтор остановлен.',
+      'BAD_TEXT' ||
+      'NOT_MEMBER' ||
+      'NO_PERMISSION' ||
+      'RATE_LIMITED' => 'Сервер отклонил отправку. Текст остался в поле ввода.',
+      _ when hasRecord => null,
+      _ => 'Нет подтверждения. Проверьте историю перед повтором.',
+    };
+    if (notice != null) Toast.show(context, notice);
+  }
+
+  Future<void> _openPending(Scope scope) async {
     final session = ref.read(sessionProvider);
     final conn = ref.read(connectionProvider);
     final endpoint = conn.cacheEndpoint;
@@ -1122,6 +1166,17 @@ class ChatViewState extends ConsumerState<ChatView>
         ref.read(connectionProvider) == conn &&
         conn.cacheEndpoint == endpoint &&
         ref.read(homeStateProvider).scope?.key == scope.key;
+
+    final List<PendingOperation> items;
+    try {
+      items = await ref.refresh(pendingMessagesProvider(target).future);
+    } on GrchatException {
+      if (mounted && current()) {
+        Toast.show(context, 'Не удалось прочитать квитанции.');
+      }
+      return;
+    }
+    if (!mounted || !current() || items.isEmpty) return;
 
     final reply = ref.read(replyingMessageProvider)?.id;
     final entered = reply == null ? _input.text.trim() : _input.text;
@@ -1189,7 +1244,6 @@ class ChatViewState extends ConsumerState<ChatView>
           ref.read(replyingMessageProvider.notifier).clear();
         }
       }
-      Toast.show(context, 'Отправка подтверждена.');
     } catch (error) {
       if (!mounted || !current()) return;
       Toast.show(context, switch (error is GrchatException
@@ -2219,25 +2273,8 @@ class ChatViewState extends ConsumerState<ChatView>
       }
     } catch (error) {
       if (mounted && ref.read(sessionProvider) == session) {
-        _rememberPendingText(repo, scope, draft.trim(), null);
+        await _showSendFailure(repo, scope, draft.trim(), null, error);
       }
-      if (!mounted ||
-          ref.read(sessionProvider) != session ||
-          ref.read(homeStateProvider).scope?.key != key) {
-        return;
-      }
-      final code = error is GrchatException ? error.code : null;
-      Toast.show(context, switch (code) {
-        'BATCH_NOT_SAVED' =>
-          'Не удалось сохранить подтверждение отправки на этом устройстве.',
-        'OPERATION_LIMIT' =>
-          'Слишком много незавершённых отправок. Разберите сохранённые записи.',
-        'REQUEST_EXPIRED' =>
-          'Срок подтверждения истёк. Проверьте историю. Повтор остановлен.',
-        'BAD_TEXT' || 'NOT_MEMBER' || 'NO_PERMISSION' || 'RATE_LIMITED' =>
-          'Сервер отклонил отправку. Текст остался в поле ввода.',
-        _ => 'Нет подтверждения. Проверьте историю перед повтором.',
-      });
     } finally {
       _sendingText.remove(key);
       if (mounted) {
@@ -2284,13 +2321,9 @@ class ChatViewState extends ConsumerState<ChatView>
       if (_input.text == text) _input.clear();
       _typingSent = false;
       ref.read(replyingMessageProvider.notifier).clear();
-    } catch (_) {
+    } catch (error) {
       if (mounted && ref.read(sessionProvider) == session) {
-        _rememberPendingText(repo, scope, text, original.id);
-        Toast.show(
-          context,
-          'Нет подтверждения ответа. Проверьте историю перед повтором.',
-        );
+        await _showSendFailure(repo, scope, text, original.id, error);
       }
     } finally {
       _replySending = false;
