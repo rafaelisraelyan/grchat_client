@@ -18,11 +18,13 @@ class _Relay {
   bool loseAck = false;
   bool offlineSend = false;
   bool unsupported = false;
+  bool disabled = false;
   bool leak = false;
   bool forged = false;
 
   SecureRequest forUser(String user) => (type, fields) async {
     calls++;
+    if (disabled) throw GrchatException('MLS_DISABLED');
     if (unsupported) throw GrchatException('UNSUPPORTED_FORMAT');
     leak |=
         jsonEncode(fields).contains('marker-') ||
@@ -92,12 +94,13 @@ void main() {
   late _Relay relay;
   final clients = <SecureDm>{};
 
-  Future<SecureDm> open(String user) async {
+  Future<SecureDm> open(String user, {bool exchangeEnabled = true}) async {
     final client = await SecureDm.open(
       serverId: 'test.invalid',
       dmId: 'fixture',
       accountId: user,
       request: relay.forUser(user),
+      exchangeEnabled: exchangeEnabled,
       testDirectory: home,
     );
     clients.add(client);
@@ -134,6 +137,72 @@ void main() {
     expect(b.phase, SecurePhase.protected);
     return (a, b);
   }
+
+  test(
+    'default build cannot request exchange or create an MLS identity',
+    () async {
+      final dm = await SecureDm.open(
+        serverId: 'test.invalid',
+        dmId: 'fixture',
+        accountId: 'default-profile',
+        request: relay.forUser('default-profile'),
+        testDirectory: home,
+      );
+      clients.add(dm);
+      expect(dm.phase, SecurePhase.disabled);
+      await expectLater(
+        dm.register(),
+        throwsA(
+          isA<GrchatException>().having((e) => e.code, 'code', 'MLS_DISABLED'),
+        ),
+      );
+      expect(dm.deviceId, isNull);
+      expect(relay.calls, 0);
+      expect(dm.phase, SecurePhase.disabled);
+    },
+    skip: !Platform.isWindows || experimentalMlsBuild,
+  );
+
+  test(
+    'server opt-out and user build keep the verified archive read-only',
+    () async {
+      final (a, b) = await pair();
+      await a.send('marker-archived');
+      await b.sync();
+      relay.offlineSend = true;
+      await expectLater(
+        a.send('marker-pending'),
+        throwsA(isA<GrchatException>()),
+      );
+      expect(a.pending, isTrue);
+      relay.disabled = true;
+      await a.sync();
+      expect(a.phase, SecurePhase.localArchive);
+      expect(a.canRevoke, isFalse);
+      await close(a);
+
+      final reader = await open('a', exchangeEnabled: false);
+      final before = relay.calls;
+      expect(reader.phase, SecurePhase.localArchive);
+      expect(
+        (await reader.searchLocal('ARCHIVED')).items.single.text,
+        'marker-archived',
+      );
+      expect(reader.pending, isTrue);
+      for (final operation in [
+        () => reader.send('marker-stopped'),
+        reader.revoke,
+      ]) {
+        await expectLater(operation(), throwsA(isA<GrchatException>()));
+      }
+      await reader.sync();
+      expect(reader.phase, SecurePhase.localArchive);
+      expect(relay.calls, before);
+      expect(relay.events.length, 2);
+      expect(relay.leak, isFalse);
+    },
+    skip: !Platform.isWindows,
+  );
 
   test(
     'local pages persist beyond the previous horizon and fail closed',

@@ -24,7 +24,10 @@ typedef SecureRequest = Future<Map<String, dynamic>> Function(
   Map<String, dynamic> fields,
 );
 
+const experimentalMlsBuild = bool.fromEnvironment('GRCHAT_EXPERIMENTAL_MLS');
+
 enum SecurePhase {
+  disabled,
   unsupported,
   newDevice,
   waiting,
@@ -32,6 +35,7 @@ enum SecurePhase {
   inviting,
   protected,
   archive,
+  localArchive,
   sealed,
   changed,
   revoked,
@@ -68,12 +72,20 @@ String _fingerprint(String key) =>
 
 /// Separate opt-in history. A password session is never a trust decision.
 class SecureDm {
-  SecureDm._(this.accountId, this.dmId, this._request, this._vault, this._data);
+  SecureDm._(
+    this.accountId,
+    this.dmId,
+    this._request,
+    this._vault,
+    this._data,
+    this._exchangeEnabled,
+  );
 
   final String accountId;
   final String dmId;
   final SecureRequest _request;
   final _Vault _vault;
+  final bool _exchangeEnabled;
   _Map _data;
   _Map? _peer;
   MlsEngine? _engine;
@@ -89,7 +101,9 @@ class SecureDm {
   bool get canRevoke =>
       _supportsRetirement && _serverDevice != null && _serverDevice == deviceId;
   bool get readable =>
-      _phase == SecurePhase.protected || _phase == SecurePhase.archive;
+      _phase == SecurePhase.protected ||
+      _phase == SecurePhase.archive ||
+      _phase == SecurePhase.localArchive;
   int get revision => _cursor;
   bool get unconfirmedAtClose =>
       _phase == SecurePhase.archive && _data['unconfirmed'] != null;
@@ -118,11 +132,12 @@ class SecureDm {
     required String accountId,
     required String dmId,
     required SecureRequest request,
+    bool exchangeEnabled = experimentalMlsBuild,
     @visibleForTesting Directory? testDirectory,
   }) async {
     if (!Platform.isWindows) throw UnsupportedError('MLS');
     _require([serverId, accountId, dmId].every((v) => v.trim().isNotEmpty));
-    await (_runtime ??= Openmls.init());
+    if (exchangeEnabled) await (_runtime ??= Openmls.init());
     final vault = await _Vault.open(
       testDirectory ?? await getApplicationSupportDirectory(),
       [serverId, accountId, dmId],
@@ -134,6 +149,7 @@ class SecureDm {
         request,
         vault,
         await vault.load(),
+        exchangeEnabled,
       );
       await dm.sync();
       return dm;
@@ -143,8 +159,27 @@ class SecureDm {
     }
   }
 
+  /// An inexpensive profile-local hint for showing the archive entry point.
+  /// The existence of a lease file does not establish that messages survived.
+  static Future<bool> hasLocalState({
+    required String serverId,
+    required String accountId,
+    required String dmId,
+  }) async {
+    if (!Platform.isWindows) return false;
+    try {
+      return await _Vault.hasLocalState(
+        await getApplicationSupportDirectory(),
+        [serverId, accountId, dmId],
+      );
+    } on Exception {
+      return false;
+    }
+  }
+
   Future<_Map> _call(String type, [_Map fields = const {}]) async {
     if (_closed) throw StateError('closed');
+    if (!_exchangeEnabled) throw GrchatException('MLS_DISABLED');
     final response = await _request(type, {'dm_id': dmId, ...fields});
     if (_closed) throw StateError('closed');
     if (response['type'] != type) {
@@ -153,12 +188,25 @@ class SecureDm {
     return response;
   }
 
-  Future<void> _run(Future<void> Function() task) async {
+  Future<void> _run(
+    Future<void> Function() task, {
+    bool requiresExchange = true,
+  }) async {
     if (_closed || _active != null) throw StateError('busy');
+    if (requiresExchange &&
+        (!_exchangeEnabled ||
+            _phase == SecurePhase.disabled ||
+            _phase == SecurePhase.localArchive)) {
+      throw GrchatException('MLS_DISABLED');
+    }
     try {
       _active = task();
       await _active;
     } on GrchatException catch (error) {
+      if (error.code == 'MLS_DISABLED') {
+        _useLocalArchive();
+        rethrow;
+      }
       _phase = switch (error.code) {
         'UNSUPPORTED_FORMAT' ||
         'UNKNOWN_TYPE' ||
@@ -230,7 +278,7 @@ class SecureDm {
 
   Future<void> sync() async {
     try {
-      await _run(_sync);
+      await _run(_sync, requiresExchange: false);
     } catch (_) {
       // Only a safe phase reaches the UI. Never log bridge or server errors.
     }
@@ -238,7 +286,27 @@ class SecureDm {
 
   static const _binding = ['user_id', 'device_id', 'public_key'];
 
+  void _useLocalArchive() {
+    _supportsRetirement = false;
+    _serverDevice = null;
+    _peer = null;
+    if (_failed || _data['dirty'] == true) {
+      _phase = SecurePhase.unreadable;
+      return;
+    }
+    final history = _data['history'];
+    final hasHistory =
+        (history is List && history.isNotEmpty) || _data['head'] is String;
+    _phase = _data['device_id'] is String && _data['pin'] is _Map && hasHistory
+        ? SecurePhase.localArchive
+        : SecurePhase.disabled;
+  }
+
   Future<void> _sync() async {
+    if (!_exchangeEnabled) {
+      _useLocalArchive();
+      return;
+    }
     final state = await _call('secure_status', {
       if (deviceId != null) 'device_id': deviceId,
     });

@@ -116,6 +116,7 @@ void main() {
           accountId: app.read(sessionProvider)!.userId,
           dmId: dmId,
           request: relay(app),
+          exchangeEnabled: true,
         ),
       );
       opened.add(dm);
@@ -140,6 +141,7 @@ void main() {
           accountId: first.read(sessionProvider)!.userId,
           dmId: dmId,
           request: relay(first),
+          exchangeEnabled: true,
         ),
       ),
     );
@@ -332,7 +334,22 @@ void main() {
           await t.pump(const Duration(milliseconds: 100));
         }
         expect(find.byType(SecureHistory), findsOneWidget);
-        await snap('workspace', ['secure.status', 'secure.search']);
+        if (experimentalMlsBuild) {
+          expect(
+            find.byTooltip('Отправить зашифрованное сообщение'),
+            findsOneWidget,
+          );
+          await snap('workspace', ['secure.status', 'secure.search']);
+        } else {
+          expect(find.text('Только сохранённая история'), findsOneWidget);
+          expect(
+            find.byTooltip('Отправить зашифрованное сообщение'),
+            findsNothing,
+          );
+          expect(find.byTooltip('Проверка устройств'), findsNothing);
+          expect(find.text(marker), findsOneWidget);
+          await snap('local-archive', ['secure.status', 'secure.search']);
+        }
         await t.tap(find.byTooltip('Вернуться к обычной переписке'));
         await t.pump(const Duration(milliseconds: 500));
         expect(open, findsOneWidget);

@@ -12,9 +12,15 @@ class _Vault {
     wOptions: WindowsOptions(useBackwardCompatibility: false),
   );
 
+  static String _scopeKey(List<String> scope) =>
+      'dm_${sha256.convert(utf8.encode(jsonEncode(scope)))}';
+
+  static Future<bool> hasLocalState(Directory app, List<String> scope) =>
+      File('${app.path}/mls1/${_scopeKey(scope)}.lock').exists();
+
   static Future<_Vault> open(Directory app, List<String> scope) async {
     final root = await Directory('${app.path}/mls1').create(recursive: true);
-    final key = 'dm_${sha256.convert(utf8.encode(jsonEncode(scope)))}';
+    final key = _scopeKey(scope);
     final lease = await File('${root.path}/$key.lock')
         .open(mode: FileMode.append);
     try {

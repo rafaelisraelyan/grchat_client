@@ -158,6 +158,7 @@ Future<void> exercise() async {
         serverId: 'fixture-$tag',
         accountId: current.userId,
         dmId: scope,
+        exchangeEnabled: true,
         request: (type, fields) async {
           check(!jsonEncode(fields).contains(marker), 'unexpected cleartext');
           final result = await wire.request(

@@ -44,12 +44,23 @@ import 'message_list.dart';
 import 'message_context.dart';
 import 'ordinary_pins.dart';
 import 'unread_navigator.dart';
+import '../../secure/secure_dm.dart';
 import '../../secure/secure_dm_screen.dart';
 
 import 'package:window_manager/window_manager.dart';
 
 import 'channel_feed.dart';
 import 'dialogs.dart';
+
+final _secureLocalStateProvider = FutureProvider.autoDispose
+    .family<bool, (String, String, String)>((ref, scope) {
+      final (server, account, dm) = scope;
+      return SecureDm.hasLocalState(
+        serverId: server,
+        accountId: account,
+        dmId: dm,
+      );
+    });
 
 /// Center column: header, message list, composer.
 class ChatView extends ConsumerStatefulWidget {
@@ -582,12 +593,50 @@ class ChatViewState extends ConsumerState<ChatView>
     });
   }
 
-  void _openSecure(DmScope scope) {
+  Widget _secureAction(DmScope scope) {
+    final account = ref.watch(sessionProvider)?.userId;
+    final endpoint = ref.watch(connectionProvider).cacheEndpoint;
+    if (account == null || endpoint == null) return const SizedBox.shrink();
+    final exchangeEnabled =
+        experimentalMlsBuild &&
+        ref
+                .watch(messageFeaturesProvider)
+                .asData
+                ?.value
+                .contains('secure_dm_v') ==
+            true;
+    final archive =
+        ref
+            .watch(
+              _secureLocalStateProvider((endpoint, account, scope.thread.id)),
+            )
+            .asData
+            ?.value ==
+        true;
+    if (!experimentalMlsBuild && !archive) return const SizedBox.shrink();
+    return IconButton(
+      key: const ValueKey('dm.secure'),
+      tooltip: exchangeEnabled
+          ? 'Защищённая переписка · эксперимент'
+          : archive
+          ? 'Локальный архив переписки'
+          : 'Экспериментальный обмен отключён',
+      icon: Icon(
+        exchangeEnabled ? Icons.shield_outlined : Icons.archive_outlined,
+        size: 20,
+      ),
+      onPressed: () => _openSecure(scope, exchangeEnabled: exchangeEnabled),
+    ).labelOnly;
+  }
+
+  void _openSecure(DmScope scope, {required bool exchangeEnabled}) {
     final session = ref.read(sessionProvider);
     final connection = ref.read(connectionProvider);
     final endpoint = connection.cacheEndpoint;
     if (session == null || endpoint == null) return;
     final id = scope.thread.id;
+    int? capabilityGeneration;
+    var supported = false;
     _readingTimer?.cancel();
     _readTicket++;
     FocusManager.instance.primaryFocus?.unfocus();
@@ -596,7 +645,8 @@ class ChatViewState extends ConsumerState<ChatView>
       _securePane = Consumer(
         builder: (context, watch, _) {
           if (watch.watch(sessionProvider)?.userId != session.userId ||
-              watch.watch(connectionProvider) != connection) {
+              watch.watch(connectionProvider) != connection ||
+              connection.cacheEndpoint != endpoint) {
             return Center(
               child: TextButton(
                 onPressed: _leaveSecure,
@@ -610,6 +660,7 @@ class ChatViewState extends ConsumerState<ChatView>
             serverId: endpoint,
             accountId: session.userId,
             dmId: id,
+            exchangeEnabled: exchangeEnabled,
             request: (type, fields) async {
               final current = watch.read(sessionProvider);
               if (current == null ||
@@ -619,6 +670,20 @@ class ChatViewState extends ConsumerState<ChatView>
                 throw StateError('Account changed');
               }
               final generation = connection.socketGeneration;
+              bool sessionUnchanged() =>
+                  context.mounted &&
+                  watch.read(sessionProvider) == current &&
+                  generation == connection.socketGeneration;
+              // After each reconnect, use the capabilities of that socket.
+              // Never replay secure operations with cached capabilities.
+              if (generation != capabilityGeneration) {
+                final reply = await connection.request('ping');
+                if (!sessionUnchanged()) throw StateError('Session changed');
+                if (reply['type'] != 'pong') throw StateError('Expected pong');
+                supported = reply['secure_dm_v'] == 1;
+                capabilityGeneration = generation;
+              }
+              if (!supported) throw GrchatException('MLS_DISABLED');
               final result = await connection.request(
                 type,
                 fields: {
@@ -627,9 +692,7 @@ class ChatViewState extends ConsumerState<ChatView>
                   'session_token': current.token,
                 },
               );
-              if (!context.mounted ||
-                  watch.read(sessionProvider) != current ||
-                  generation != connection.socketGeneration) {
+              if (!sessionUnchanged()) {
                 throw StateError('Session changed');
               }
               return result;
@@ -820,18 +883,7 @@ class ChatViewState extends ConsumerState<ChatView>
                 ).labelOnly,
               ],
               if (scope is DmScope) ...[
-                if (!scope.thread.isGroup &&
-                    ref
-                            .watch(messageFeaturesProvider)
-                            .value
-                            ?.contains('secure_dm_v') ==
-                        true)
-                  IconButton(
-                    key: const ValueKey('dm.secure'),
-                    tooltip: 'Защищённая переписка · эксперимент',
-                    icon: const Icon(Icons.shield_outlined, size: 20),
-                    onPressed: () => _openSecure(scope),
-                  ).labelOnly,
+                if (!scope.thread.isGroup) _secureAction(scope),
                 IconButton(
                   tooltip: 'Позвонить',
                   icon: const Icon(Icons.call, size: 20),

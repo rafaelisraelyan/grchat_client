@@ -20,6 +20,7 @@ class SecureDmScreen extends StatelessWidget {
     required this.accountId,
     required this.dmId,
     required this.request,
+    this.exchangeEnabled = experimentalMlsBuild,
   });
 
   final String? peerLabel;
@@ -28,6 +29,7 @@ class SecureDmScreen extends StatelessWidget {
   final String accountId;
   final String dmId;
   final SecureRequest request;
+  final bool exchangeEnabled;
 
   @override
   Widget build(BuildContext context) =>
@@ -61,6 +63,7 @@ class _SessionState extends State<_Session> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     unawaited(_open());
+    if (!widget.screen.exchangeEnabled) return;
     _timer = Timer.periodic(const Duration(seconds: 8), (_) {
       if (_visible &&
           mounted &&
@@ -83,6 +86,7 @@ class _SessionState extends State<_Session> with WidgetsBindingObserver {
         accountId: args.accountId,
         dmId: args.dmId,
         request: args.request,
+        exchangeEnabled: args.exchangeEnabled,
       );
       if (!mounted) {
         await dm.close();
@@ -100,7 +104,9 @@ class _SessionState extends State<_Session> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (!mounted) return;
     setState(() => _visible = state == AppLifecycleState.resumed);
-    if (_visible && !_busy && _dm != null) unawaited(_run((dm) => dm.sync()));
+    if (_visible && !_busy && _dm != null && widget.screen.exchangeEnabled) {
+      unawaited(_run((dm) => dm.sync()));
+    }
   }
 
   @override
@@ -136,7 +142,12 @@ class _SessionState extends State<_Session> with WidgetsBindingObserver {
       }
     } finally {
       if (mounted) {
-        if (dm.phase == SecurePhase.archive) _notice = null;
+        if (dm.phase == SecurePhase.archive ||
+            dm.phase == SecurePhase.localArchive ||
+            dm.phase == SecurePhase.disabled) {
+          _notice = null;
+          _checking = false;
+        }
         if (!dm.readable) _query.clear();
         if (dm.phase != SecurePhase.protected) _reply = null;
         if (dm.phase == SecurePhase.changed ||
@@ -215,7 +226,9 @@ class _SessionState extends State<_Session> with WidgetsBindingObserver {
     final dm = _dm;
     final phase = dm?.phase ?? SecurePhase.unsupported;
     final active = phase == SecurePhase.protected;
-    final archive = phase == SecurePhase.archive;
+    final localArchive = phase == SecurePhase.localArchive;
+    final archive = localArchive || phase == SecurePhase.archive;
+    final disabled = localArchive || phase == SecurePhase.disabled;
     final verification = _checking || phase == SecurePhase.verify;
     void startSearch() {
       if ((active || archive) && !verification) {
@@ -245,21 +258,22 @@ class _SessionState extends State<_Session> with WidgetsBindingObserver {
                 ),
           backgroundColor: c.bgChat,
           title: Text(
-            'Защищённый режим · эксперимент',
+            localArchive ? 'Локальный архив' : 'Защищённый режим · эксперимент',
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
           ),
           actions: [
-            IconButton(
-              tooltip: 'Обновить',
-              onPressed: _busy
-                  ? null
-                  : dm == null
-                  ? _open
-                  : () => _run((d) => d.sync()),
-              icon: const Icon(Icons.refresh_rounded),
-            ),
-            if (dm != null && dm.localFingerprint != null)
+            if (widget.screen.exchangeEnabled || dm == null)
+              IconButton(
+                tooltip: 'Обновить',
+                onPressed: _busy
+                    ? null
+                    : dm == null
+                    ? _open
+                    : () => _run((d) => d.sync()),
+                icon: const Icon(Icons.refresh_rounded),
+              ),
+            if (!disabled && dm != null && dm.localFingerprint != null)
               IconButton(
                 tooltip: 'Проверка устройств',
                 onPressed: _busy
@@ -306,6 +320,15 @@ class _SessionState extends State<_Session> with WidgetsBindingObserver {
                                         ),
                                         child: Text(
                                           'Последнее действие не подтверждено до закрытия переписки. Повтора не будет.',
+                                        ),
+                                      ),
+                                    if (disabled && dm?.pending == true)
+                                      const Padding(
+                                        padding: EdgeInsets.symmetric(
+                                          vertical: 8,
+                                        ),
+                                        child: Text(
+                                          'Последняя отправка не подтверждена. Пока обмен отключён, повтора не будет.',
                                         ),
                                       ),
                                     if (_notice != null)
@@ -569,6 +592,10 @@ class SecureStatusPanel extends StatelessWidget {
     final c = GrchatColors.of(context);
     final active = phase == SecurePhase.protected;
     final (label, detail) = switch (phase) {
+      SecurePhase.disabled => (
+        'Экспериментальный обмен отключён',
+        'На этом компьютере нет сохранённой истории для просмотра.',
+      ),
       SecurePhase.unsupported => (
         'Защита недоступна',
         'Проверьте поддержку клиентом и сервером. Если диалог открыт в другом окне, закройте его.',
@@ -596,6 +623,10 @@ class SecureStatusPanel extends StatelessWidget {
       SecurePhase.archive => (
         'Архив переписки',
         'Собеседник отозвал устройство. Историю можно читать и искать на этом компьютере. Отправка остановлена.',
+      ),
+      SecurePhase.localArchive => (
+        'Только сохранённая история',
+        'Экспериментальный обмен отключён. Здесь доступны уже сохранённые сообщения и локальный поиск.',
       ),
       SecurePhase.sealed => (
         'Переписка закрыта',
