@@ -46,8 +46,10 @@ jobs:
           if (!$base -or $base -match '^0+$') { $base = 'HEAD^' }
           $files = @(git diff --name-only --diff-filter=ACMRT $base HEAD -- '*.dart')
           if ($LASTEXITCODE -ne 0) { throw 'Unable to determine changed Dart files' }
-          if ($files.Count) {
-            dart format --output=none --set-exit-if-changed @files
+          for ($offset = 0; $offset -lt $files.Count; $offset += 50) {
+            $last = [Math]::Min($offset + 50, $files.Count) - 1
+            $batch = @($files[$offset..$last])
+            dart format --output=none --set-exit-if-changed @batch
             if ($LASTEXITCODE -ne 0) { throw 'Dart formatting mismatch' }
           }
       - run: dart analyze lib test integration_test
