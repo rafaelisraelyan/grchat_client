@@ -1,0 +1,555 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+import 'dart:typed_data';
+
+import 'package:crypto/crypto.dart';
+import 'package:cryptography/cryptography.dart'
+    show AesGcm, SecretKey, SecretBox;
+import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:openmls/openmls.dart';
+import 'package:path_provider/path_provider.dart';
+
+import '../auth/auth_repository.dart';
+import '../transport/client_request_id.dart';
+
+part 'secure_vault.dart';
+part 'secure_archive.dart';
+part 'secure_mls.dart';
+
+typedef _Map = Map<String, dynamic>;
+typedef SecureRequest = Future<Map<String, dynamic>> Function(
+  String type,
+  Map<String, dynamic> fields,
+);
+
+enum SecurePhase {
+  unsupported,
+  newDevice,
+  waiting,
+  verify,
+  inviting,
+  protected,
+  archive,
+  sealed,
+  changed,
+  revoked,
+  unreadable,
+  disconnected,
+}
+
+class SecureText {
+  final bool mine;
+  final String text;
+  final String? id;
+  final String? replyTo;
+  const SecureText({
+    required this.mine,
+    required this.text,
+    this.id,
+    this.replyTo,
+  });
+  SecureText.fromRecord(Map<String, dynamic> r)
+    : mine = r['mine'] as bool,
+      text = r['text'] as String,
+      id = r['id'] as String?,
+      replyTo = r['reply'] as String?;
+}
+
+const _suite = MlsCiphersuite.mls128DhkemX25519Aes128GcmSha256Ed25519;
+
+void _require(bool ok) {
+  if (!ok) throw const FormatException('MLS state mismatch');
+}
+
+String _fingerprint(String key) =>
+    sha256.convert(base64Decode(key)).toString().toUpperCase();
+
+/// Separate opt-in history. A password session is never a trust decision.
+class SecureDm {
+  SecureDm._(this.accountId, this.dmId, this._request, this._vault, this._data);
+
+  final String accountId;
+  final String dmId;
+  final SecureRequest _request;
+  final _Vault _vault;
+  _Map _data;
+  _Map? _peer;
+  MlsEngine? _engine;
+  SecurePhase _phase = SecurePhase.disconnected;
+  bool _closed = false;
+  bool _failed = false;
+  Future<void>? _active;
+  String? _serverDevice;
+  static Future<void>? _runtime;
+
+  SecurePhase get phase => _phase;
+  bool _supportsRetirement = false;
+  bool get canRevoke =>
+      _supportsRetirement && _serverDevice != null && _serverDevice == deviceId;
+  bool get readable =>
+      _phase == SecurePhase.protected || _phase == SecurePhase.archive;
+  int get revision => _cursor;
+  bool get unconfirmedAtClose =>
+      _phase == SecurePhase.archive && _data['unconfirmed'] != null;
+  bool get pending => _data['out'] != null;
+  String? get deviceId => _data['device_id'] as String?;
+  String? get localFingerprint =>
+      deviceId == null ? null : _fingerprint(_data['public_key'] as String);
+  String? get peerFingerprint =>
+      _peer == null ? null : _fingerprint(_peer!['public_key'] as String);
+  String? get peerDevice => _peer?['device_id'] as String?;
+  int get epoch => _data['epoch'] as int? ?? 0;
+  Uint8List get _gid => base64Decode(_data['group_id'] as String);
+  Uint8List get _signer => base64Decode(_data['signer'] as String);
+  int get _cursor => _data['seq'] as int? ?? 0;
+  bool get _initiator => accountId.compareTo(_peer!['user_id'] as String) < 0;
+  List<SecureText> get messages => !readable
+      ? const []
+      : [
+          for (final item
+              in (_data['history'] as List? ?? const []).cast<_Map>())
+            SecureText.fromRecord(item),
+        ];
+
+  static Future<SecureDm> open({
+    required String serverId,
+    required String accountId,
+    required String dmId,
+    required SecureRequest request,
+    @visibleForTesting Directory? testDirectory,
+  }) async {
+    if (!Platform.isWindows) throw UnsupportedError('MLS');
+    _require([serverId, accountId, dmId].every((v) => v.trim().isNotEmpty));
+    await (_runtime ??= Openmls.init());
+    final vault = await _Vault.open(
+      testDirectory ?? await getApplicationSupportDirectory(),
+      [serverId, accountId, dmId],
+    );
+    try {
+      final dm = SecureDm._(
+        accountId,
+        dmId,
+        request,
+        vault,
+        await vault.load(),
+      );
+      await dm.sync();
+      return dm;
+    } catch (_) {
+      await vault.close();
+      rethrow;
+    }
+  }
+
+  Future<_Map> _call(String type, [_Map fields = const {}]) async {
+    if (_closed) throw StateError('closed');
+    final response = await _request(type, {'dm_id': dmId, ...fields});
+    if (_closed) throw StateError('closed');
+    if (response['type'] != type) {
+      throw GrchatException(response['code'] as String? ?? 'BAD_RESPONSE');
+    }
+    return response;
+  }
+
+  Future<void> _run(Future<void> Function() task) async {
+    if (_closed || _active != null) throw StateError('busy');
+    try {
+      _active = task();
+      await _active;
+    } on GrchatException catch (error) {
+      _phase = switch (error.code) {
+        'UNSUPPORTED_FORMAT' ||
+        'UNKNOWN_TYPE' ||
+        'UNKNOWN_COMMAND' ||
+        'UNSUPPORTED' ||
+        'BAD_RESPONSE' => SecurePhase.unsupported,
+        'DEVICE_REVOKED' => SecurePhase.revoked,
+        _ => SecurePhase.disconnected,
+      };
+      rethrow;
+    } catch (_) {
+      _phase = SecurePhase.unreadable;
+      rethrow;
+    } finally {
+      _active = null;
+    }
+  }
+
+  Future<void> _save() async {
+    try {
+      await _vault.save(_data);
+    } catch (_) {
+      _failed = true;
+      rethrow;
+    }
+  }
+
+  Future<void> register() => _run(() async {
+    await _sync();
+    _require(_phase == SecurePhase.newDevice);
+    if (deviceId == null) {
+      await _prepareIdentity();
+      await _save();
+    }
+    await _call('secure_register', {
+      for (final k in ['device_id', 'public_key', 'key_package']) k: _data[k],
+    });
+    await _sync();
+  });
+
+  Future<void> verifyPeer(String fingerprint) => _run(() async {
+    await _sync();
+    _require(_phase == SecurePhase.verify && _peer != null);
+    final entered = fingerprint.replaceAll(RegExp(r'\s+'), '').toUpperCase();
+    if (entered != peerFingerprint) return;
+    _data['pin'] = {for (final k in _binding) k: _peer![k]};
+    await _save();
+    await _sync();
+  });
+
+  Future<void> revoke() => _run(() async {
+    final id = deviceId;
+    _require(id != null && (canRevoke || _phase == SecurePhase.revoked));
+    if (canRevoke) {
+      final result = await _call('secure_revoke', {'device_id': id});
+      _require(result['revoked'] == true);
+    }
+    await _engine?.close();
+    _engine = null;
+    _data = {};
+    _peer = null;
+    _serverDevice = null;
+    await _vault.erase();
+    _failed = false;
+    _phase = SecurePhase.newDevice;
+    await _removeLocalFiles(id!);
+    await _sync();
+  });
+
+  Future<void> sync() async {
+    try {
+      await _run(_sync);
+    } catch (_) {
+      // Only a safe phase reaches the UI. Never log bridge or server errors.
+    }
+  }
+
+  static const _binding = ['user_id', 'device_id', 'public_key'];
+
+  Future<void> _sync() async {
+    final state = await _call('secure_status', {
+      if (deviceId != null) 'device_id': deviceId,
+    });
+    _supportsRetirement = state['retire_v'] == 1;
+    final sealed = _supportsRetirement && state['sealed'] == true;
+    final devices = (state['devices'] as List).cast<_Map>();
+    _require(devices.length <= 2);
+    final own = devices.where((d) => d['user_id'] == accountId).singleOrNull;
+    _serverDevice = own?['device_id'] as String?;
+    _peer = devices.where((d) => d['user_id'] != accountId).singleOrNull;
+    if (_failed || _data['dirty'] == true) {
+      _phase = SecurePhase.unreadable;
+      return;
+    }
+    if (state['retired_here'] == true) {
+      _phase = SecurePhase.revoked;
+      return;
+    }
+    if (own == null && sealed && _data['registered'] != true) {
+      _phase = SecurePhase.sealed;
+      return;
+    }
+    if (own == null) {
+      _phase = _data['registered'] == true
+          ? SecurePhase.revoked
+          : SecurePhase.newDevice;
+      return;
+    }
+    if (_serverDevice != deviceId ||
+        own['public_key'] != _data['public_key'] ||
+        own['key_package'] != null &&
+            own['key_package'] != _data['key_package']) {
+      _phase = SecurePhase.changed;
+      return;
+    }
+    if (_data['registered'] != true) {
+      _data['registered'] = true;
+      await _save();
+    }
+    final pin = _data['pin'] as _Map?;
+    // Only the pre-existing verified local binding can authenticate old frames.
+    if (sealed) {
+      _require(_peer == null && state['group_id'] != null);
+      if (pin == null) {
+        _phase = SecurePhase.sealed;
+        return;
+      }
+      _peer = pin;
+    }
+    final peer = _peer;
+    if (peer == null) {
+      _phase = pin == null ? SecurePhase.waiting : SecurePhase.revoked;
+      return;
+    }
+    _require(
+      peer['user_id'] is String &&
+          peer['device_id'] is String &&
+          peer['device_id'] != deviceId &&
+          peer['public_key'] != _data['public_key'] &&
+          base64Decode(peer['public_key'] as String).length == 32,
+    );
+    if (pin == null) {
+      _phase = SecurePhase.verify;
+      return;
+    }
+    if (_binding.any((k) => pin[k] != peer[k])) {
+      _phase = SecurePhase.changed;
+      return;
+    }
+    await _ensureEngine();
+    final remote = state['group_id'] as String?;
+    final remoteEpoch = state['epoch'] as int;
+    final local = _data['group_id'];
+    _require(remote == null ? remoteEpoch == 0 : remoteEpoch >= 1);
+    _require(
+      local == null ||
+          remote == local ||
+          (remote == null && _data['out']?['kind'] == 'welcome'),
+    );
+    final latest = state['last_seq'] as int?;
+    if (latest != null) _require(latest >= _cursor);
+    if (pending && !sealed) {
+      await _flush();
+      return _sync();
+    }
+    if (remote == null) {
+      _phase = SecurePhase.inviting;
+      if (_initiator) {
+        await _markDirty();
+        await _createInvitation(peer);
+        await _flush();
+        await _sync();
+      }
+      return;
+    }
+    _require(remoteEpoch >= epoch);
+    for (var pages = 0; pages < 128; pages++) {
+      final result = await _call('secure_page', {
+        'device_id': deviceId,
+        'after': _cursor,
+      });
+      final events = (result['events'] as List).cast<_Map>();
+      for (final event in events) {
+        _require(
+          event['group_id'] == remote &&
+              event['format'] == 'mls1' &&
+              (event['seq'] as int) > _cursor,
+        );
+        if (sealed &&
+            pending &&
+            event['op_id'] == _data['out']['op_id'] &&
+            event['user_id'] == accountId) {
+          _data['echo'] = {
+            ...(_data.remove('out') as _Map),
+            'seq': event['seq'],
+          };
+        }
+        await _receive(event, peer);
+      }
+      if (result['has_more'] != true) {
+        _require(
+          epoch >= remoteEpoch &&
+              _data['group_id'] == remote &&
+              _data['echo'] == null,
+        );
+        await _checkRoster();
+        if (latest != null) _require(_cursor >= latest);
+        if (sealed && pending) {
+          // The sealed transcript ended without an echo. Preserve the draft
+          // locally, never resubmit this operation to another MLS group.
+          _data['unconfirmed'] = (_data.remove('out') as _Map)['op_id'];
+          await _save();
+        }
+        _phase = sealed ? SecurePhase.archive : SecurePhase.protected;
+        return;
+      }
+      _require(events.isNotEmpty);
+    }
+    _phase = SecurePhase.disconnected;
+  }
+
+  Future<void> send(
+    String text, {
+    SecureText? reply,
+    void Function()? onQueued,
+  }) => _run(() async {
+    _require(text.trim().isNotEmpty && utf8.encode(text).length <= 4096);
+    await _sync();
+    _require(_phase == SecurePhase.protected && !pending);
+    if (reply != null) {
+      _require(reply.id != null && await containsMessage(reply));
+    }
+    final id = newClientRequestId();
+    final body = utf8.encode(
+      jsonEncode({
+        'dm_id': dmId,
+        'op_id': id,
+        'text': text,
+        if (reply != null) 'reply': reply.id,
+      }),
+    );
+    await _markDirty();
+    final result = await _engine!.createMessage(
+      groupIdBytes: _gid,
+      signerBytes: _signer,
+      message: body,
+    );
+    if (reply != null) _data['pending_reply'] = reply.id;
+    await _queue(id, 'app', epoch, result.ciphertext, text: text);
+    try {
+      await _flush();
+    } finally {
+      // A definitive epoch rejection has neither an outbox entry nor an echo.
+      if (pending || (_data['echo'] as _Map?)?['op_id'] == id) {
+        onQueued?.call();
+      }
+    }
+    await _sync();
+  });
+
+  Future<void> rotate() => _run(() async {
+    await _sync();
+    _require(_phase == SecurePhase.protected && !pending);
+    await _markDirty();
+    final change = await _engine!.flexibleCommit(
+      groupIdBytes: _gid,
+      signerBytes: _signer,
+      options: FlexibleCommitOptions(
+        addKeyPackages: const [],
+        removeIndices: Uint32List(0),
+        forceSelfUpdate: true,
+        consumePendingProposals: false,
+        createGroupInfo: false,
+        useRatchetTreeExtension: false,
+        keepPending: true,
+      ),
+    );
+    await _queue(newClientRequestId(), 'commit', epoch + 1, change.commit);
+    await _flush();
+    await _sync();
+  });
+
+  Future<void> _queue(
+    String id,
+    String kind,
+    int next,
+    Uint8List payload, {
+    String? text,
+  }) async {
+    _require(!pending && payload.length <= 32768);
+    _data['out'] = {
+      'device_id': deviceId,
+      'peer_device_id': peerDevice,
+      'op_id': id,
+      'kind': kind,
+      'group_id': _data['group_id'],
+      'epoch': next,
+      'payload': base64Encode(payload),
+      'format': 'mls1',
+    };
+    if (text != null) _data['draft'] = text;
+    _data.remove('dirty');
+    await _save();
+  }
+
+  Future<void> _flush() async {
+    final out = _data['out'] as _Map;
+    _require(
+      out['peer_device_id'] == peerDevice && out['device_id'] == deviceId,
+    );
+    late final _Map ack;
+    try {
+      ack = await _call('secure_send', out);
+    } on GrchatException catch (error) {
+      if (error.code == 'EPOCH_CONFLICT' && out['kind'] != 'welcome') {
+        // The ordered relay definitively rejected this operation. Catch up
+        // before any further user-initiated send, never re-encrypt silently.
+        if (out['kind'] == 'commit') {
+          await _engine!.clearPendingCommit(groupIdBytes: _gid);
+        }
+        _data.remove('out');
+        _data.remove('draft');
+        _data.remove('pending_reply');
+        await _save();
+      }
+      rethrow;
+    }
+    _require((ack['seq'] as int) > _cursor);
+    _data['echo'] = {...out, 'seq': ack['seq']};
+    _data.remove('out');
+    await _save();
+  }
+
+  Future<void> _receive(_Map event, _Map peer) async {
+    String? text, replyTo;
+    final mine = event['user_id'] == accountId;
+    if (mine) {
+      final echo = _data['echo'] as _Map;
+      _require(
+        echo.entries.every(
+          (e) => e.key == 'peer_device_id' || e.value == event[e.key],
+        ),
+      );
+      // Earlier peer messages in the old epoch may precede our own echo.
+      if (echo['kind'] == 'commit') {
+        await _markDirty();
+        await _engine!.mergePendingCommit(groupIdBytes: _gid);
+        _data['epoch'] = echo['epoch'];
+        await _checkRoster();
+      }
+      _data.remove('echo');
+      text = _data.remove('draft') as String?;
+      replyTo = _data.remove('pending_reply') as String?;
+    } else {
+      _require(
+        event['user_id'] == peer['user_id'] &&
+            event['device_id'] == peer['device_id'],
+      );
+      final body = await _process(event);
+      text = body?.text;
+      replyTo = body?.replyTo;
+    }
+    if (text != null) {
+      final history = (_data['history'] ??= <dynamic>[]) as List;
+      history.add({
+        'mine': mine,
+        'text': text,
+        'id': "${event['device_id']}/${event['op_id']}",
+        'reply': ?replyTo,
+      });
+      await _spill(history);
+    }
+    _data['seq'] = event['seq'];
+    _data.remove('dirty');
+    await _save();
+  }
+
+  Future<void> close() async {
+    _closed = true;
+    try {
+      await _active;
+    } catch (_) {
+      // The cancelled request must not outlive the account.
+    }
+    try {
+      await _engine?.close();
+    } finally {
+      _data = {};
+      _peer = null;
+      _phase = SecurePhase.disconnected;
+      await _vault.close();
+    }
+  }
+}

@@ -1,0 +1,306 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:grchat_client/src/auth/auth_repository.dart';
+import 'package:grchat_client/src/secure/secure_dm.dart';
+
+typedef _Map = Map<String, dynamic>;
+
+/// Delivery only. The cryptography and separate on-disk databases are real.
+/// The platform vault is replaced to avoid touching a Windows user profile.
+class _Relay {
+  final devices = <String, _Map>{};
+  final events = <_Map>[];
+  int calls = 0;
+  bool loseAck = false;
+  bool offlineSend = false;
+  bool unsupported = false;
+  bool leak = false;
+  bool forged = false;
+
+  SecureRequest forUser(String user) => (type, fields) async {
+    calls++;
+    if (unsupported) throw GrchatException('UNSUPPORTED_FORMAT');
+    leak |=
+        jsonEncode(fields).contains('marker-') ||
+        fields.keys.any(
+          {'db', 'signer', 'text', 'draft', 'history', 'pin'}.contains,
+        );
+    final response = <String, dynamic>{'type': type};
+    switch (type) {
+      case 'secure_status':
+        return {
+          ...response,
+          'devices': devices.values.toList(),
+          'retire_v': 1,
+          'last_seq': events.length,
+          'sealed': devices.length == 1 && events.isNotEmpty,
+          'epoch': events.lastOrNull?['epoch'] ?? 0,
+          'group_id': events.lastOrNull?['group_id'],
+        };
+      case 'secure_register':
+        devices[user] = {...fields, 'user_id': user};
+      case 'secure_revoke':
+        devices.remove(user);
+        response['revoked'] = true;
+      case 'secure_send':
+        if (offlineSend) throw GrchatException('DISCONNECTED');
+        final old = events
+            .where((e) => e['op_id'] == fields['op_id'])
+            .singleOrNull;
+        if (old != null) {
+          expect(old['payload'] == fields['payload'], isTrue);
+          return {...response, 'seq': old['seq']};
+        }
+        events.add({...fields, 'user_id': user, 'seq': events.length + 1});
+        if (loseAck) {
+          loseAck = false;
+          throw GrchatException('DISCONNECTED');
+        }
+        return {...response, 'seq': events.length};
+      case 'secure_page':
+        final after = fields['after'] as int;
+        final page = events.skip(after).take(2).map((event) {
+          final copy = {...event}
+            ..remove('peer_device_id')
+            ..remove('dm_id');
+          if (forged && event['kind'] == 'app') {
+            final broken = base64Decode(event['payload'] as String);
+            broken.last ^= 1;
+            copy['payload'] = base64Encode(broken);
+          }
+          return copy;
+        }).toList();
+        return {
+          ...response,
+          'events': page,
+          'has_more': after + page.length < events.length,
+        };
+      default:
+        throw StateError('Unexpected command');
+    }
+    return response;
+  };
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  late Directory home;
+  late _Relay relay;
+  final clients = <SecureDm>{};
+
+  Future<SecureDm> open(String user) async {
+    final client = await SecureDm.open(
+      serverId: 'test.invalid',
+      dmId: 'fixture',
+      accountId: user,
+      request: relay.forUser(user),
+      testDirectory: home,
+    );
+    clients.add(client);
+    return client;
+  }
+
+  Future<void> close(SecureDm client) async {
+    await client.close();
+    clients.remove(client);
+  }
+
+  setUp(() async {
+    FlutterSecureStorage.setMockInitialValues({});
+    home = await Directory.systemTemp.createTemp('gr-mls-fixture-');
+    relay = _Relay();
+  });
+  tearDown(() async {
+    for (final client in clients.toList()) {
+      await close(client);
+    }
+    await home.delete(recursive: true);
+  });
+
+  Future<(SecureDm, SecureDm)> pair() async {
+    final a = await open('a');
+    final b = await open('b');
+    await a.register();
+    await b.register();
+    await a.sync();
+    expect(a.phase, SecurePhase.verify);
+    await a.verifyPeer(b.localFingerprint!);
+    expect(a.phase, SecurePhase.protected);
+    await b.verifyPeer(a.localFingerprint!);
+    expect(b.phase, SecurePhase.protected);
+    return (a, b);
+  }
+
+  test(
+    'local pages persist beyond the previous horizon and fail closed',
+    () async {
+      final (a, b) = await pair();
+      for (var i = 0; i < 67; i++) {
+        await a.send('marker-$i');
+      }
+      await b.sync();
+      await close(b);
+      final reader = await open('b');
+      expect(reader.available, 67);
+      final before = relay.calls;
+      expect(
+        (await reader.searchLocal('MARKER-0')).items.single.text,
+        'marker-0',
+      );
+      expect((await reader.searchLocal('', offset: 48)).items.length, 19);
+      expect(relay.calls, before);
+      Iterable<File> pages() => home
+          .listSync(recursive: true)
+          .whereType<File>()
+          .where((f) => f.path.endsWith('.page'));
+      expect(pages().length, 2);
+      for (final f in pages()) {
+        expect(
+          utf8.decode(await f.readAsBytes(), allowMalformed: true),
+          isNot(contains('marker-')),
+        );
+      }
+      final outsider = await open('other');
+      await expectLater(outsider.searchLocal('marker'), throwsFormatException);
+      await reader.revoke();
+      expect(pages().length, 1);
+      final file = pages().single;
+      final bytes = await file.readAsBytes();
+      bytes.last ^= 1;
+      await file.writeAsBytes(bytes);
+      await expectLater(a.searchLocal('marker'), throwsA(anything));
+      expect(relay.leak, isFalse);
+    },
+    skip: !Platform.isWindows,
+  );
+
+  test('MLS only, unsupported relay fails closed', () async {
+    relay.unsupported = true;
+    final a = await open('a');
+    expect(a.phase, SecurePhase.unsupported);
+    await expectLater(
+      a.send('marker-unsupported'),
+      throwsA(isA<GrchatException>()),
+    );
+    expect(relay.events.isEmpty, isTrue);
+  }, skip: !Platform.isWindows);
+
+  test(
+    'independent pins, restart, exact retry, update, revoke and no plaintext',
+    () async {
+      final (a, b) = await pair();
+      await a.send('marker-one');
+      await b.sync();
+      expect(b.messages.single.text == 'marker-one', isTrue);
+      await close(b);
+      final reopened = await open('b');
+      expect(reopened.phase, SecurePhase.protected);
+      expect(reopened.messages.single.text == 'marker-one', isTrue);
+      relay.loseAck = true;
+      await expectLater(
+        reopened.send('marker-two', reply: reopened.messages.single),
+        throwsA(isA<GrchatException>()),
+      );
+      expect(reopened.pending, isTrue);
+      await reopened.sync();
+      expect(reopened.pending, isFalse);
+      await a.sync();
+      expect(a.messages.length, 2);
+      expect(a.messages.last.replyTo, a.messages.first.id);
+      expect(relay.events.last.containsKey('reply'), isFalse);
+      expect(a.messages.last.text == 'marker-two', isTrue);
+      await a.rotate();
+      await reopened.sync();
+      expect(reopened.phase, SecurePhase.protected);
+      expect(reopened.epoch, 2);
+      await reopened.send('marker-epoch-two');
+      await a.sync();
+      expect(a.messages.last.text == 'marker-epoch-two', isTrue);
+      await reopened.revoke();
+      await a.sync();
+      expect(a.phase, SecurePhase.archive);
+      expect(a.messages.last.text, 'marker-epoch-two');
+      await expectLater(a.send('marker-stopped'), throwsFormatException);
+      expect(relay.devices.keys, ['a']);
+      expect(relay.leak, isFalse);
+    },
+    skip: !Platform.isWindows,
+  );
+
+  for (final accepted in [false, true]) {
+    test(
+      'sealed delivery resolves pending ciphertext, accepted=$accepted',
+      () async {
+        final (a, b) = await pair();
+        relay.loseAck = accepted;
+        relay.offlineSend = !accepted;
+        await expectLater(
+          a.send('marker-awaiting'),
+          throwsA(isA<GrchatException>()),
+        );
+        expect(a.pending, isTrue);
+        await b.revoke();
+        final size = relay.events.length;
+        await close(a);
+        final resumed = await open('a');
+        expect(resumed.phase, SecurePhase.archive);
+        expect(resumed.pending, isFalse);
+        expect(resumed.unconfirmedAtClose, !accepted);
+        expect(resumed.messages.length, accepted ? 1 : 0);
+        expect(relay.events.length, size);
+      },
+      skip: !Platform.isWindows,
+    );
+  }
+
+  test(
+    'wrong fingerprint and substituted signing key block delivery',
+    () async {
+      final a = await open('a');
+      final b = await open('b');
+      await a.register();
+      await b.register();
+      await a.sync();
+      await a.verifyPeer('0000');
+      expect(a.phase, SecurePhase.verify);
+      expect(relay.events.isEmpty, isTrue);
+      await a.verifyPeer(b.localFingerprint!);
+      expect(a.phase, SecurePhase.protected);
+      relay.devices['b']!['public_key'] = base64Encode(Uint8List(32));
+      await a.sync();
+      expect(a.phase, SecurePhase.changed);
+      await expectLater(
+        a.send('marker-blocked'),
+        throwsA(isA<FormatException>()),
+      );
+      expect(relay.events.length, 1);
+      expect(relay.leak, isFalse);
+    },
+    skip: !Platform.isWindows,
+  );
+
+  test(
+    'tampering does not advance receiver, valid ciphertext remains readable',
+    () async {
+      final (a, b) = await pair();
+      await a.send('marker-original');
+      relay.forged = true;
+      await b.sync();
+      expect(b.phase, SecurePhase.unreadable);
+      expect(b.messages.isEmpty, isTrue);
+      relay.forged = false;
+      await b.sync();
+      expect(b.phase, SecurePhase.protected);
+      expect(b.messages.single.text == 'marker-original', isTrue);
+      relay.events.add({...relay.events.last, 'seq': relay.events.length + 1});
+      await b.sync();
+      expect(b.phase, SecurePhase.unreadable);
+      expect(relay.leak, isFalse);
+    },
+    skip: !Platform.isWindows,
+  );
+}

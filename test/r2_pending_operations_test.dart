@@ -1,0 +1,163 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:grchat_client/src/auth/auth_repository.dart';
+import 'package:grchat_client/src/chat/chat_repository.dart';
+import 'package:grchat_client/src/chat/file_api.dart';
+import 'package:grchat_client/src/transport/grchat_connection.dart';
+
+class _Peer extends GrchatConnection {
+  @override
+  String get cacheEndpoint => 'loopback.invalid:100';
+  final calls = <String>[];
+  String? requestId;
+  String? fileId;
+  bool lose = false;
+  String? error;
+
+  @override
+  Future<Map<String, dynamic>> request(
+    String type, {
+    String? reqId,
+    Map<String, dynamic> fields = const {},
+  }) async {
+    calls.add(type);
+    switch (type) {
+      case 'file_offer':
+        return {'type': 'file_offered', 'file_id': 'existing-file'};
+      case 'file_chunk':
+        return {'received_bytes': base64Decode(fields['data']).length};
+      case 'file_commit':
+        fileId = fields['file_id'];
+        expect(fields['reliable'], true);
+      case 'message_send':
+      case 'message_forward':
+        requestId = fields['request_id'];
+      default:
+        throw StateError('unexpected $type');
+    }
+    if (lose) throw TimeoutException('lost reply');
+    if (error != null) return {'type': 'error', 'code': error};
+    return {'type': 'message_sent', 'message_id': 'confirmed'};
+  }
+}
+
+void main() {
+  setUp(() => SharedPreferences.setMockInitialValues({}));
+  final session = Session(
+    userId: 'user-id',
+    nick: 'name',
+    token: 'session-secret',
+  );
+  test(
+    'legacy negotiation cannot bypass a pending ordinary text receipt',
+    () async {
+      final peer = _Peer()..lose = true;
+      final repo = ChatRepository(peer, session);
+      Future<void> send(bool legacy) async {
+        await repo.messageAction(
+          'message_send',
+          requestId: 'same',
+          text: 'hello',
+          dmId: 'dm',
+          legacyPlainText: legacy,
+        );
+      }
+
+      await expectLater(send(false), throwsA(isA<TimeoutException>()));
+      peer.lose = false;
+      await expectLater(send(true), throwsA(isA<GrchatException>()));
+      expect(peer.calls.length, 1);
+      await send(false);
+      expect(peer.requestId, 'same');
+      await send(true);
+      expect(peer.requestId, isNull);
+    },
+  );
+  for (final action in ['message_send', 'message_forward']) {
+    test(
+      '$action retains ID across a fresh repository and separates destinations',
+      () async {
+        Future<void> submit(_Peer p, String requestId, String dm) async {
+          await ChatRepository(p, session).messageAction(
+            action,
+            requestId: requestId,
+            dmId: dm,
+            origin: 'source-id',
+            text: action == 'message_send' ? 'private-reply' : null,
+          );
+        }
+
+        final lost = _Peer()..lose = true;
+        await expectLater(
+          submit(lost, 'stable', 'one'),
+          throwsA(isA<TimeoutException>()),
+        );
+        final prefs = await SharedPreferences.getInstance();
+        for (final k in prefs.getKeys()) {
+          final stored = '$k ${prefs.get(k)}';
+          for (final value in [
+            'source-id',
+            'user-id',
+            'private-reply',
+            'session-secret',
+          ]) {
+            expect(stored, isNot(contains(value)));
+          }
+        }
+        final fresh = _Peer();
+        await submit(fresh, 'other', 'two');
+        expect(fresh.requestId, 'other');
+        await submit(fresh, 'new-id', 'one');
+        expect(fresh.requestId, 'stable');
+        await submit(fresh, 'another', 'one');
+        expect(fresh.requestId, 'another');
+      },
+    );
+  }
+  test('single commit is confirmed after restart without another offer, with explicit lost and expired outcomes', () async {
+    Future<void> send(_Peer peer, {bool reliable = true}) =>
+        FileApi(peer, session, recovery: () => reliable).uploadFiles(
+          dmId: 'dm',
+          text: 'caption',
+          active: () => true,
+          files: [
+            (
+              name: 'file.txt',
+              length: 3,
+              mime: 'text/plain',
+              digest: null,
+              open: () => Stream.value([1, 2, 3]),
+            ),
+          ],
+        );
+    Matcher code(String c) =>
+        throwsA(isA<GrchatException>().having((e) => e.code, 'code', c));
+    await expectLater(send(_Peer()..lose = true), code('BATCH_PENDING'));
+    final negotiating = _Peer();
+    await expectLater(
+      send(negotiating, reliable: false),
+      code('BATCH_PENDING'),
+    );
+    expect(negotiating.calls, isEmpty);
+    final again = _Peer();
+    await send(again);
+    expect(again.calls, ['file_commit']);
+    expect(again.fileId, 'existing-file');
+    await expectLater(send(_Peer()..lose = true), code('BATCH_PENDING'));
+    await expectLater(
+      send(_Peer()..error = 'UPLOAD_LOST'),
+      code('UPLOAD_LOST'),
+    );
+    final second = _Peer()..lose = true;
+    await expectLater(send(second), code('BATCH_PENDING'));
+    expect(second.calls.first, 'file_offer');
+    for (var i = 0; i < 2; i++) {
+      final expired = _Peer()..error = 'UPLOAD_EXPIRED';
+      await expectLater(send(expired), code('UPLOAD_EXPIRED'));
+      expect(expired.calls, ['file_commit']);
+    }
+  });
+}

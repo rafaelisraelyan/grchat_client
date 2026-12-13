@@ -1,0 +1,282 @@
+part of 'redesign_demo_data.dart';
+
+/// Session-local data only. Message IDs are unique across the demo threads.
+class _DemoMessageState {
+  final read = <String>{};
+  final preferences = <String, bool>{};
+  final pins = <String, List<_Json>>{};
+  final sent = <(String, String, String), _Json>{};
+}
+
+extension _DemoMessages on DemoConnection {
+  _Json? _messageCommand(String type, _Json fields) {
+    switch (type) {
+      case 'notification_list':
+      case 'notification_set':
+        return _demoPreferences(type, fields);
+      case 'read_state':
+        return {
+          'type': 'read_state',
+          'states': [
+            for (final scope in (fields['scopes'] as List).cast<_Json>())
+              _demoReadState(scope),
+          ],
+        };
+      case 'message_edit':
+      case 'message_delete':
+        // The existing handler updates the original and emits its usual event.
+        _updateMessageReferences(
+          fields['message_id'] as String,
+          type == 'message_delete' ? null : fields['text'] as String,
+        );
+        return null;
+      case 'message_send':
+        if (fields['reply_to_id'] == null) return null;
+      case 'message_forward':
+      case 'message_react':
+      case 'message_pins':
+      case 'message_pin':
+      case 'read_mark':
+      case 'message_context':
+        break;
+      default:
+        return null;
+    }
+
+    final dm = fields['dm_id'] as String?;
+    final channel = fields['channel_id'] as String?;
+    if ((dm == null) == (channel == null)) return DemoConnection._missing;
+    final key = dm ?? channel!;
+    final scope = <String, dynamic>{dm != null ? 'dm_id' : 'channel_id': key};
+    final messages = _messages[key] ?? const <_Json>[];
+    final id = fields['message_id'];
+    final index = messages.indexWhere((m) => m['message_id'] == id);
+    // The viewer also opens context in broadcast feeds. Only return items
+    // from the requested conversation and keep their media descriptors.
+    if (type == 'message_context') {
+      if (index < 0 ||
+          messages[index]['dm_id'] != dm ||
+          messages[index]['channel_id'] != channel) {
+        return DemoConnection._missing;
+      }
+      final start = (index - 20).clamp(0, index);
+      return {
+        'type': 'message_context',
+        ...scope,
+        'messages': [
+          for (final item in messages.skip(start).take(index - start + 21))
+            {...item},
+        ],
+      };
+    }
+    if (dm != null) {
+      if (!_direct.any((thread) => thread['dm_id'] == dm)) {
+        return DemoConnection._missing;
+      }
+    } else if (![...DemoConnection._communities, ..._demoCommunities]
+        .expand((group) => (group['channels'] as List).cast<_Json>())
+        .any((room) => room['channel_id'] == key && room['type'] == 'text')) {
+      return DemoConnection._missing;
+    }
+    if (type == 'message_send' || type == 'message_forward') {
+      return _deliverDemoMessage(type, fields, key, dm != null, messages);
+    }
+    if (index < 0 && type != 'message_pins') return DemoConnection._missing;
+    switch (type) {
+      case 'message_pins':
+      case 'message_pin':
+        final canPin = dm != null
+            ? !_blockedDirect(dm)
+            : [...DemoConnection._communities, ..._demoCommunities].any(
+                (server) =>
+                    const {'owner', 'admin'}.contains(server['role']) &&
+                    (server['channels'] as List).any(
+                      (room) => room['channel_id'] == channel,
+                    ),
+              );
+        if (type == 'message_pin' && !canPin) return DemoConnection._denied;
+        final pins = _demoMessages.pins.putIfAbsent(key, () => []);
+        if (type == 'message_pin') {
+          final item = messages[index];
+          if (fields['pinned'] == true) {
+            if (!pins.contains(item)) {
+              if (pins.length >= 20) {
+                return {'type': 'error', 'code': 'PIN_LIMIT'};
+              }
+              pins.insert(0, item);
+            }
+          } else {
+            pins.remove(item);
+          }
+          _events.add({'type': 'message_pins_changed', ...scope});
+        }
+        return {
+          'type': 'message_pins',
+          ...scope,
+          'can_pin': canPin,
+          'pins': [
+            for (final item in pins) {...item},
+          ],
+        };
+      case 'read_mark':
+        for (final item in messages.take(index + 1)) {
+          _demoMessages.read.add(item['message_id'] as String);
+        }
+        _events.add({'type': 'read_changed', ...scope});
+        return {
+          'type': 'read_state',
+          'states': [_demoReadState(scope)],
+        };
+      case 'message_react':
+        final item = messages[index];
+        final reaction = fields['reaction'] as String?;
+        final update = {
+          'reaction_version': (item['reaction_version'] as int? ?? 0) + 1,
+          'my_reaction': reaction,
+          'counts': <String, int>{?reaction: 1},
+        };
+        item.addAll(update);
+        final event = {
+          'type': 'message_reaction_changed',
+          ...scope,
+          'message_id': id,
+          ...update,
+        };
+        _events.add(event);
+        return event;
+    }
+    return null;
+  }
+
+  _Json _demoReadState(_Json scope) {
+    final key = scope['dm_id'] ?? scope['channel_id'];
+    final incoming = (_messages[key] ?? const <_Json>[]).where(
+      (m) =>
+          m['author_id'] != DemoConnection.selfId &&
+          m['kind'] != 'post' &&
+          m['kind'] != 'call' &&
+          m['dm_id'] == scope['dm_id'] &&
+          !_demoMessages.read.contains(m['message_id']),
+    );
+    return {
+      ...scope,
+      'unread': incoming.length,
+      'first_unread_id': incoming.firstOrNull?['message_id'],
+    };
+  }
+
+  _Json _demoPreferences(String type, _Json fields) {
+    final preferences = _demoMessages.preferences;
+    final keys = <String>[];
+    if (type == 'notification_set') {
+      final key = fields['scope'] as String;
+      keys.add(key);
+      if (fields['import'] != true || !preferences.containsKey(key)) {
+        preferences[key] = fields['muted'] as bool;
+        _events.add({'type': 'notifications_changed', 'scope': key});
+      }
+    } else {
+      keys.addAll((fields['scopes'] as List).cast<String>());
+    }
+    return {
+      'type': 'notifications',
+      'preferences': {
+        for (final key in keys)
+          if (preferences.containsKey(key)) key: preferences[key]!,
+      },
+    };
+  }
+
+  _Json _deliverDemoMessage(
+    String type,
+    _Json fields,
+    String key,
+    bool direct,
+    List<_Json> messages,
+  ) {
+    final request = fields['request_id'] as String?;
+    if (request != null) {
+      final previous = _demoMessages.sent[(type, key, request)];
+      if (previous != null) return previous;
+    }
+    final forward = type == 'message_forward';
+    final originId = fields[forward ? 'source_message_id' : 'reply_to_id'];
+    final candidates = forward ? _messages.values.expand((m) => m) : messages;
+    final source = candidates
+        .where((m) => m['message_id'] == originId)
+        .firstOrNull;
+    if (forward && _blockedDirect(source?['dm_id'])) {
+      return DemoConnection._denied;
+    }
+    if (source == null ||
+        source['kind'] == 'post' ||
+        source['kind'] == 'call') {
+      return DemoConnection._missing;
+    }
+    final now = DateTime.now().toUtc();
+    final message = _message(
+      _id('message'),
+      DemoConnection.selfId,
+      (forward ? source['text'] : fields['text']) as String,
+      key,
+      now.hour,
+      now.minute,
+      direct: direct,
+    )..['created_at'] = now.toIso8601String();
+    if (forward) {
+      final dm = source['dm_id'];
+      final group = _direct.any(
+        (t) => t['dm_id'] == dm && t['is_group'] == true,
+      );
+      message.addAll({
+        'forwarded': true,
+        'forward_origin': {
+          'message_id': originId,
+          'author_nick': source['author_nick'],
+          'source_type': dm == null ? 'room' : (group ? 'group' : 'dm'),
+          if (dm != null) 'dm_id': dm else 'channel_id': source['channel_id'],
+        },
+        if (source['attachments'] != null) 'attachments': source['attachments'],
+        if (source['media'] != null) 'media': source['media'],
+      });
+    } else {
+      message['reply_to_id'] = originId;
+      message['quote'] = _demoQuote(source['author_nick'], source['text']);
+    }
+    (_messages[key] ??= []).add(message);
+    _events.add({...message, 'type': 'message_new'});
+    final result = {
+      'type': 'message_sent',
+      'message_id': message['message_id'],
+    };
+    if (request != null) _demoMessages.sent[(type, key, request)] = result;
+    return result;
+  }
+
+  _Json _demoQuote(String author, String text) => {
+    'author_nick': author,
+    'text': String.fromCharCodes(text.runes.take(140)),
+  };
+
+  void _updateMessageReferences(String id, String? text) {
+    if (text == null) {
+      for (final pins in _demoMessages.pins.values) {
+        pins.removeWhere((m) => m['message_id'] == id);
+      }
+      _demoMessages.read.remove(id);
+    }
+    for (final message in _messages.values.expand((thread) => thread)) {
+      if (text == null && message['forward_origin']?['message_id'] == id) {
+        message.remove('forward_origin');
+      }
+      if (message['reply_to_id'] != id) continue;
+      if (text == null) {
+        message.remove('quote');
+        message.remove('reply_to_id');
+        message['reply_unavailable'] = true;
+      } else {
+        message['quote'] = _demoQuote(message['quote']['author_nick'], text);
+      }
+    }
+  }
+}

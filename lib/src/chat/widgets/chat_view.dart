@@ -1,9 +1,29 @@
+import 'dart:async';
+
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../widgets/action_hints.dart';
+import '../../auth/auth_repository.dart' show GrchatException;
+import '../adaptive_workspace.dart';
+import '../../settings/workspace_preferences.dart';
 import '../home_state.dart';
+import '../broadcast_notifications.dart';
+import '../post_repository.dart';
+import '../post_state.dart';
+import '../pending_publication.dart';
+import '../community_channel_access.dart';
+import '../../media/media_cache_provider.dart';
+import 'broadcast_composer.dart';
+import 'post_engagement.dart';
+import 'post_comments.dart';
+import 'channel_info.dart';
+import 'publication_tools.dart';
+import '../../media/media_capture.dart';
+import 'media_composer.dart';
 import '../presence_text.dart';
 import '../../voice/voice_state.dart';
 import '../../call/media_session.dart';
@@ -13,91 +33,712 @@ import '../../widgets/avatar.dart';
 import '../../widgets/toast.dart';
 import 'empty_chat.dart';
 import '../models.dart';
+import '../chat_repository.dart';
+import '../file_api.dart';
+import '../../transport/client_request_id.dart';
 import '../../app/providers.dart';
 import '../../app/theme.dart';
 import '../../call/call_state.dart';
 import '../../call/group_call.dart';
 import 'message_list.dart';
+import 'message_context.dart';
+import 'ordinary_pins.dart';
+import 'unread_navigator.dart';
+import '../../secure/secure_dm_screen.dart';
+
+import 'package:window_manager/window_manager.dart';
+
 import 'channel_feed.dart';
 import 'dialogs.dart';
 
 /// Center column: header, message list, composer.
 class ChatView extends ConsumerStatefulWidget {
-  const ChatView(
-      {super.key,
-      required this.onToggleMembers,
-      required this.onInvite});
+  const ChatView({
+    super.key,
+    required this.onToggleMembers,
+    required this.onInvite,
+  });
 
   final VoidCallback onToggleMembers;
   final VoidCallback onInvite;
 
   @override
-  ConsumerState<ChatView> createState() => _ChatViewState();
+  ConsumerState<ChatView> createState() => ChatViewState();
 }
 
-class _ChatViewState extends ConsumerState<ChatView> {
+class ChatViewState extends ConsumerState<ChatView>
+    with WidgetsBindingObserver {
+  Timer? _readingTimer;
+  String? _lastMark;
+  int _readTicket = 0;
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _readTicket++;
+    _readingTimer?.cancel();
+    if (state == AppLifecycleState.resumed) _queueRead();
+  }
+
+  void _queueRead() {
+    _readingTimer?.cancel();
+    final ticket = ++_readTicket;
+    if (_securePane != null) return;
+    final session = ref.read(sessionProvider);
+    final scope = _historyKey(ref.read(homeStateProvider).scope);
+    if (scope == null || session == null) return;
+    _readingTimer = Timer(const Duration(milliseconds: 650), () async {
+      bool current() =>
+          mounted &&
+          ticket == _readTicket &&
+          ref.read(sessionProvider) == session &&
+          ref.read(homeStateProvider).scope?.key == scope &&
+          ModalRoute.of(context)?.isCurrent == true &&
+          WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed &&
+          TickerMode.valuesOf(context).enabled &&
+          _hasScrollMetrics &&
+          !_adjustingHistory &&
+          !_scroll.position.isScrollingNotifier.value;
+      if (!current()) return;
+      try {
+        if (!await windowManager.isFocused() || !current()) return;
+        final home = ref.read(homeStateProvider.notifier);
+        final data = ref.read(homeStateProvider);
+        final first = home.firstUnread[scope];
+        if (first == null || data.loading) return;
+        final visible = _messageListKey.currentState?.visibleForRead(
+          _scroll.position,
+        );
+        if (visible == null || !visible.contains(first)) return;
+        Message? target;
+        for (final message in data.messages.skipWhile((m) => m.id != first)) {
+          if (message.authorId == session.userId || message.isCall) continue;
+          if (!visible.contains(message.id)) break;
+          target = message;
+        }
+        if (target == null || target.id == _lastMark || !current()) return;
+        _lastMark = target.id;
+        try {
+          await home.markRead(target);
+        } finally {
+          _lastMark = null;
+        }
+      } catch (_) {
+        /* Unsupported focus query or closed socket: leave unread. */
+      }
+    });
+  }
+
+  final _readingArea = GlobalKey();
+  static const _nearHistoryEnd = 72.0;
   final _input = TextEditingController();
+  final _draftsByScope = <String, TextEditingValue>{};
+  TextEditingValue? _draftBeforeEdit;
   final _inputFocus = FocusNode();
   final _scroll = ScrollController();
+  final _messageListKey = GlobalKey<MessageListState>();
+  final _readingLocations =
+      <String, ({MessageViewportAnchor anchor, double pixels})>{};
+  ({String scope, Size size, TextScaler textScale})? _historyViewport;
+  int _scrollGeneration = 0;
+  int _newMessages = 0;
+  bool _adjustingHistory = false;
+  bool _followsHistoryEnd = true;
+  bool _atHistoryEnd = true;
+  bool _locationPending = false;
+  final _discussionDrafts = <PostDiscussionId, PostDiscussionDraft>{};
+  final _discussionFocus = FocusNode(debugLabel: 'Post discussion');
+  FocusNode? _focusBeforeDiscussion;
+  Message? _discussionPost;
+  bool _broadcastDocked = false;
+  bool _broadcastInfoOpen = false;
+  final _feedHighlights = ValueNotifier<String?>(null);
+  Timer? _feedHighlightTimer;
+  String? _feedCenter;
+  String? _feedScope;
+  final _feedViewportKey = GlobalKey();
+  ({String scope, double width, TextScaler scaler})? _feedLayout;
+  int _feedRelayout = 0;
+  int _feedNavigation = 0;
   bool _typingSent = false;
   double? _uploading;
+  bool _cancelUpload = false;
+  final _sendingText = <String>{};
+  bool _replySending = false;
+  String? _pendingReplyId;
+  (String, String, String)? _pendingReply;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _scroll.addListener(_onScroll);
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _readingTimer?.cancel();
     _scroll.removeListener(_onScroll);
     _input.dispose();
     _inputFocus.dispose();
+    _discussionFocus.dispose();
+    _feedHighlightTimer?.cancel();
+    _feedHighlights.dispose();
     _scroll.dispose();
+    for (final draft in _discussionDrafts.values) {
+      draft.dispose();
+    }
     super.dispose();
   }
 
+  void _finishCaptureIn(String scopeKey) {
+    if (ref.read(mediaCaptureProvider).scopeKey != scopeKey) return;
+    unawaited(ref.read(mediaCaptureProvider.notifier).finishWhenLeaving());
+  }
+
+  String? _historyKey(Scope? scope) => switch (scope) {
+    DmScope() => scope.key,
+    ChannelScope()
+        when scope.community != null && scope.channel.type == 'text' =>
+      scope.key,
+    _ => null,
+  };
+
+  bool get _hasScrollMetrics =>
+      _scroll.hasClients && _scroll.position.hasContentDimensions;
+
+  void _afterFrame(VoidCallback callback) {
+    WidgetsBinding.instance.addPostFrameCallback((_) => callback());
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
+  void _rememberLocation(String key) {
+    if (!_hasScrollMetrics) return;
+    final position = _scroll.position;
+    if (position.extentAfter <= _nearHistoryEnd) {
+      _readingLocations.remove(key);
+      return;
+    }
+    final anchor = _messageListKey.currentState?.visibleAnchor(position);
+    if (anchor != null) {
+      _readingLocations[key] = (anchor: anchor, pixels: position.pixels);
+    }
+  }
+
+  void _sampleLocationAfterLayout(String key) {
+    if (_locationPending) return;
+    _locationPending = true;
+    _afterFrame(() {
+      _locationPending = false;
+      if (!mounted || _adjustingHistory) return;
+      if (_historyKey(ref.read(homeStateProvider).scope) == key) {
+        _rememberLocation(key);
+      }
+    });
+  }
+
   void _onScroll() {
-    if (!_scroll.hasClients || _scroll.position.pixels > 200) return;
-    final st = ref.read(homeStateProvider.notifier);
+    _queueRead();
+    if (!_hasScrollMetrics || _adjustingHistory) return;
     final data = ref.read(homeStateProvider);
-    if (data.loadingOlder || !data.hasMore || data.messages.isEmpty) return;
-    final prevMax = _scroll.position.maxScrollExtent;
-    final prevPixels = _scroll.position.pixels;
-    st.loadOlder().then((n) {
-      if (n > 0 && mounted && _scroll.hasClients) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (!_scroll.hasClients) return;
-          final grown = _scroll.position.maxScrollExtent - prevMax;
-          _scroll.jumpTo((prevPixels + grown)
-              .clamp(0.0, _scroll.position.maxScrollExtent));
+    final key = _historyKey(data.scope);
+    final position = _scroll.position;
+    if (key != null) {
+      // Scroll listeners can fire before lazy children have been laid out at
+      // this offset. The position itself is current, the visible rows are not.
+      _followsHistoryEnd = position.extentAfter <= _nearHistoryEnd;
+      _atHistoryEnd = position.extentAfter <= 1;
+      _sampleLocationAfterLayout(key);
+      if (_newMessages > 0 && position.extentAfter <= 1) {
+        _afterFrame(() {
+          if (!mounted || !_hasScrollMetrics || _newMessages == 0) return;
+          if (_historyKey(ref.read(homeStateProvider).scope) == key &&
+              _scroll.position.extentAfter <= 1) {
+            setState(() => _newMessages = 0);
+          }
         });
       }
+    }
+
+    if (position.pixels > 200) return;
+    if (data.loadingOlder || !data.hasMore || data.messages.isEmpty) return;
+    final home = ref.read(homeStateProvider.notifier);
+    if (key != null) {
+      // The state listener preserves the laid-out reading anchor on prepend.
+      unawaited(home.loadOlder());
+      return;
+    }
+
+    // Keep the publication feed's existing scrolling policy.
+    final scopeKey = data.scope?.key;
+    final previousMax = position.maxScrollExtent;
+    final previousPixels = position.pixels;
+    unawaited(
+      home.loadOlder().then((count) {
+        if (count == 0 || !mounted) return;
+        _afterFrame(() {
+          if (!mounted ||
+              !_hasScrollMetrics ||
+              ref.read(homeStateProvider).scope?.key != scopeKey) {
+            return;
+          }
+          final current = _scroll.position;
+          final grown = current.maxScrollExtent - previousMax;
+          _scroll.jumpTo(
+            (previousPixels + grown).clamp(0.0, current.maxScrollExtent),
+          );
+        });
+      }),
+    );
+  }
+
+  bool _isCurrentScroll(String key, int generation) =>
+      mounted &&
+      _scrollGeneration == generation &&
+      _historyKey(ref.read(homeStateProvider).scope) == key;
+
+  void _finishHistoryScroll(String key, int generation) {
+    if (!_isCurrentScroll(key, generation)) return;
+    _adjustingHistory = false;
+    _onScroll();
+  }
+
+  void _moveToLatest(String key, {bool animate = false}) {
+    final generation = ++_scrollGeneration;
+    _adjustingHistory = true;
+    _followsHistoryEnd = true;
+
+    void settle([int attempts = 0]) {
+      _afterFrame(() {
+        if (!_isCurrentScroll(key, generation)) return;
+        if (!_hasScrollMetrics ||
+            _scroll.position.extentAfter <= 1 ||
+            attempts == 7) {
+          _finishHistoryScroll(key, generation);
+          return;
+        }
+        // A lazy list can revise its end after building the final rows.
+        _scroll.jumpTo(_scroll.position.maxScrollExtent);
+        settle(attempts + 1);
+      });
+    }
+
+    if (!animate) {
+      settle();
+      return;
+    }
+    _afterFrame(() async {
+      if (!_isCurrentScroll(key, generation)) return;
+      if (_hasScrollMetrics && !MediaQuery.disableAnimationsOf(context)) {
+        await _scroll.animateTo(
+          _scroll.position.maxScrollExtent,
+          duration: const Duration(milliseconds: 180),
+          curve: Curves.easeOut,
+        );
+      }
+      if (_isCurrentScroll(key, generation)) settle();
+    });
+  }
+
+  void _restoreLocation(
+    String key,
+    MessageViewportAnchor anchor,
+    double fallback, {
+    double? extentBeforePrepend,
+  }) {
+    final generation = ++_scrollGeneration;
+    _adjustingHistory = true;
+
+    void restore([int attempts = 0]) {
+      _afterFrame(() {
+        if (!_isCurrentScroll(key, generation)) return;
+        if (!_hasScrollMetrics) {
+          _finishHistoryScroll(key, generation);
+          return;
+        }
+        final position = _scroll.position;
+        final exact = _messageListKey.currentState?.scrollOffsetFor(anchor);
+        if (attempts == 4 || (exact == null && attempts > 0)) {
+          _finishHistoryScroll(key, generation);
+          return;
+        }
+        final growth = extentBeforePrepend == null
+            ? 0.0
+            : position.maxScrollExtent - extentBeforePrepend;
+        final target = (exact ?? (fallback + growth)).clamp(
+          position.minScrollExtent,
+          position.maxScrollExtent,
+        );
+        if ((target - position.pixels).abs() <= 0.5) {
+          _finishHistoryScroll(key, generation);
+        } else {
+          _scroll.jumpTo(target);
+          restore(attempts + 1);
+        }
+      });
+    }
+
+    restore();
+  }
+
+  void _watchHistory(HomeData? before, HomeData after) {
+    final scope = after.scope;
+    final changedScope = before?.scope?.key != scope?.key;
+    if (changedScope) {
+      _scrollGeneration++;
+      _adjustingHistory = false;
+      _historyViewport = null;
+      _newMessages = 0;
+      _followsHistoryEnd = true;
+      _atHistoryEnd = true;
+    }
+
+    final key = _historyKey(scope);
+    final oldMessages = before?.messages ?? const <Message>[];
+    final messages = after.messages;
+    if (key == null) {
+      if (scope is ChannelScope &&
+          scope.community == null &&
+          messages.isNotEmpty &&
+          oldMessages.lastOrNull?.id != messages.last.id) {
+        _afterFrame(() {
+          if (mounted && ref.read(homeStateProvider).scope?.key == scope.key) {
+            _scrollDown();
+          }
+        });
+      }
+      return;
+    }
+    if (messages.isEmpty || after.loading) return;
+
+    final location = _readingLocations[key];
+    if (changedScope || oldMessages.isEmpty || before?.loading == true) {
+      if (location != null &&
+          messages.any((message) => message.id == location.anchor.messageId)) {
+        _restoreLocation(key, location.anchor, location.pixels);
+      } else {
+        _moveToLatest(key);
+      }
+      return;
+    }
+    if (identical(oldMessages, messages)) return;
+
+    final previousTail = oldMessages.last.id;
+    if (messages.last.id != previousTail) {
+      final tailIndex = messages.lastIndexWhere(
+        (message) => message.id == previousTail,
+      );
+      if (tailIndex >= 0) {
+        final added = messages.skip(tailIndex + 1);
+        final myId = ref.read(sessionProvider)?.userId;
+        if (_followsHistoryEnd ||
+            added.any((message) => message.authorId == myId)) {
+          _newMessages = 0;
+          _moveToLatest(key, animate: true);
+          return;
+        }
+        _newMessages += added.length;
+      }
+    }
+
+    if (location != null &&
+        !_locationPending &&
+        _hasScrollMetrics &&
+        messages.any((message) => message.id == location.anchor.messageId)) {
+      final prepended =
+          messages.first.id != oldMessages.first.id &&
+          messages.any((message) => message.id == oldMessages.first.id);
+      _restoreLocation(
+        key,
+        location.anchor,
+        location.pixels,
+        extentBeforePrepend: prepended
+            ? _scroll.position.maxScrollExtent
+            : null,
+      );
+    }
+  }
+
+  void _keepHistoryOnResize(String key, {required bool viewportChanged}) {
+    if (!_hasScrollMetrics || _adjustingHistory || _locationPending) return;
+    final location = _readingLocations[key];
+    if ((viewportChanged && _followsHistoryEnd) ||
+        (!viewportChanged && _atHistoryEnd)) {
+      _moveToLatest(key);
+    } else if (location != null && !_followsHistoryEnd) {
+      _restoreLocation(key, location.anchor, location.pixels);
+    }
+  }
+
+  Widget _messageHistory(BuildContext context, HomeData data) {
+    final key = _historyKey(data.scope)!;
+    final myId = ref.watch(sessionProvider)?.userId ?? '';
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final viewport = (
+          scope: key,
+          size: Size(constraints.maxWidth, constraints.maxHeight),
+          textScale: MediaQuery.textScalerOf(context),
+        );
+        if (_historyViewport?.scope == key && _historyViewport != viewport) {
+          _keepHistoryOnResize(key, viewportChanged: true);
+        }
+        _historyViewport = viewport;
+
+        final unread = ref.read(homeStateProvider.notifier).firstUnread[key];
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            Positioned.fill(
+              child: NotificationListener<ScrollMetricsNotification>(
+                onNotification: (notification) {
+                  if (notification.depth == 0) {
+                    _keepHistoryOnResize(key, viewportChanged: false);
+                  }
+                  return false;
+                },
+                child: NotificationListener<UserScrollNotification>(
+                  onNotification: (notification) {
+                    if (notification.depth == 0 &&
+                        notification.direction != ScrollDirection.idle) {
+                      _scrollGeneration++;
+                      _adjustingHistory = false;
+                      _onScroll();
+                    }
+                    return false;
+                  },
+                  child: MessageList(
+                    key: _messageListKey,
+                    controller: _scroll,
+                    messages: data.messages,
+                    myId: myId,
+                  ),
+                ),
+              ),
+            ),
+            Positioned(
+              right: 16,
+              bottom: 10,
+              child: ListenableBuilder(
+                listenable: _scroll,
+                builder: (context, _) {
+                  final count = unread == null
+                      ? _newMessages
+                      : (data.unread[key] ?? 0);
+                  final show =
+                      unread != null ||
+                      _newMessages > 0 ||
+                      (_hasScrollMetrics &&
+                          _scroll.position.extentAfter > _nearHistoryEnd);
+                  return IgnorePointer(
+                    ignoring: !show,
+                    child: AnimatedSwitcher(
+                      duration: const Duration(milliseconds: 155),
+                      child: show
+                          ? UnreadNavigator(
+                              count: count,
+                              firstUnread: unread != null,
+                              onPressed: () {
+                                if (unread == null) {
+                                  _moveToLatest(key, animate: true);
+                                } else {
+                                  showMessageContext(
+                                    context,
+                                    ref,
+                                    messageId: unread,
+                                    dmId: key.startsWith('d:')
+                                        ? key.substring(2)
+                                        : null,
+                                    channelId: key.startsWith('c:')
+                                        ? key.substring(2)
+                                        : null,
+                                    readScope: key,
+                                  );
+                                }
+                              },
+                            )
+                          : const SizedBox.shrink(),
+                    ),
+                  );
+                },
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget? _securePane;
+  String? _secureScope;
+
+  void _leaveSecure() {
+    setState(() {
+      _secureScope = null;
+      _securePane = null;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _queueRead();
+    });
+  }
+
+  void _openSecure(DmScope scope) {
+    final session = ref.read(sessionProvider);
+    final connection = ref.read(connectionProvider);
+    final endpoint = connection.cacheEndpoint;
+    if (session == null || endpoint == null) return;
+    final id = scope.thread.id;
+    _readingTimer?.cancel();
+    _readTicket++;
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() {
+      _secureScope = scope.key;
+      _securePane = Consumer(
+        builder: (context, watch, _) {
+          if (watch.watch(sessionProvider)?.userId != session.userId ||
+              watch.watch(connectionProvider) != connection) {
+            return Center(
+              child: TextButton(
+                onPressed: _leaveSecure,
+                child: const Text('Сеанс завершён · Назад'),
+              ),
+            );
+          }
+          return SecureDmScreen(
+            onExit: _leaveSecure,
+            peerLabel: scope.thread.title(session.userId),
+            serverId: endpoint,
+            accountId: session.userId,
+            dmId: id,
+            request: (type, fields) async {
+              final current = watch.read(sessionProvider);
+              if (current == null ||
+                  current.userId != session.userId ||
+                  watch.read(connectionProvider) != connection ||
+                  connection.cacheEndpoint != endpoint) {
+                throw StateError('Account changed');
+              }
+              final generation = connection.socketGeneration;
+              final result = await connection.request(
+                type,
+                fields: {
+                  ...fields,
+                  'dm_id': id,
+                  'session_token': current.token,
+                },
+              );
+              if (!context.mounted ||
+                  watch.read(sessionProvider) != current ||
+                  generation != connection.socketGeneration) {
+                throw StateError('Session changed');
+              }
+              return result;
+            },
+          );
+        },
+      );
     });
   }
 
   void _scrollDown() {
     if (!_scroll.hasClients) return;
-    _scroll.animateTo(_scroll.position.maxScrollExtent,
-        duration: const Duration(milliseconds: 200), curve: Curves.easeOut);
+    _scroll.animateTo(
+      _scroll.position.maxScrollExtent,
+      duration: const Duration(milliseconds: 200),
+      curve: Curves.easeOut,
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final data = ref.watch(homeStateProvider);
     final scope = data.scope;
-    ref.listen(homeStateProvider, (_, next) {
-      if (next.messages.isNotEmpty) {
-        WidgetsBinding.instance.addPostFrameCallback((_) => _scrollDown());
+    final textCommunity = scope is ChannelScope && scope.channel.type == 'text'
+        ? scope.community
+        : null;
+    var canWrite = true;
+    if (textCommunity != null &&
+        scope is ChannelScope &&
+        ref.watch(communityChannelAclSupportedProvider).value == true) {
+      final aclProvider = communityChannelAccessProvider((
+        communityId: textCommunity.id,
+        channelId: scope.channel.id,
+      ));
+      canWrite = ref.watch(aclProvider).value?.canWrite ?? true;
+      ref.listen(aclProvider.select((state) => state.value?.canWrite), (
+        before,
+        after,
+      ) {
+        if (after != false || before == false) return;
+        _finishCaptureIn(scope.key);
+      });
+    }
+    ref.listen(homeStateProvider, _watchHistory);
+    ref.listen(homeStateProvider, (before, after) {
+      if (before?.messages != after.messages ||
+          before?.unread != after.unread ||
+          before?.scope?.key != after.scope?.key) {
+        _queueRead();
       }
+    });
+    ref.listen(homeStateProvider.select((value) => value.scope?.key), (
+      previous,
+      next,
+    ) {
+      if (previous == next) return;
+      _securePane = null;
+      _secureScope = null;
+      if (previous != null) {
+        final previousDraft = _draftBeforeEdit ?? _input.value;
+        if (previousDraft.text.isEmpty) {
+          _draftsByScope.remove(previous);
+        } else {
+          _draftsByScope[previous] = previousDraft.copyWith(
+            composing: TextRange.empty,
+          );
+        }
+      }
+      _draftBeforeEdit = null;
+      _input.value = _draftsByScope.remove(next) ?? TextEditingValue.empty;
+      _typingSent = false;
+      _focusBeforeDiscussion = null;
+      _discussionPost = null;
+      _broadcastInfoOpen = false;
+      if (previous != null) _finishCaptureIn(previous);
+    });
+    ref.listen(
+      homeStateProvider.select((data) {
+        final scope = data.scope;
+        return scope is ChannelScope && scope.community == null
+            ? (key: scope.key, canPublish: scope.channel.canPublish)
+            : null;
+      }),
+      (previous, next) {
+        if (next != null &&
+            previous?.key == next.key &&
+            previous?.canPublish == true &&
+            !next.canPublish) {
+          _finishCaptureIn(next.key);
+        }
+      },
+    );
+    ref.listen<Message?>(replyingMessageProvider, (before, after) {
+      if (after != null && before?.id != after.id) _inputFocus.requestFocus();
     });
     // Inline edit prefill: once per edit session, then focus the field.
     ref.listen<Message?>(editingMessageProvider, (prev, next) {
       if (next != null && prev?.id != next.id) {
+        _draftBeforeEdit ??= _input.value;
         _input.text = next.text;
         _inputFocus.requestFocus();
+      } else if (next == null && prev != null) {
+        _input.value = _draftBeforeEdit ?? TextEditingValue.empty;
+        _draftBeforeEdit = null;
       }
     });
+    if (scope is DmScope && _secureScope == scope.key && _securePane != null) {
+      return _securePane!;
+    }
     // Standalone channels are broadcast feeds, not chatrooms (§4, §19).
     if (scope is ChannelScope && scope.community == null) {
       return _buildBroadcast(context, data, scope);
@@ -107,158 +748,277 @@ class _ChatViewState extends ConsumerState<ChatView> {
     if (scope is ChannelScope && scope.channel.type == 'voice') {
       return _buildVoiceScope(context, ref, scope);
     }
-    return Column(children: [
-      Container(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-        decoration: BoxDecoration(
-            border: Border(
-                bottom: BorderSide(
-                    color: Theme.of(context)
-                        .dividerColor
-                        .withValues(alpha: 0.3)))),
-        child: Row(children: [
-          Expanded(
-              child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
+    final colors = GrchatColors.of(context);
+    return Column(
+      children: [
+        Container(
+          constraints: const BoxConstraints(minHeight: 66),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+          color: Color.lerp(colors.bgChat, colors.surface, .55),
+          child: Row(
             children: [
-              Text(scope?.title ?? 'Выбери чат',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                      fontSize: 16, fontWeight: FontWeight.w700)),
-              if (scope is DmScope && !scope.thread.isGroup)
-                _DmHeaderStatus(scope: scope),
-            ],
-          )),
-          if (scope is ChannelScope) ...[
-            if (scope.channel.alias.isNotEmpty)
-              IconButton(
-                  tooltip: 'Копировать адрес канала',
-                  icon: const Icon(Icons.link, size: 20),
-                  onPressed: () {
-                    Clipboard.setData(ClipboardData(
-                        text: addressOf(SearchTargetType.channel,
-                            scope.channel.alias)));
-                    Toast.show(context, 'Адрес скопирован');
-                  }),
-            IconButton(
-                tooltip: scope.community == null
-                    ? 'Добавить участника'
-                    : 'Скопировать инвайт',
-                icon: const Icon(Icons.person_add, size: 20),
-                onPressed: widget.onInvite),
-          ],
-          if (scope is DmScope) ...[
-            IconButton(
-                tooltip: 'Позвонить',
-                icon: const Icon(Icons.call, size: 20),
-                onPressed: () => _startCall(video: false)),
-            IconButton(
-                tooltip: 'Видеозвонок',
-                icon: const Icon(Icons.videocam, size: 20),
-                onPressed: () => _startCall(video: true)),
-          ],
-          IconButton(
-              tooltip: scope is DmScope && !scope.thread.isGroup
-                  ? 'Профиль'
-                  : 'Участники',
-              icon: const Icon(Icons.people, size: 20),
-              onPressed: widget.onToggleMembers),
-        ]),
-      ),
-      Expanded(
-        child: data.loading
-            ? const Center(child: CircularProgressIndicator())
-            : data.scope == null
-                ? const Center(child: Text('Выбери канал или личку слева'))
-                : data.messages.isEmpty
-                    ? EmptyChat(
-                        scope: data.scope!,
-                        myId:
-                            ref.watch(sessionProvider)?.userId ?? '',
-                      )
-                    : MessageList(
-                        controller: _scroll,
-                        messages: data.messages,
-                        myId:
-                            ref.watch(sessionProvider)?.userId ?? '',
+              if (scope != null) ...[
+                if (scope is DmScope)
+                  Avatar(scope.title, radius: 17)
+                else
+                  _DestinationIcon(icon: Icons.tag_rounded),
+                const SizedBox(width: 10),
+              ],
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      (scope is ChannelScope
+                              ? scope.channel.name
+                              : scope?.title) ??
+                          'Переписка',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 20,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: -.4,
                       ),
-      ),
-      if (scope != null)
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 4, 16, 14),
-          child: Column(mainAxisSize: MainAxisSize.min, children: [
-            if (data.typing.isNotEmpty)
-              Align(
-                alignment: Alignment.centerLeft,
-                child: Padding(
-                  padding: const EdgeInsets.only(left: 4, bottom: 4),
-                  child: Text('${data.typing.join(', ')} печатает…',
-                      style: TextStyle(
-                          color: GrchatColors.of(context).textMuted,
-                          fontSize: 12)),
+                    ),
+                    if (scope is DmScope && !scope.thread.isGroup)
+                      _DmHeaderStatus(scope: scope),
+                    if (scope is ChannelScope && scope.community != null)
+                      Text(
+                        scope.community!.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 12, color: colors.textMuted),
+                      ),
+                  ],
                 ),
               ),
-            if (_uploading != null)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: LinearProgressIndicator(value: _uploading),
-              ),
-            const _EditBanner(),
-            Container(
-              constraints: const BoxConstraints(minHeight: 48),
-              decoration: BoxDecoration(
-                border: Border.all(
-                    color: GrchatColors.of(context).borderSubtle),
-                borderRadius: BorderRadius.circular(12),
-              ),
-              padding: const EdgeInsets.symmetric(horizontal: 4),
-              child: Row(children: [
+              if (scope is ChannelScope) ...[
+                if (scope.channel.alias.isNotEmpty)
+                  IconButton(
+                    tooltip: 'Копировать адрес канала',
+                    icon: const Icon(Icons.link, size: 20),
+                    onPressed: () {
+                      Clipboard.setData(
+                        ClipboardData(
+                          text: addressOf(
+                            SearchTargetType.channel,
+                            scope.channel.alias,
+                          ),
+                        ),
+                      );
+                      Toast.show(context, 'Адрес скопирован');
+                    },
+                  ).labelOnly,
                 IconButton(
-                    tooltip: 'Прикрепить файл',
-                    icon: const Icon(Icons.attach_file, size: 20),
-                    onPressed:
-                        _uploading == null ? _pickAndSend : null),
-                Expanded(
-                  child: Focus(
-                    onKeyEvent: (node, event) =>
-                        _composerKeys(event),
-                    child: TextField(
+                  tooltip: scope.community == null
+                      ? 'Добавить участника'
+                      : 'Скопировать инвайт',
+                  icon: const Icon(Icons.person_add, size: 20),
+                  onPressed: widget.onInvite,
+                ).labelOnly,
+              ],
+              if (scope is DmScope) ...[
+                if (!scope.thread.isGroup &&
+                    ref
+                            .watch(messageFeaturesProvider)
+                            .value
+                            ?.contains('secure_dm_v') ==
+                        true)
+                  IconButton(
+                    key: const ValueKey('dm.secure'),
+                    tooltip: 'Защищённая переписка · эксперимент',
+                    icon: const Icon(Icons.shield_outlined, size: 20),
+                    onPressed: () => _openSecure(scope),
+                  ).labelOnly,
+                IconButton(
+                  tooltip: 'Позвонить',
+                  icon: const Icon(Icons.call, size: 20),
+                  onPressed: () => _startCall(video: false),
+                ).labelOnly,
+                IconButton(
+                  tooltip: 'Видеозвонок',
+                  icon: const Icon(Icons.videocam, size: 20),
+                  onPressed: () => _startCall(video: true),
+                ).labelOnly,
+              ],
+              if (scope != null &&
+                  ref
+                          .watch(messageFeaturesProvider)
+                          .value
+                          ?.contains('notifications_v') ==
+                      true)
+                _notificationMenu(scope),
+              if (scope != null)
+                IconButton(
+                  tooltip: scope is DmScope && !scope.thread.isGroup
+                      ? 'Профиль'
+                      : 'Участники',
+                  icon: const Icon(Icons.badge_outlined, size: 20),
+                  onPressed: widget.onToggleMembers,
+                ).labelOnly,
+            ],
+          ),
+        ),
+        if (scope != null && _historyKey(scope) != null)
+          OrdinaryPinBar(scope: scope),
+        Expanded(
+          key: _readingArea,
+          child: data.loading
+              ? const Center(child: CircularProgressIndicator())
+              : data.scope == null
+              ? const Center(child: Text('Выберите диалог или канал'))
+              : data.messages.isEmpty
+              ? EmptyChat(
+                  scope: data.scope!,
+                  myId: ref.watch(sessionProvider)?.userId ?? '',
+                )
+              : _messageHistory(context, data),
+        ),
+        if (scope != null && !canWrite)
+          const Padding(
+            padding: EdgeInsets.all(14),
+            child: Text('Канал только для чтения'),
+          ),
+        if (scope != null && canWrite)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 14),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (data.typing.isNotEmpty)
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Padding(
+                      padding: const EdgeInsets.only(left: 4, bottom: 4),
+                      child: Text(
+                        '${data.typing.join(', ')} печатает…',
+                        style: TextStyle(
+                          color: GrchatColors.of(context).textMuted,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ),
+                  ),
+                if (_uploading != null)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: LinearProgressIndicator(value: _uploading),
+                        ),
+                        IconButton(
+                          tooltip: 'Отменить загрузку',
+                          icon: const Icon(Icons.close, size: 18),
+                          onPressed: () => _cancelUpload = true,
+                        ),
+                      ],
+                    ),
+                  ),
+                UnifiedMediaComposer(
+                  readingArea: _readingArea,
+                  key: ValueKey(scope.key),
+                  scope: scope,
+                  canRecord:
+                      _uploading == null &&
+                      ref.watch(editingMessageProvider) == null &&
+                      ref.watch(replyingMessageProvider) == null,
+                  showRecorder:
+                      ref.watch(editingMessageProvider) == null &&
+                      ref.watch(replyingMessageProvider) == null,
+                  textBuilder: (context, recordActions) =>
+                      _textComposer(context, scope, recordActions),
+                ),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _textComposer(
+    BuildContext context,
+    Scope scope,
+    Widget? recordActions,
+  ) => Column(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      const _EditBanner(),
+      ListenableBuilder(
+        listenable: _inputFocus,
+        builder: (context, child) => GrchatSurface(
+          depth: GrchatDepth.composer,
+          color: GrchatColors.of(context).surfaceElevated,
+          outline: _inputFocus.hasFocus
+              ? GrchatColors.of(context).accent
+              : null,
+          child: child!,
+        ),
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 48),
+          padding: const EdgeInsets.symmetric(horizontal: 4),
+          child: Row(
+            children: [
+              IconButton(
+                tooltip: 'Прикрепить файл',
+                style: IconButton.styleFrom(minimumSize: const Size.square(44)),
+                icon: const Icon(Icons.attach_file, size: 20),
+                onPressed:
+                    _uploading == null &&
+                        ref.watch(replyingMessageProvider) == null
+                    ? _pickAndSend
+                    : null,
+              ).labelOnly,
+              Expanded(
+                child: Focus(
+                  onKeyEvent: (_, event) => _composerKeys(event),
+                  child: TextField(
                     controller: _input,
                     focusNode: _inputFocus,
                     minLines: 1,
                     maxLines: 4,
                     decoration: InputDecoration(
-                      hintText: 'Написать в ${scope.title}…',
+                      hintText: scope is DmScope
+                          ? 'Написать сообщение…'
+                          : 'Написать в ${scope.title}…',
+                      filled: false,
+                      enabledBorder: InputBorder.none,
+                      focusedBorder: InputBorder.none,
                       border: InputBorder.none,
                       contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 8, vertical: 12),
+                        horizontal: 8,
+                        vertical: 12,
+                      ),
                     ),
-                    onChanged: (_) {
-                      if (!_typingSent) {
-                        _typingSent = true;
-                        ref
-                            .read(homeStateProvider.notifier)
-                            .sendTyping(true);
-                        Future.delayed(const Duration(seconds: 3), () {
-                          _typingSent = false;
-                          ref
-                              .read(homeStateProvider.notifier)
-                              .sendTyping(false);
-                        });
-                      }
-                    },
+                    onChanged: (_) => _onInputChanged(),
                     onSubmitted: (_) => _send(),
                   ),
                 ),
-                ),
-                _ComposerSendButton(input: _input, onSend: _send),
-              ]),
-            ),
-          ]),
+              ),
+              ?recordActions,
+              _ComposerSendButton(
+                input: _input,
+                onSend: _send,
+                hideWhenEmpty: recordActions != null,
+              ),
+            ],
+          ),
         ),
-    ]);
+      ),
+    ],
+  );
+
+  void _onInputChanged() {
+    if (_typingSent) return;
+    _typingSent = true;
+    ref.read(homeStateProvider.notifier).sendTyping(true);
+    Future.delayed(const Duration(seconds: 3), () {
+      if (!mounted) return;
+      _typingSent = false;
+      ref.read(homeStateProvider.notifier).sendTyping(false);
+    });
   }
 
   /// Broadcast feed layout (§4, §6, §19): header, posts, publish
@@ -267,79 +1027,109 @@ class _ChatViewState extends ConsumerState<ChatView> {
   /// The Call Window overlay carries the call; this panel shows context and
   /// offers joining (fresh) or expanding (already in, minimized).
   Widget _buildVoiceScope(
-      BuildContext context, WidgetRef ref, ChannelScope scope) {
+    BuildContext context,
+    WidgetRef ref,
+    ChannelScope scope,
+  ) {
+    final colors = GrchatColors.of(context);
     final ch = scope.channel;
     final session = ref.watch(voiceSessionProvider);
-    final inHere =
-        session != null && session.channelId == ch.id;
-    final count =
-        ref.watch(voiceStateProvider)[ch.id]?.length ?? 0;
-    return Column(children: [
-      Container(
-        padding:
-            const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-        decoration: BoxDecoration(
-            border: Border(
-                bottom: BorderSide(
-                    color: Theme.of(context)
-                        .dividerColor
-                        .withValues(alpha: 0.3)))),
-        child: Row(children: [
-          const Icon(Icons.volume_up, size: 20),
-          const SizedBox(width: 10),
-          Expanded(
-              child: Text(ch.name,
+    final inHere = session != null && session.channelId == ch.id;
+    final count = ref.watch(voiceStateProvider)[ch.id]?.length ?? 0;
+    return Column(
+      children: [
+        Container(
+          constraints: const BoxConstraints(minHeight: 66),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+          color: Color.lerp(colors.bgChat, colors.surface, .55),
+          child: Row(
+            children: [
+              const Icon(Icons.volume_up, size: 20),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  ch.name,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w700))),
-        ]),
-      ),
-      Expanded(
-        child: Center(
-          child: Column(mainAxisSize: MainAxisSize.min, children: [
-            Avatar(ch.name, radius: 34),
-            const SizedBox(height: 12),
-            Text(ch.name,
-                style: const TextStyle(
-                    fontSize: 18, fontWeight: FontWeight.w700)),
-            const SizedBox(height: 4),
-            Text(
-                inHere
-                    ? '$count ${_plural(count, 'участник', 'участника', 'участников')}'
-                    : count > 0
-                        ? 'Внутри: $count — присоединяйся'
-                        : 'Пока пусто — заходи первым',
-                style:
-                    const TextStyle(fontSize: 13, color: Colors.grey)),
-            const SizedBox(height: 16),
-            FilledButton.icon(
-              onPressed: () async {
-                if (inHere) {
-                  ref.read(voiceSessionProvider.notifier).setMinimized(false);
-                  return;
-                }
-                // Warm the waiting-GIF decode in parallel with the connect.
-                precacheWaitingGif(context);
-                await runMediaStart(context, ref,
-                    title: 'Подключиться к ${ch.name}?',
-                    action: 'подключиться',
-                    start: () => ref
-                        .read(voiceSessionProvider.notifier)
-                        .join(channelId: ch.id, title: ch.name),
-                    label: 'voice ${ch.name}',
-                    friendlyError: friendlyVoiceError);
-              },
-              icon: Icon(inHere ? Icons.open_in_full : Icons.call,
-                  size: 18),
-              label:
-                  Text(inHere ? 'Развернуть звонок' : 'Подключиться'),
-            ),
-          ]),
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
-      ),
-    ]);
+        Expanded(
+          child: Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const _DestinationIcon(
+                  icon: Icons.graphic_eq_rounded,
+                  size: 66,
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  ch.name,
+                  style: const TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  inHere
+                      ? '$count ${_plural(count, 'участник', 'участника', 'участников')}'
+                      : count > 0
+                      ? 'Внутри: $count — присоединяйся'
+                      : 'Пока пусто — заходи первым',
+                  style: TextStyle(fontSize: 13, color: colors.textMuted),
+                ),
+                if (!inHere) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    'Микрофон выключен при входе',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 13, color: colors.textMuted),
+                  ),
+                ],
+                const SizedBox(height: 16),
+                FilledButton.icon(
+                  key: ValueKey('voice-join-${ch.id}'),
+                  onPressed: () async {
+                    if (inHere) {
+                      ref
+                          .read(voiceSessionProvider.notifier)
+                          .setMinimized(false);
+                      return;
+                    }
+                    // Warm the waiting-GIF decode in parallel with the connect.
+                    precacheWaitingGif(context);
+                    await runMediaStart(
+                      context,
+                      ref,
+                      title: 'Подключиться к ${ch.name}?',
+                      action: 'подключиться',
+                      start: () => ref
+                          .read(voiceSessionProvider.notifier)
+                          .join(channelId: ch.id, title: ch.name),
+                      label: 'voice ${ch.name}',
+                      friendlyError: friendlyVoiceError,
+                    );
+                  },
+                  icon: Icon(
+                    inHere ? Icons.open_in_full : Icons.call,
+                    size: 18,
+                  ),
+                  label: Text(inHere ? 'Развернуть звонок' : 'Подключиться'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
   }
 
   static String _plural(int n, String one, String few, String many) {
@@ -351,88 +1141,334 @@ class _ChatViewState extends ConsumerState<ChatView> {
   }
 
   Widget _buildBroadcast(
-      BuildContext context, HomeData data, ChannelScope scope) {
-    final ch = scope.channel;
-    final posts = data.messages.where((m) => m.isPost).toList();
-    return Column(children: [
-      _broadcastHeader(context, scope),
-      Expanded(
-        child: data.loading
-            ? const Center(child: CircularProgressIndicator())
-            : posts.isEmpty
-                ? _broadcastEmpty(ch)
-                : _feedList(posts),
+    BuildContext context,
+    HomeData data,
+    ChannelScope scope,
+  ) {
+    final channel = scope.channel;
+    final posts = data.messages.where((message) => message.isPost).toList();
+    final selected = _discussionPost;
+    final current = selected == null
+        ? null
+        : posts.where((post) => post.id == selected.id).firstOrNull ?? selected;
+    final discussionId = current == null
+        ? null
+        : (channelId: channel.id, postId: current.id);
+    final showPane = discussionId != null || _broadcastInfoOpen;
+    final discussionPlacement = ref.watch(discussionPlacementProvider);
+
+    return Material(
+      color: GrchatColors.of(context).bgChat,
+      child: CallbackShortcuts(
+        bindings: {
+          if (showPane)
+            const SingleActivator(LogicalKeyboardKey.escape):
+                _closeBroadcastPane,
+        },
+        child: Column(
+          children: [
+            _broadcastHeader(context, scope),
+            Expanded(
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final width = constraints.maxWidth;
+                  final dockWidth = AdaptiveWorkspaceLayout.discussionWidth(
+                    width: width,
+                    textScale: MediaQuery.textScalerOf(context).scale(14) / 14,
+                    wasDocked: _broadcastDocked,
+                  );
+                  _broadcastDocked =
+                      showPane &&
+                      dockWidth < width &&
+                      (discussionId == null ||
+                          discussionPlacement == DiscussionPlacement.side);
+                  final compact = showPane && !_broadcastDocked;
+                  final panelWidth = !showPane
+                      ? 0.0
+                      : compact
+                      ? width
+                      : discussionId != null
+                      ? dockWidth
+                      : 230.0;
+                  _trackFeedLayout(
+                    scope,
+                    compact ? width : width - panelWidth,
+                    MediaQuery.textScalerOf(context),
+                  );
+                  return Stack(
+                    children: [
+                      Positioned.fill(
+                        right: compact ? 0 : panelWidth,
+                        child: Offstage(
+                          offstage: compact,
+                          child: ExcludeFocus(
+                            excluding: compact,
+                            child: TickerMode(
+                              enabled: !compact,
+                              child: Column(
+                                children: [
+                                  PinnedPostBar(
+                                    channelId: channel.id,
+                                    posts: posts,
+                                    onOpen: (id) => _jumpToPinned(scope, id),
+                                    onShowList: (id) => openPost(scope, id),
+                                  ),
+                                  Expanded(
+                                    key: _readingArea,
+                                    child: data.loading
+                                        ? const Center(
+                                            child: CircularProgressIndicator(),
+                                          )
+                                        : posts.isEmpty
+                                        ? _broadcastEmpty(channel)
+                                        : _feedList(posts, scope, current?.id),
+                                  ),
+                                  _broadcastFooter(context, scope),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      if (current != null && discussionId != null)
+                        Positioned(
+                          key: const ValueKey('broadcast-discussion'),
+                          top: 0,
+                          bottom: 0,
+                          right: 0,
+                          width: panelWidth,
+                          child: Focus(
+                            focusNode: _discussionFocus,
+                            skipTraversal: true,
+                            child: WorkspacePane(
+                              gap: compact ? 0 : 8,
+                              child: PostDiscussionPane(
+                                key: ValueKey(discussionId),
+                                compact: compact,
+                                id: discussionId,
+                                canModerate: channel.canModerate,
+                                postText: current.text,
+                                postAuthor: current.authorNick,
+                                draft: _discussionDrafts.putIfAbsent(
+                                  discussionId,
+                                  PostDiscussionDraft.new,
+                                ),
+                                onClose: _closeBroadcastPane,
+                              ),
+                            ),
+                          ),
+                        )
+                      else if (_broadcastInfoOpen)
+                        Positioned(
+                          top: 0,
+                          bottom: 0,
+                          right: 0,
+                          width: panelWidth,
+                          child: const ChannelInfoPanel(),
+                        ),
+                    ],
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
       ),
-      _broadcastFooter(context, scope),
-    ]);
+    );
+  }
+
+  void _closeBroadcastPane() {
+    final previous = _focusBeforeDiscussion;
+    _focusBeforeDiscussion = null;
+    setState(() {
+      _discussionPost = null;
+      _broadcastInfoOpen = false;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _discussionPost == null && previous?.context != null) {
+        previous!.requestFocus();
+      }
+    });
+  }
+
+  void _showDiscussion(Message post) {
+    if (_discussionPost == null) {
+      _focusBeforeDiscussion = FocusManager.instance.primaryFocus;
+    }
+    setState(() {
+      _discussionPost = post;
+      _broadcastInfoOpen = false;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _discussionPost?.id == post.id) {
+        _discussionFocus.requestFocus();
+      }
+    });
   }
 
   Widget _broadcastHeader(BuildContext context, ChannelScope scope) {
     final ch = scope.channel;
+    final hasTools = ref.watch(channelPostToolsSupportedProvider).value == true;
+    final extendedRoles =
+        ref.watch(broadcastRolesSupportedProvider).value == true;
+    final account = ref.watch(sessionProvider)?.userId;
+    final muted = account == null
+        ? false
+        : ref
+                  .watch(
+                    broadcastNotificationsMutedProvider((
+                      account: account,
+                      channel: ch.id,
+                    )),
+                  )
+                  .value ==
+              true;
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-      decoration: BoxDecoration(
-          border: Border(
-              bottom: BorderSide(
-                  color: Theme.of(context)
-                      .dividerColor
-                      .withValues(alpha: 0.3)))),
-      child: Row(children: [
-        Avatar(ch.name, radius: 18),
-        const SizedBox(width: 10),
-        Expanded(
-          child: Column(
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+      color: Color.lerp(
+        GrchatColors.of(context).bgChat,
+        GrchatColors.of(context).surface,
+        .55,
+      ),
+      child: Row(
+        children: [
+          const _DestinationIcon(icon: Icons.campaign_outlined),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text(ch.name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                        fontSize: 16, fontWeight: FontWeight.w700)),
                 Text(
-                    ch.subscribersCount >= 0
-                        ? '${ch.subscribersCount} подписчиков'
-                        : 'Канал',
-                    style: const TextStyle(
-                        fontSize: 12, color: Colors.grey)),
-              ]),
-        ),
-        if (ch.alias.isNotEmpty)
-          IconButton(
-              tooltip: 'Копировать адрес канала',
-              icon: const Icon(Icons.link, size: 20),
-              onPressed: () {
-                Clipboard.setData(ClipboardData(
-                    text: addressOf(
-                        SearchTargetType.channel, ch.alias)));
-                Toast.show(context, 'Адрес скопирован');
-              }),
-        PopupMenuButton<String>(
-          icon: const Icon(Icons.more_vert, size: 20),
-          tooltip: 'Ещё',
-          onSelected: (a) => _broadcastMenu(a, scope),
-          itemBuilder: (ctx) => [
-            if (ch.role == 'owner') ...[
-              const PopupMenuItem(
+                  ch.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                Text(
+                  ch.subscribersCount >= 0
+                      ? '${ch.subscribersCount} ${_plural(ch.subscribersCount, 'подписчик', 'подписчика', 'подписчиков')}'
+                      : 'Канал',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: GrchatColors.of(context).textMuted,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (hasTools)
+            IconButton(
+              tooltip: 'Поиск публикаций',
+              icon: const Icon(Icons.search),
+              onPressed: () => _searchPosts(scope),
+            ).labelOnly,
+          PopupMenuButton<String>(
+            icon: const Icon(Icons.more_vert, size: 20),
+            tooltip: 'Действия канала',
+            onSelected: (a) => _broadcastMenu(a, scope),
+            itemBuilder: (ctx) => [
+              if (account != null)
+                PopupMenuItem(
+                  value: 'mute-posts',
+                  child: Text(
+                    muted ? 'Включить уведомления' : 'Выключить уведомления',
+                  ),
+                ),
+
+              if (extendedRoles && ch.canManageRoles)
+                const PopupMenuItem(
+                  value: 'grant-role',
+                  child: Text('Выдать роль'),
+                ),
+              if (!extendedRoles && ch.role == 'owner') ...[
+                const PopupMenuItem(
                   value: 'grant-member',
-                  child: Text('Добавить участника')),
-              const PopupMenuItem(
+                  child: Text('Добавить участника'),
+                ),
+                const PopupMenuItem(
                   value: 'grant-admin',
-                  child: Text('Добавить администратора')),
+                  child: Text('Добавить администратора'),
+                ),
+              ],
+              if (ch.role.isNotEmpty && ch.role != 'owner')
+                const PopupMenuItem(value: 'unsub', child: Text('Отписаться')),
+              if (ch.alias.isNotEmpty)
+                const PopupMenuItem(
+                  value: 'copy',
+                  child: Text('Копировать адрес'),
+                ),
             ],
-            if (ch.role == 'member' || ch.role == 'admin')
-              const PopupMenuItem(
-                  value: 'unsub', child: Text('Отписаться')),
-            const PopupMenuItem(
-                value: 'copy', child: Text('Копировать адрес')),
-          ],
-        ),
-        IconButton(
-            tooltip: 'О канале',
-            icon: const Icon(Icons.info_outline, size: 20),
-            onPressed: widget.onToggleMembers),
-      ]),
+          ).labelOnly,
+          IconButton(
+            tooltip: _broadcastInfoOpen
+                ? 'Закрыть сведения о канале'
+                : 'О канале',
+            icon: Icon(
+              _broadcastInfoOpen ? Icons.close : Icons.info_outline,
+              size: 20,
+            ),
+            onPressed: () => setState(() {
+              _discussionPost = null;
+              _broadcastInfoOpen = !_broadcastInfoOpen;
+            }),
+          ).labelOnly,
+        ],
+      ),
+    );
+  }
+
+  Widget _notificationMenu(Scope scope) {
+    final home = ref.read(homeStateProvider.notifier);
+    final group = scope is ChannelScope ? scope.community : null;
+    final groupKey = group == null ? null : 'g:${group.id}';
+    final muted =
+        home.muted(scope.key) || groupKey != null && home.muted(groupKey);
+    PopupMenuItem<String> item(String key, String label) => PopupMenuItem(
+      value: key,
+      child: Row(
+        children: [
+          Icon(
+            home.muted(key)
+                ? Icons.notifications_off_outlined
+                : Icons.notifications_active_outlined,
+            size: 19,
+          ),
+          const SizedBox(width: 12),
+          Flexible(
+            child: Text(
+              '${home.muted(key) ? "Включить" : "Выключить"} уведомления\n$label',
+            ),
+          ),
+        ],
+      ),
+    );
+    return PopupMenuButton<String>(
+      key: const ValueKey('notify.toggle'),
+      tooltip: 'Уведомления',
+      icon: Icon(
+        muted
+            ? Icons.notifications_off_outlined
+            : Icons.notifications_none_rounded,
+        size: 20,
+      ),
+      onSelected: (key) async {
+        if (!mounted || ref.read(homeStateProvider).scope?.key != scope.key) {
+          return;
+        }
+        try {
+          await home.setMuted(key, !home.muted(key));
+        } catch (_) {
+          if (mounted) Toast.show(context, 'Не удалось изменить уведомления');
+        }
+      },
+      itemBuilder: (_) => [
+        item(scope.key, group == null ? 'Эта переписка' : 'Эта комната'),
+        if (groupKey != null) item(groupKey, 'Всё сообщество'),
+      ],
     );
   }
 
@@ -440,12 +1476,35 @@ class _ChatViewState extends ConsumerState<ChatView> {
     final ch = scope.channel;
     final repo = ref.read(chatRepositoryProvider);
     switch (action) {
+      case 'mute-posts':
+        final account = ref.read(sessionProvider)?.userId;
+        if (account == null) return;
+        final key = (account: account, channel: ch.id);
+        try {
+          final muted = await broadcastNotificationsMuted(key);
+          if (!mounted || ref.read(sessionProvider)?.userId != account) return;
+          await ref
+              .read(homeStateProvider.notifier)
+              .setMuted(scope.key, !muted);
+          if (mounted) ref.invalidate(broadcastNotificationsMutedProvider(key));
+        } catch (_) {
+          if (mounted) Toast.show(context, 'Не удалось изменить уведомления');
+        }
       case 'copy':
         if (ch.alias.isNotEmpty) {
-          await Clipboard.setData(ClipboardData(
-              text:
-                  addressOf(SearchTargetType.channel, ch.alias)));
+          await Clipboard.setData(
+            ClipboardData(text: addressOf(SearchTargetType.channel, ch.alias)),
+          );
           if (mounted) Toast.show(context, 'Адрес скопирован');
+        }
+      case 'grant-role':
+        if (mounted) {
+          await showChannelGrantDialog(
+            context,
+            ref,
+            ch.id,
+            allowedRoles: ch.grantableRoles(extended: true),
+          );
         }
       case 'grant-member':
         if (mounted) {
@@ -453,8 +1512,7 @@ class _ChatViewState extends ConsumerState<ChatView> {
         }
       case 'grant-admin':
         if (mounted) {
-          await showChannelGrantDialog(context, ref, ch.id,
-              adminChoice: true);
+          await showChannelGrantDialog(context, ref, ch.id, adminChoice: true);
         }
       case 'unsub':
         try {
@@ -485,153 +1543,387 @@ class _ChatViewState extends ConsumerState<ChatView> {
     }
   }
 
-  Widget _feedList(List<Message> posts) {
-    final items = <Widget>[];
-    String? curDay;
-    for (final m in posts) {
-      final day = _dayKey(m.createdAt);
-      if (day != curDay) {
-        curDay = day;
-        items.add(Padding(
-          padding: const EdgeInsets.only(top: 12),
-          child: Center(
-              child: Text(day,
-                  style: const TextStyle(
-                      fontSize: 12, color: Colors.grey))),
-        ));
-      }
-      items.add(PostCard(
-          message: m,
-          canModerate: _broadcastRole().canPublish));
+  Widget _feedList(
+    List<Message> posts,
+    ChannelScope scope,
+    String? discussionId,
+  ) {
+    if (_feedScope != scope.key) {
+      _feedScope = scope.key;
+      _feedCenter = null;
     }
-    return Align(
-      alignment: Alignment.topCenter,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 760),
-        child: ListView.builder(
+    final anchor = posts.indexWhere((post) => post.id == _feedCenter);
+    final centerIndex = anchor < 0 ? 0 : anchor;
+    const center = ValueKey('feed-position-anchor');
+    Widget postAt(int index) {
+      final post = posts[index];
+      return markMessageViewport(
+        post.id,
+        ValueListenableBuilder<String?>(
+          valueListenable: _feedHighlights,
+          builder: (_, highlighted, _) => _postCard(
+            scope,
+            post,
+            discussionSelected: post.id == discussionId,
+            highlighted: post.id == highlighted,
+            onOpenComments: () => _showDiscussion(post),
+          ),
+        ),
+      );
+    }
+
+    const insets = EdgeInsets.fromLTRB(
+      GrchatSpace.x5,
+      GrchatSpace.x4,
+      GrchatSpace.x5,
+      GrchatSpace.x5,
+    );
+    return ScrollConfiguration(
+      behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
+      child: Scrollbar(
+        key: _feedViewportKey,
+        controller: _scroll,
+        child: CustomScrollView(
+          key: PageStorageKey(scope.key),
           controller: _scroll,
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-          itemCount: items.length,
-          itemBuilder: (ctx, i) => items[i],
+          center: center,
+          slivers: [
+            if (centerIndex > 0)
+              SliverPadding(
+                padding: insets.copyWith(bottom: 0),
+                sliver: SliverList.builder(
+                  itemCount: centerIndex,
+                  itemBuilder: (_, index) => postAt(centerIndex - index - 1),
+                ),
+              ),
+            SliverPadding(
+              key: center,
+              padding: insets,
+              sliver: SliverList.builder(
+                itemCount: posts.length - centerIndex,
+                itemBuilder: (_, index) => postAt(centerIndex + index),
+              ),
+            ),
+          ],
         ),
       ),
     );
   }
 
-  /// My channel role for the current broadcast scope.
-  Channel _broadcastRole() {
-    final scope = ref.read(homeStateProvider).scope;
-    if (scope is ChannelScope) return scope.channel;
-    return Channel(id: '', name: '', type: 'broadcast');
+  void _trackFeedLayout(ChannelScope scope, double width, TextScaler scaler) {
+    final previous = _feedLayout;
+    final geometry = (scope: scope.key, width: width, scaler: scaler);
+    if (previous == geometry) return;
+    _feedLayout = geometry;
+    final view = _feedViewportKey.currentContext;
+    if (previous?.scope != scope.key || view == null || !_hasScrollMetrics) {
+      return;
+    }
+    final position = _scroll.position;
+    if ((position.pixels - position.minScrollExtent).abs() <= 1) return;
+    final anchor = visibleMessageViewportAnchor(view, position);
+    if (anchor == null) return;
+    final relayout = ++_feedRelayout;
+    final navigation = _feedNavigation;
+    _feedCenter = anchor.messageId;
+    _afterFrame(() {
+      final viewport = _feedViewportKey.currentContext;
+      if (!mounted ||
+          viewport == null ||
+          !_hasScrollMetrics ||
+          relayout != _feedRelayout ||
+          navigation != _feedNavigation ||
+          _feedLayout?.scope != scope.key) {
+        return;
+      }
+      final offset = messageViewportOffset(viewport, anchor);
+      if (offset != null) {
+        final metrics = _scroll.position;
+        _scroll.jumpTo(
+          offset.clamp(metrics.minScrollExtent, metrics.maxScrollExtent),
+        );
+      }
+    });
   }
 
-  String _dayKey(String createdAt) {
-    final dt = DateTime.tryParse(createdAt)?.toLocal();
-    if (dt == null) return '';
-    final now = DateTime.now();
-    final key =
-        '${dt.day.toString().padLeft(2, '0')}.${dt.month.toString().padLeft(2, '0')}.${dt.year}';
-    if (dt.year == now.year && dt.month == now.month && dt.day == now.day) {
-      return 'Сегодня';
+  Widget _postCard(
+    ChannelScope scope,
+    Message message, {
+    bool discussionSelected = false,
+    bool highlighted = false,
+    required VoidCallback onOpenComments,
+  }) => PostViewTracker(
+    key: ValueKey(message.id),
+    channelId: scope.channel.id,
+    postId: message.id,
+    child: PostCard(
+      message: message,
+      canModerate: scope.channel.canModerate,
+      moderationChannel: scope.channel.id,
+      discussionSelected: discussionSelected,
+      highlighted: highlighted,
+      canEdit: scope.channel.canEditPost(
+        isOwn: ref.read(sessionProvider)?.userId == message.authorId,
+      ),
+      canDelete: scope.channel.canDeletePost(
+        isOwn: ref.read(sessionProvider)?.userId == message.authorId,
+      ),
+      engagement: PostEngagementFooter(
+        channelId: scope.channel.id,
+        post: message,
+        canModerate: scope.channel.canModerate,
+        onOpenComments: onOpenComments,
+        discussionSelected: discussionSelected,
+      ),
+    ),
+  );
+
+  Future<void> _jumpToPinned(ChannelScope scope, String id) async {
+    final state = ref.read(homeStateProvider.notifier);
+    final navigation = ++_feedNavigation;
+    bool current() =>
+        mounted &&
+        navigation == _feedNavigation &&
+        ref.read(homeStateProvider).scope?.key == scope.key;
+    bool loaded() => ref
+        .read(homeStateProvider)
+        .messages
+        .any((item) => item.id == id && item.isPost);
+    for (var page = 0; current() && !loaded() && page < 12; page++) {
+      if (await state.loadOlder() == 0) break;
     }
-    return key;
+    if (!mounted || !current()) return;
+    if (!loaded()) {
+      Toast.show(
+        context,
+        'Не удалось найти закреплённую публикацию в истории.',
+      );
+      return;
+    }
+    setState(() {
+      _feedScope = scope.key;
+      _feedCenter = id;
+    });
+    _afterFrame(() {
+      if (!current() || !_scroll.hasClients) return;
+      _scroll.jumpTo(0);
+      _feedHighlights.value = id;
+      _feedHighlightTimer?.cancel();
+      _feedHighlightTimer = Timer(const Duration(milliseconds: 1100), () {
+        if (mounted) _feedHighlights.value = null;
+      });
+    });
+  }
+
+  Future<void> openPost(ChannelScope scope, String id) async {
+    try {
+      final visible = ref
+          .read(homeStateProvider)
+          .messages
+          .where((message) => message.id == id);
+      final post =
+          visible.firstOrNull ??
+          await ref.read(postRepositoryProvider).getPost(scope.channel.id, id);
+      if (mounted && ref.read(homeStateProvider).scope?.key == scope.key) {
+        await _showPost(scope, post);
+      }
+    } catch (_) {
+      if (mounted) Toast.show(context, 'Публикация недоступна');
+    }
+  }
+
+  Future<void> _showPost(ChannelScope scope, Message post) => showDialog<void>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: Text(scope.channel.name),
+      content: SizedBox(
+        width: 560,
+        child: SingleChildScrollView(
+          child: _postCard(
+            scope,
+            post,
+            onOpenComments: () {
+              Navigator.pop(context);
+              _showDiscussion(post);
+            },
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Закрыть'),
+        ),
+      ],
+    ),
+  );
+
+  Future<void> _searchPosts(ChannelScope scope) async {
+    final post = await showDialog<Message>(
+      context: context,
+      builder: (context) =>
+          PublicationSearchDialog(channelId: scope.channel.id),
+    );
+    if (post != null &&
+        mounted &&
+        ref.read(homeStateProvider).scope?.key == scope.key) {
+      await _showPost(scope, post);
+    }
   }
 
   Widget _broadcastEmpty(Channel channel) {
     final text = channel.canPublish
         ? 'Создайте первую публикацию.'
         : (channel.role == 'member' || channel.role == 'admin'
-            ? 'Новые публикации появятся здесь.'
-            : 'Публикаций пока нет.');
+              ? 'Новые публикации появятся здесь.'
+              : 'Публикаций пока нет.');
     return Center(
-      child: Column(mainAxisSize: MainAxisSize.min, children: [
-        Text(channel.name,
-            style: const TextStyle(
-                fontSize: 18, fontWeight: FontWeight.w700)),
-        const SizedBox(height: 8),
-        Text(text, style: const TextStyle(color: Colors.grey)),
-        if (channel.role.isEmpty && channel.alias.isNotEmpty) ...[
-          const SizedBox(height: 12),
-          FilledButton(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            channel.name,
+            style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            text,
+            style: TextStyle(color: GrchatColors.of(context).textMuted),
+          ),
+          if (channel.role.isEmpty && channel.alias.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            FilledButton(
               onPressed: () => _subscribe(channel),
-              child: const Text('Подписаться')),
+              child: const Text('Подписаться'),
+            ),
+          ],
         ],
-      ]),
+      ),
     );
   }
 
   Widget _broadcastFooter(BuildContext context, ChannelScope scope) {
     final ch = scope.channel;
     if (ch.canPublish) {
-      return Padding(
-        padding: const EdgeInsets.fromLTRB(16, 4, 16, 14),
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          if (_uploading != null)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: LinearProgressIndicator(value: _uploading),
-            ),
-          ConstrainedBox(
-            constraints:
-                const BoxConstraints(maxWidth: 760, minHeight: 48),
-            child: Row(children: [
-              IconButton(
-                  tooltip: 'Прикрепить',
-                  icon: const Icon(Icons.attach_file, size: 20),
-                  onPressed:
-                      _uploading == null ? _pickAndSend : null),
-              Expanded(
-                child: Focus(
-                  onKeyEvent: (node, event) =>
-                      _enterToSend(event, _publish),
-                  child: TextField(
-                  controller: _input,
-                  minLines: 1,
-                  maxLines: 5,
-                  decoration: const InputDecoration(
-                      hintText: 'Новая публикация...',
-                      border: InputBorder.none),
-                  onSubmitted: (_) => _publish(),
+      final account = ref.watch(sessionProvider)?.userId;
+      final hasTools =
+          ref.watch(channelPostToolsSupportedProvider).value == true;
+      return BroadcastComposer(
+        readingArea: _readingArea,
+        key: ValueKey((account, ch.id)),
+        scope: scope,
+        accountId: account,
+        onPublish: (text, attachment) =>
+            _publishBroadcast(scope, account, text, attachment),
+        onQuietFiles: (text, attachment) =>
+            _publishBroadcast(scope, account, text, attachment, silent: true),
+        onScheduleFiles:
+            hasTools &&
+                ref
+                        .watch(messageFeaturesProvider)
+                        .value
+                        ?.contains('schedule_files_v') ==
+                    true
+            ? (text, file, silent) =>
+                  _schedulePost(scope, text, silent: silent, attachment: file)
+            : null,
+        onQuietSchedule: hasTools
+            ? (text) => _schedulePost(scope, text, silent: true)
+            : null,
+        onSchedule: hasTools ? (text) => _schedulePost(scope, text) : null,
+        onQueue: hasTools
+            ? () => showDialog<void>(
+                context: context,
+                builder: (context) => PublicationQueueDialog(
+                  channelId: ch.id,
+                  canManage: ch.canManageRoles,
                 ),
-              ),
-              ),
-              FilledButton(
-                  onPressed: _publish,
-                  child: const Text('Опубликовать')),
-            ]),
-          ),
-        ]),
+              )
+            : null,
       );
     }
-    if (ch.role == 'member' || ch.role == 'admin') {
-      return const Padding(
-        padding: EdgeInsets.fromLTRB(16, 4, 16, 14),
-        child: Text('Вы подписаны на канал',
-            style: TextStyle(color: Colors.grey)),
+    if (ch.role.isNotEmpty && ch.role != 'owner') {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 14),
+        child: Text(
+          'Вы подписаны на канал',
+          style: TextStyle(color: GrchatColors.of(context).textMuted),
+        ),
       );
     }
     if (ch.alias.isEmpty) return const SizedBox.shrink();
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 4, 16, 14),
       child: FilledButton(
-          onPressed: () => _subscribe(ch),
-          child: const Text('Подписаться')),
+        onPressed: () => _subscribe(ch),
+        child: const Text('Подписаться'),
+      ),
     );
   }
 
-  void _publish() {
-    final t = _input.text;
-    if (t.trim().isEmpty) return;
-    _input.clear();
-    _typingSent = false;
-    ref.read(homeStateProvider.notifier).send(t);
+  Future<bool> _schedulePost(
+    ChannelScope scope,
+    String text, {
+    bool silent = false,
+    ReviewedPublicationFile? attachment,
+  }) async {
+    final author = ref.read(sessionProvider)?.userId;
+    if (author == null) return false;
+    final account = mediaCacheAccount(author, ref.read(connectionProvider));
+    return sendPendingPublication(
+      account: account,
+      channelId: scope.channel.id,
+      text: text,
+      silent: silent,
+      files: attachment == null
+          ? null
+          : [
+              for (final f in [attachment, ...attachment.others]) ...[
+                f.name,
+                f.fingerprint,
+              ],
+            ],
+      chooseTime: () => mounted ? choosePostTime(context) : Future.value(),
+      send: (id, date) async {
+        if (!mounted ||
+            ref.read(homeStateProvider).scope?.key != scope.key ||
+            ref.read(sessionProvider)?.userId != author) {
+          throw StateError('The selected publication changed');
+        }
+        if (attachment != null) {
+          final files = [attachment, ...attachment.others];
+          await ref
+              .read(fileApiProvider)
+              .uploadFiles(
+                channelId: scope.channel.id,
+                text: text,
+                silent: silent,
+                schedule: (id: id, date: date),
+                paths: [for (final f in files) f.path],
+                files: [for (final f in files) f.source(_mimeOf(f.name))],
+                active: () =>
+                    mounted &&
+                    ref.read(homeStateProvider).scope?.key == scope.key &&
+                    ref.read(sessionProvider)?.userId == author,
+              );
+          return;
+        }
+        await ref
+            .read(postRepositoryProvider)
+            .schedulePost(
+              scope.channel.id,
+              text,
+              date,
+              scheduleId: id,
+              silent: silent ? true : null,
+            );
+      },
+    );
   }
 
   Future<void> _subscribe(Channel channel) async {
     try {
-      await ref
-          .read(chatRepositoryProvider)
-          .subscribeChannel(channel.alias);
+      await ref.read(chatRepositoryProvider).subscribeChannel(channel.alias);
       await _reselectBroadcast(channel.alias);
     } catch (e) {
       if (mounted) Toast.show(context, '$e');
@@ -651,6 +1943,12 @@ class _ChatViewState extends ConsumerState<ChatView> {
   }
 
   KeyEventResult _composerKeys(KeyEvent event) {
+    if (event is KeyDownEvent &&
+        event.logicalKey == LogicalKeyboardKey.escape &&
+        ref.read(replyingMessageProvider) != null) {
+      ref.read(replyingMessageProvider.notifier).clear();
+      return KeyEventResult.handled;
+    }
     // Esc cancels inline editing; Enter sends/saves.
     if (event is KeyDownEvent &&
         event.logicalKey == LogicalKeyboardKey.escape &&
@@ -692,18 +1990,107 @@ class _ChatViewState extends ConsumerState<ChatView> {
       _saveEdit(editing, t);
       return;
     }
-    _input.clear();
-    _typingSent = false;
-    ref.read(homeStateProvider.notifier).send(t);
+    final reply = ref.read(replyingMessageProvider);
+    if (reply != null) {
+      unawaited(_reply(reply, t));
+      return;
+    }
+    unawaited(_sendText(t));
+  }
+
+  Future<void> _sendText(String draft) async {
+    final session = ref.read(sessionProvider);
+    final key = ref.read(homeStateProvider).scope?.key;
+    if (session == null || key == null || !_sendingText.add(key)) return;
+    try {
+      await ref.read(homeStateProvider.notifier).send(draft);
+      if (!mounted || ref.read(sessionProvider) != session) return;
+      if (ref.read(homeStateProvider).scope?.key == key) {
+        if (_input.text == draft &&
+            ref.read(editingMessageProvider) == null &&
+            ref.read(replyingMessageProvider) == null) {
+          _input.clear();
+          _typingSent = false;
+        }
+      } else if (_draftsByScope[key]?.text == draft) {
+        _draftsByScope.remove(key);
+      }
+    } catch (error) {
+      if (!mounted ||
+          ref.read(sessionProvider) != session ||
+          ref.read(homeStateProvider).scope?.key != key) {
+        return;
+      }
+      final code = error is GrchatException ? error.code : null;
+      Toast.show(context, switch (code) {
+        'REQUEST_EXPIRED' =>
+          'Срок подтверждения истёк. Проверьте историю. Повтор остановлен.',
+        'BAD_TEXT' || 'NOT_MEMBER' || 'NO_PERMISSION' || 'RATE_LIMITED' =>
+          'Сервер отклонил отправку. Текст остался в поле ввода.',
+        _ => 'Нет подтверждения. Проверьте историю перед повтором.',
+      });
+    } finally {
+      _sendingText.remove(key);
+    }
+  }
+
+  Future<void> _reply(Message original, String text) async {
+    if (_replySending) return;
+    final scope = ref.read(homeStateProvider).scope;
+    final session = ref.read(sessionProvider);
+    if (scope == null || session == null) return;
+    final key = (scope.key, original.id, text);
+    if (_pendingReply != key) {
+      _pendingReply = key;
+      _pendingReplyId = newClientRequestId();
+    }
+    _replySending = true;
+    try {
+      if (ref
+              .read(messageFeaturesProvider)
+              .value
+              ?.contains('message_reply_v') !=
+          true) {
+        throw StateError('unavailable');
+      }
+      await ref
+          .read(chatRepositoryProvider)
+          .messageAction(
+            'message_send',
+            requestId: _pendingReplyId!,
+            origin: original.id,
+            text: text,
+            dmId: scope is DmScope ? scope.thread.id : null,
+            channelId: scope is ChannelScope ? scope.channel.id : null,
+          );
+      _pendingReply = null;
+      if (!mounted ||
+          ref.read(sessionProvider) != session ||
+          ref.read(homeStateProvider).scope?.key != scope.key ||
+          ref.read(replyingMessageProvider)?.id != original.id) {
+        return;
+      }
+      if (_input.text == text) _input.clear();
+      _typingSent = false;
+      ref.read(replyingMessageProvider.notifier).clear();
+    } catch (_) {
+      if (mounted && ref.read(sessionProvider) == session) {
+        Toast.show(
+          context,
+          'Нет подтверждения ответа. Проверьте историю перед повтором.',
+        );
+      }
+    } finally {
+      _replySending = false;
+    }
   }
 
   Future<void> _saveEdit(Message message, String text) async {
     try {
-      await ref
-          .read(homeStateProvider.notifier)
-          .editMessage(message.id, text);
-      ref.read(editingMessageProvider.notifier).clear();
-      _input.clear();
+      await ref.read(homeStateProvider.notifier).editMessage(message.id, text);
+      if (mounted && ref.read(editingMessageProvider)?.id == message.id) {
+        ref.read(editingMessageProvider.notifier).clear();
+      }
     } catch (e) {
       if (mounted) Toast.show(context, '$e');
     }
@@ -711,56 +2098,55 @@ class _ChatViewState extends ConsumerState<ChatView> {
 
   void _cancelEdit() {
     ref.read(editingMessageProvider.notifier).clear();
-    _input.clear();
   }
 
   Future<void> _startCall({required bool video}) async {
     final scope = ref.read(homeStateProvider).scope;
     if (scope is! DmScope) return;
     final myId = ref.read(sessionProvider)?.userId;
-    final others =
-        scope.thread.members.where((m) => m.userId != myId).toList();
+    final others = scope.thread.members.where((m) => m.userId != myId).toList();
     final group = scope.thread.isGroup || others.length != 1;
     if (!group) {
       final nick = others.first.nick;
-      final active = ref
-          .read(mediaCoordinatorProvider.notifier)
-          .activeMedia();
-      final groupPeer =
-          active != null && active.kind == MediaSessionKind.direct
-              ? active.label
-              : null;
-      await runMediaStart(context, ref,
-          title: 'Позвонить $nick?',
-          action: 'позвонить',
-          start: () => ref
-              .read(callStateProvider.notifier)
-              .startCall(peerNick: nick, video: video),
-          label: 'direct $nick',
-          friendlyError: friendlyCallError,
-          groupNicks: groupPeer == null ? null : [groupPeer, nick],
-          groupVideo: video,
-          onGroupEscalate: (nicks, v) => ref
-              .read(mediaCoordinatorProvider.notifier)
-              .escalateToGroup(nicks: nicks, video: v));
+      final active = ref.read(mediaCoordinatorProvider.notifier).activeMedia();
+      final groupPeer = active != null && active.kind == MediaSessionKind.direct
+          ? active.label
+          : null;
+      await runMediaStart(
+        context,
+        ref,
+        title: 'Позвонить $nick?',
+        action: 'позвонить',
+        start: () => ref
+            .read(callStateProvider.notifier)
+            .startCall(peerNick: nick, video: video),
+        label: 'direct $nick',
+        friendlyError: friendlyCallError,
+        groupNicks: groupPeer == null ? null : [groupPeer, nick],
+        groupVideo: video,
+        onGroupEscalate: (nicks, v) => ref
+            .read(mediaCoordinatorProvider.notifier)
+            .escalateToGroup(nicks: nicks, video: v),
+      );
     } else {
       // Group DMs go through the SFU; 1-1 stays on direct P2P.
       final title = scope.thread.title(myId ?? '');
-      await runMediaStart(context, ref,
-          title: 'Присоединиться к «$title»?',
-          action: 'присоединиться',
-          start: () => ref
-              .read(groupCallProvider.notifier)
-              .join(
-                  dmId: scope.thread.id, title: title, video: video),
-          label: 'group $title',
-          friendlyError: friendlyGroupError);
+      await runMediaStart(
+        context,
+        ref,
+        title: 'Присоединиться к «$title»?',
+        action: 'присоединиться',
+        start: () => ref
+            .read(groupCallProvider.notifier)
+            .join(dmId: scope.thread.id, title: title, video: video),
+        label: 'group $title',
+        friendlyError: friendlyGroupError,
+      );
     }
   }
 
   static String _mimeOf(String name) {
-    final ext =
-        name.contains('.') ? name.split('.').last.toLowerCase() : '';
+    final ext = name.contains('.') ? name.split('.').last.toLowerCase() : '';
     return switch (ext) {
       'png' => 'image/png',
       'jpg' || 'jpeg' => 'image/jpeg',
@@ -775,9 +2161,90 @@ class _ChatViewState extends ConsumerState<ChatView> {
     };
   }
 
-  Future<void> _pickAndSend() async {
+  Future<void> _publishBroadcast(
+    ChannelScope target,
+    String? account,
+    String text,
+    ReviewedPublicationFile? attachment, {
+    bool silent = false,
+  }) async {
+    bool canPublishHere() {
+      if (!mounted || ref.read(sessionProvider)?.userId != account) {
+        return false;
+      }
+      final scope = ref.read(homeStateProvider).scope;
+      return scope is ChannelScope &&
+          scope.key == target.key &&
+          scope.channel.canPublish;
+    }
+
+    if (!canPublishHere()) throw StateError('Publication destination changed');
+    if (attachment == null) {
+      await ref
+          .read(chatRepositoryProvider)
+          .sendChannel(target.channel.id, text);
+      return;
+    }
+
+    if (attachment.others.isNotEmpty ||
+        silent ||
+        ref
+                .read(messageFeaturesProvider)
+                .value
+                ?.contains('multi_attachment_v') ==
+            true) {
+      if (ref
+              .read(messageFeaturesProvider)
+              .value
+              ?.contains('multi_attachment_v') !=
+          true) {
+        throw StateError('unavailable');
+      }
+      await ref
+          .read(fileApiProvider)
+          .uploadFiles(
+            channelId: target.channel.id,
+            text: text,
+            files: [
+              for (final f in [attachment, ...attachment.others])
+                f.source(_mimeOf(f.name)),
+            ],
+            paths: [
+              for (final f in [attachment, ...attachment.others]) f.path,
+            ],
+            active: canPublishHere,
+            silent: silent,
+          );
+      return;
+    }
+    final bytes = await attachment.readVerifiedBytes();
+    if (!canPublishHere()) throw StateError('Publication destination changed');
+    await _uploadAttachment(target, attachment.name, bytes, text);
+  }
+
+  Future<void> _uploadAttachment(
+    Scope scope,
+    String filename,
+    Uint8List bytes,
+    String caption, {
+    void Function(double)? onProgress,
+  }) => ref
+      .read(fileApiProvider)
+      .upload(
+        channelId: scope is ChannelScope ? scope.channel.id : null,
+        dmId: scope is DmScope ? scope.thread.id : null,
+        filename: filename,
+        bytes: bytes,
+        mime: _mimeOf(filename),
+        text: caption,
+        onProgress: onProgress,
+      );
+
+  Future<bool> _pickAndSend() async {
     final scope = ref.read(homeStateProvider).scope;
-    if (scope == null) return;
+    if (scope == null) return false;
+    final author = ref.read(sessionProvider)?.userId;
+    final input = _input.text;
     DesktopLog.write('picker: requested');
     List<PlatformFile> picked;
     try {
@@ -785,54 +2252,70 @@ class _ChatViewState extends ConsumerState<ChatView> {
     } catch (e) {
       DesktopLog.write('picker: open failed $e');
       if (mounted) Toast.show(context, 'Не удалось открыть выбор файла.');
-      return;
+      return false;
     }
     if (picked.isEmpty) {
       DesktopLog.write('picker: cancelled by user');
-      return;
+      return false;
     }
-    final file = picked.first;
-    DesktopLog.write('picker: selected ${picked.length} first=${file.name}');
-    late final Uint8List bytes;
-    try {
-      bytes = await file.xFile.readAsBytes();
-      DesktopLog.write('picker: read ${bytes.length} bytes');
-    } catch (e) {
-      DesktopLog.write('picker: read failed $e');
-      if (mounted) Toast.show(context, 'Не удалось прочитать файл.');
-      return;
+    if (!mounted) return false;
+    if (picked.length > 5 ||
+        picked.length > 1 &&
+            ref
+                    .read(messageFeaturesProvider)
+                    .value
+                    ?.contains('multi_attachment_v') !=
+                true) {
+      Toast.show(
+        context,
+        picked.length > 5
+            ? 'Выберите не более пяти файлов.'
+            : 'Этот сервер принимает один файл за раз.',
+      );
+      return false;
     }
-    if (!mounted) return;
+    _cancelUpload = false;
+    bool active() =>
+        mounted &&
+        !_cancelUpload &&
+        ref.read(homeStateProvider).scope?.key == scope.key &&
+        ref.read(sessionProvider)?.userId == author;
+    if (!active()) return false;
     setState(() => _uploading = 0);
     try {
-      final caption = _input.text.trim();
-      _input.clear();
-      final api = ref.read(fileApiProvider);
-      if (scope is ChannelScope) {
-        await api.upload(
-            channelId: scope.channel.id,
-            dmId: null,
-            filename: file.name,
-            bytes: bytes,
-            mime: _mimeOf(file.name),
-            text: caption,
+      await ref
+          .read(fileApiProvider)
+          .uploadFiles(
+            channelId: scope is ChannelScope ? scope.channel.id : null,
+            dmId: scope is DmScope ? scope.thread.id : null,
+            text: input.trim(),
+            active: active,
+            paths: [for (final f in picked) f.path],
+            files: [
+              for (final f in picked)
+                (
+                  name: f.name,
+                  mime: _mimeOf(f.name),
+                  length: await f.length() ?? await f.xFile.length(),
+                  open: () => f.readAsByteStream(),
+                  digest: null,
+                ),
+            ],
             onProgress: (p) {
               if (mounted) setState(() => _uploading = p);
-            });
-      } else if (scope is DmScope) {
-        await api.upload(
-            channelId: null,
-            dmId: scope.thread.id,
-            filename: file.name,
-            bytes: bytes,
-            mime: _mimeOf(file.name),
-            text: caption,
-            onProgress: (p) {
-              if (mounted) setState(() => _uploading = p);
-            });
+            },
+          );
+      if (mounted &&
+          ref.read(homeStateProvider).scope?.key == scope.key &&
+          _input.text == input) {
+        _input.clear();
       }
+      return true;
+    } on MediaTransferCancelled {
+      return false;
     } catch (e) {
       if (mounted) Toast.show(context, friendlyUploadError(e));
+      return false;
     } finally {
       if (mounted) setState(() => _uploading = null);
     }
@@ -842,6 +2325,28 @@ class _ChatViewState extends ConsumerState<ChatView> {
 /// Telegram-style edit banner above the composer: original text + cancel.
 /// Presence subtitle under a 1-1 DM title. Unknown renders as nothing —
 /// the header keeps its single-line height instead of a fake status.
+class _DestinationIcon extends StatelessWidget {
+  const _DestinationIcon({required this.icon, this.size = 36});
+
+  final IconData icon;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = GrchatColors.of(context);
+    return Container(
+      alignment: Alignment.center,
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        color: colors.surfaceSelected,
+        borderRadius: BorderRadius.circular(size * .31),
+      ),
+      child: Icon(icon, size: size * .53, color: colors.accent),
+    );
+  }
+}
+
 class _DmHeaderStatus extends ConsumerWidget {
   const _DmHeaderStatus({required this.scope});
   final DmScope scope;
@@ -849,20 +2354,22 @@ class _DmHeaderStatus extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final myId = ref.watch(sessionProvider)?.userId ?? '';
-    final others =
-        scope.thread.members.where((m) => m.userId != myId).toList();
+    final others = scope.thread.members.where((m) => m.userId != myId).toList();
     if (others.isEmpty) return const SizedBox.shrink();
     final p = ref.watch(homeStateProvider).presence[others.first.userId];
     final text = formatPresence(p, DateTime.now());
     if (text.isEmpty) return const SizedBox.shrink();
-    return Text(text,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: TextStyle(
-            fontSize: 12,
-            color: (p?.online ?? false)
-                ? const Color(0xFF57F287)
-                : Colors.grey));
+    return Text(
+      text,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(
+        fontSize: 12,
+        color: (p?.online ?? false)
+            ? GrchatColors.of(context).online
+            : GrchatColors.of(context).textMuted,
+      ),
+    );
   }
 }
 
@@ -871,53 +2378,75 @@ class _EditBanner extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final editing = ref.watch(editingMessageProvider);
+    final reply = ref.watch(replyingMessageProvider);
+    final editing = ref.watch(editingMessageProvider) ?? reply;
     if (editing == null) return const SizedBox.shrink();
     return Container(
       margin: const EdgeInsets.only(bottom: 6),
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       decoration: BoxDecoration(
-        border: Border(
-            left: BorderSide(
-                color: GrchatColors.of(context).accent, width: 2)),
+        color: GrchatColors.of(context).surfaceSelected,
+        borderRadius: BorderRadius.circular(GrchatRadius.control),
       ),
-      child: Row(children: [
-        const Padding(
-          padding: EdgeInsets.only(right: 8),
-          child: Icon(Icons.edit, size: 18, color: Colors.blue),
-        ),
-        Expanded(
-          child: Column(
+      child: Row(
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: Icon(
+              reply != null ? Icons.reply_rounded : Icons.edit,
+              size: 18,
+              color: GrchatColors.of(context).accent,
+            ),
+          ),
+          Expanded(
+            child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                const Text('Редактирование',
-                    style: TextStyle(
-                        color: Colors.blue,
-                        fontWeight: FontWeight.w600)),
-                Text(editing.text,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 13)),
-              ]),
-        ),
-        IconButton(
+                Text(
+                  reply == null
+                      ? 'Редактирование'
+                      : 'Ответ · ${reply.authorNick}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: GrchatColors.of(context).accent,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                Text(
+                  editing.text.isNotEmpty ? editing.text : 'Вложение',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 13),
+                ),
+              ],
+            ),
+          ),
+          IconButton(
             tooltip: 'Отменить',
             icon: const Icon(Icons.close, size: 18),
-            onPressed: () =>
-                ref.read(editingMessageProvider.notifier).clear()),
-      ]),
+            onPressed: () => reply == null
+                ? ref.read(editingMessageProvider.notifier).clear()
+                : ref.read(replyingMessageProvider.notifier).clear(),
+          ).labelOnly,
+        ],
+      ),
     );
   }
 }
 
 /// Send button: checkmark while editing, plane otherwise.
 class _ComposerSendButton extends ConsumerWidget {
-  const _ComposerSendButton(
-      {required this.input, required this.onSend});
+  const _ComposerSendButton({
+    required this.input,
+    required this.onSend,
+    this.hideWhenEmpty = false,
+  });
 
   final TextEditingController input;
   final VoidCallback onSend;
+  final bool hideWhenEmpty;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -926,13 +2455,15 @@ class _ComposerSendButton extends ConsumerWidget {
       valueListenable: input,
       builder: (ctx, v, _) {
         final can = v.text.trim().isNotEmpty;
+        if (!can && hideWhenEmpty && !editing) return const SizedBox.shrink();
         return IconButton(
-            tooltip: editing ? 'Сохранить' : 'Отправить',
-            icon: Icon(editing ? Icons.check : Icons.send, size: 20),
-            color: can
-                ? GrchatColors.of(context).accent
-                : GrchatColors.of(context).textMuted,
-            onPressed: can ? onSend : null);
+          tooltip: editing ? 'Сохранить' : 'Отправить',
+          icon: Icon(editing ? Icons.check : Icons.send, size: 20),
+          color: can
+              ? GrchatColors.of(context).accent
+              : GrchatColors.of(context).textMuted,
+          onPressed: can ? onSend : null,
+        ).labelOnly;
       },
     );
   }

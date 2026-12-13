@@ -1,21 +1,27 @@
+import 'widgets/social_home.dart';
+
 import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../widgets/action_hints.dart';
 import '../app/providers.dart';
+import '../app/theme.dart';
+import '../settings/settings_screen.dart';
 import '../desktop/window.dart';
 import '../notify/notify.dart';
 import '../transport/grchat_connection.dart';
 import '../widgets/connection_banner.dart';
+import 'adaptive_workspace.dart';
 import 'home_state.dart';
+import 'workspace_folders.dart';
 import '../call/call_surface.dart';
 import '../call/group_call.dart';
 import '../call/call_state.dart';
 import '../voice/voice_state.dart';
 import 'widgets/chat_view.dart';
-import 'widgets/channel_info.dart';
 import 'widgets/community_rail.dart';
 import 'widgets/dm_info_panel.dart';
 import 'widgets/context_sidebar.dart';
@@ -30,8 +36,36 @@ class HomeScreen extends ConsumerStatefulWidget {
   ConsumerState<HomeScreen> createState() => _HomeScreenState();
 }
 
+enum _InspectorMode { closed, dock, page }
+
 class _HomeScreenState extends ConsumerState<HomeScreen> {
-  bool _membersOpen = true;
+  final _scaffold = GlobalKey<ScaffoldState>();
+  final _navigationRecents = <String>[];
+  final _collapsedCategories = <({String communityId, String? categoryId})>{};
+  final _inspectorScope = FocusScopeNode(debugLabel: 'Workspace inspector');
+  final _inspectorClose = FocusNode(debugLabel: 'Close workspace inspector');
+  final _workspaceFocus = FocusNode(debugLabel: "Workspace shortcuts");
+  final _searchButton = FocusNode(debugLabel: 'Open universal search');
+  final _chatKey = GlobalKey<ChatViewState>();
+  String _collectionQuery = '';
+  bool _social = false;
+  int _socialSelection = 0;
+  void _showSocial() {
+    _scaffold.currentState?.closeDrawer();
+    _workspaceFocus.requestFocus();
+    setState(() {
+      _closeInspector(restoreFocus: false);
+      _searchOpen = false;
+      _socialSelection = ref.read(homeStateProvider.notifier).selectionRevision;
+      _social = true;
+    });
+  }
+
+  bool _searchOpen = false;
+  _InspectorMode _inspector = _InspectorMode.closed;
+  String? _visitedInspectorKey;
+  FocusNode? _focusBeforeInspector;
+  AdaptiveWorkspaceLayout? _workspaceLayout;
   StreamSubscription<ConnStatus>? _connSub;
   bool _wasDown = false;
 
@@ -44,16 +78,14 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       ref.read(groupCallProvider.notifier).ensureListening();
       ref.read(voiceStateProvider.notifier).ensureListening();
     });
-    _connSub =
-        ref.read(connectionProvider).status.listen((s) async {
+    _connSub = ref.read(connectionProvider).status.listen((s) async {
       if (s != ConnStatus.connected) {
         _wasDown = true;
         return;
       }
       if (!_wasDown) return;
       _wasDown = false;
-      final ok =
-          await ref.read(homeStateProvider.notifier).resync();
+      final ok = await ref.read(homeStateProvider.notifier).resync();
       if (!ok && mounted) {
         await ref.read(connectionProvider).dispose();
         ref.read(sessionProvider.notifier).set(null);
@@ -64,7 +96,46 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   @override
   void dispose() {
     _connSub?.cancel();
+    _inspectorClose.dispose();
+    _inspectorScope.dispose();
+    _workspaceFocus.dispose();
+    _searchButton.dispose();
     super.dispose();
+  }
+
+  void _toggleInspector() {
+    if (_inspector != _InspectorMode.closed) {
+      setState(_closeInspector);
+      return;
+    }
+    _focusBeforeInspector = FocusManager.instance.primaryFocus;
+    setState(() {
+      _visitedInspectorKey = ref.read(homeStateProvider).scope?.key;
+      _inspector = _workspaceLayout?.canDockDetails == true
+          ? _InspectorMode.dock
+          : _InspectorMode.page;
+    });
+    if (_inspector == _InspectorMode.page) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _inspector == _InspectorMode.page) {
+          _inspectorClose.requestFocus();
+        }
+      });
+    }
+  }
+
+  void _closeInspector({bool restoreFocus = true}) {
+    _inspector = _InspectorMode.closed;
+    final previous = restoreFocus ? _focusBeforeInspector : null;
+    _focusBeforeInspector = null;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted &&
+          _inspector == _InspectorMode.closed &&
+          previous?.context?.mounted == true &&
+          previous!.canRequestFocus) {
+        previous.requestFocus();
+      }
+    });
   }
 
   @override
@@ -78,13 +149,13 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
           next.phase == CallPhase.ringing &&
           (prev?.callId != next.callId)) {
         () async {
+          final scaffold = _scaffold.currentState;
+          if (scaffold?.isDrawerOpen == true) scaffold!.closeDrawer();
           await focusWindow();
           final st = ref.read(callStateProvider.notifier);
           backend.showCall(
             tag: 'call:${next.callId}',
-            title: next.video
-                ? 'Входящий видеозвонок'
-                : 'Входящий звонок',
+            title: next.video ? 'Входящий видеозвонок' : 'Входящий звонок',
             body: next.peerNick,
             onOpen: () => focusWindow(),
             onDecline: () => st.decline(),
@@ -95,58 +166,592 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         backend.cancel('call:${prev.callId}');
       }
     });
+    ref.listen(sessionProvider.select((session) => session?.userId), (_, _) {
+      _social = false;
+      _collectionQuery = '';
+      _navigationRecents.clear();
+      _collapsedCategories.clear();
+      _inspector = _InspectorMode.closed;
+      _visitedInspectorKey = null;
+      _focusBeforeInspector = null;
+      _searchOpen = false;
+    });
+    ref.listen(
+      workspaceFoldersProvider.select((f) => f.scopeId),
+      (_, _) => _collectionQuery = '',
+    );
+    ref.listen(homeStateProvider.select((data) => data.activeCommunityId), (
+      previous,
+      id,
+    ) {
+      if (id != null &&
+          !ref.read(workspaceFoldersProvider).permits('server:$id')) {
+        ref
+            .read(workspaceFoldersProvider.notifier)
+            .select(null, system: SystemCollection.servers);
+      }
+    });
+    ref.listen(homeStateProvider.select((data) => data.scope), (before, after) {
+      if (_social &&
+          after != null &&
+          (before?.key != after.key ||
+              _socialSelection !=
+                  ref.read(homeStateProvider.notifier).selectionRevision)) {
+        setState(() => _social = false);
+      }
+    });
+    ref.listen(homeStateProvider.select((data) => data.scope?.key), (
+      previous,
+      key,
+    ) {
+      if (_inspector != _InspectorMode.closed && key != _visitedInspectorKey) {
+        _inspector = _InspectorMode.closed;
+        _focusBeforeInspector = null;
+      }
+      if (key != null) {
+        _navigationRecents
+          ..remove(key)
+          ..insert(0, key);
+        if (_navigationRecents.length > 12) _navigationRecents.removeLast();
+      }
+      final scaffold = _scaffold.currentState;
+      if (scaffold?.isDrawerOpen == true) scaffold!.closeDrawer();
+    });
+    final colors = GrchatColors.of(context);
+    final scope = ref.watch(homeStateProvider.select((data) => data.scope));
+    final communityOpen = ref.watch(
+      homeStateProvider.select((data) => data.activeCommunityId != null),
+    );
     return Scaffold(
+      backgroundColor: colors.bgApp,
+      key: _scaffold,
+      drawer: _drawer(
+        context,
+        title: 'Навигация',
+        width: 310,
+        close: () => _scaffold.currentState?.closeDrawer(),
+        child: _navigation(context),
+      ),
       body: CallbackShortcuts(
         bindings: {
-          const SingleActivator(LogicalKeyboardKey.keyK, control: true):
-              () => showQuickNav(context, ref),
+          const SingleActivator(LogicalKeyboardKey.keyK, control: true): () =>
+              _showPlaces(context),
         },
         child: Focus(
+          focusNode: _workspaceFocus,
           autofocus: true,
-          child: LayoutBuilder(builder: (ctx, constraints) {
-        // Plan §62: full layout above 1250px, members auto-hidden below.
-        final showMembers =
-            _membersOpen && constraints.maxWidth > 1250;
-        // Broadcast workspace (§19): rail + wide feed + info panel,
-        // no second left sidebar.
-        final scope = ref.watch(homeStateProvider).scope;
-        final isBroadcast =
-            scope is ChannelScope && scope.community == null;
-        return Stack(children: [
-          Row(
-            children: [
-              CommunityRail(
-                  onAddServer: () => showAddMenu(context, ref)),
-              if (!isBroadcast)
-                ContextSidebar(
-                  onSearch: () => showSearchDialog(context, ref),
-                  onNewDm: () => showNewDmDialog(context, ref),
+          child: LayoutBuilder(
+            builder: (ctx, constraints) {
+              final broadcast =
+                  scope is ChannelScope && scope.community == null;
+              final canInspect = scope != null && !broadcast;
+              final layout = _workspaceLayout = AdaptiveWorkspaceLayout.resolve(
+                width: constraints.maxWidth,
+                textScale: MediaQuery.textScalerOf(context).scale(14) / 14,
+                publication: broadcast && !communityOpen,
+                detailsRequested:
+                    canInspect && _inspector == _InspectorMode.dock,
+                previous: _workspaceLayout,
+              );
+              if (!canInspect ||
+                  (_inspector == _InspectorMode.dock && !layout.dockDetails)) {
+                if (_inspector != _InspectorMode.closed) {
+                  _closeInspector(restoreFocus: _inspectorScope.hasFocus);
+                }
+              }
+              final page = canInspect && _inspector == _InspectorMode.page;
+              return Stack(
+                children: [
+                  Column(
+                    children: [
+                      _toolbar(
+                        context,
+                        compact: !layout.rail,
+                        showNavigation: !page && !layout.rail,
+                      ),
+                      const ConnectionBanner(),
+                      const MissedBanner(),
+                      Expanded(
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            Offstage(
+                              offstage: _searchOpen,
+                              child: ExcludeFocus(
+                                excluding: _searchOpen,
+                                child: Padding(
+                                  padding: EdgeInsets.fromLTRB(
+                                    layout.inset,
+                                    0,
+                                    layout.inset,
+                                    layout.inset,
+                                  ),
+                                  child: SizedBox.expand(
+                                    child: Stack(
+                                      fit: StackFit.expand,
+                                      children: [
+                                        Offstage(
+                                          offstage: page,
+                                          child: ExcludeFocus(
+                                            excluding: page,
+                                            child: TickerMode(
+                                              enabled: !page,
+                                              child: Row(
+                                                children: [
+                                                  _dockNavigation(
+                                                    context,
+                                                    layout,
+                                                    constraints.maxWidth,
+                                                  ),
+                                                  Expanded(
+                                                    key: const ValueKey(
+                                                      'conversation',
+                                                    ),
+                                                    child: WorkspacePane(
+                                                      radius: layout.rail
+                                                          ? 14
+                                                          : 0,
+                                                      child: Stack(
+                                                        fit: StackFit.expand,
+                                                        children: [
+                                                          Offstage(
+                                                            offstage: _social,
+                                                            child: ExcludeFocus(
+                                                              excluding:
+                                                                  _social,
+                                                              child: TickerMode(
+                                                                enabled:
+                                                                    !_social,
+                                                                child: ChatView(
+                                                                  key: _chatKey,
+                                                                  onToggleMembers:
+                                                                      _toggleInspector,
+                                                                  onInvite: () =>
+                                                                      showInviteDialog(
+                                                                        context,
+                                                                        ref,
+                                                                      ),
+                                                                ),
+                                                              ),
+                                                            ),
+                                                          ),
+                                                          if (_social)
+                                                            SocialHome(
+                                                              onPost:
+                                                                  (
+                                                                    scope,
+                                                                    id,
+                                                                  ) => _chatKey
+                                                                      .currentState
+                                                                      ?.openPost(
+                                                                        scope,
+                                                                        id,
+                                                                      ),
+                                                              onBack: () =>
+                                                                  setState(
+                                                                    () => _social =
+                                                                        false,
+                                                                  ),
+                                                            ),
+                                                        ],
+                                                      ),
+                                                    ),
+                                                  ),
+                                                  if (layout.dockDetails)
+                                                    const SizedBox(
+                                                      width:
+                                                          AdaptiveWorkspaceLayout
+                                                              .detailsWidth,
+                                                    ),
+                                                ],
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                        if (canInspect &&
+                                            scope.key == _visitedInspectorKey)
+                                          Positioned(
+                                            key: ValueKey((
+                                              'workspace-details',
+                                              scope.key,
+                                            )),
+                                            top: 0,
+                                            bottom: 0,
+                                            right: 0,
+                                            width: page
+                                                ? constraints.maxWidth -
+                                                      2 * layout.inset
+                                                : AdaptiveWorkspaceLayout
+                                                      .detailsWidth,
+                                            child: Offstage(
+                                              offstage:
+                                                  _inspector ==
+                                                  _InspectorMode.closed,
+                                              child: ExcludeFocus(
+                                                excluding:
+                                                    _inspector ==
+                                                    _InspectorMode.closed,
+                                                child: SizedBox.expand(
+                                                  key: const ValueKey(
+                                                    'workspace-details',
+                                                  ),
+                                                  child: WorkspacePane(
+                                                    gap: page ? 0 : 8,
+                                                    child: _detailsInspector(
+                                                      scope,
+                                                      page: page,
+                                                    ),
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                            if (_searchOpen)
+                              Padding(
+                                padding: EdgeInsets.all(layout.inset),
+                                child: Row(
+                                  children: [
+                                    if (layout.rail)
+                                      WorkspacePane(
+                                        endGap: layout.gap,
+                                        child: CommunityRail(
+                                          onHome: _showSocial,
+                                          expanded:
+                                              layout.railMode ==
+                                              WorkspaceRail.expanded,
+                                          onBrowse: () => setState(
+                                            () => _searchOpen = false,
+                                          ),
+                                          onAddServer: () =>
+                                              showAddMenu(context, ref),
+                                        ),
+                                      ),
+                                    Expanded(
+                                      child: WorkspacePane(
+                                        child: UniversalSearchPage(
+                                          onPost: (scope, id) {
+                                            setState(() => _searchOpen = false);
+                                            _chatKey.currentState?.openPost(
+                                              scope,
+                                              id,
+                                            );
+                                          },
+                                          recentKeys: List.of(
+                                            _navigationRecents,
+                                          ),
+                                          onBack: () {
+                                            setState(() => _searchOpen = false);
+                                            _searchButton.requestFocus();
+                                          },
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const CallOverlayHost(),
+                ],
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _drawer(
+    BuildContext context, {
+    required String title,
+    required double width,
+    required VoidCallback close,
+    required Widget child,
+  }) {
+    final colors = GrchatColors.of(context);
+    return Drawer(
+      backgroundColor: colors.bgSidebar,
+      elevation: GrchatDepth.overlay.elevation,
+      shadowColor: GrchatDepth.shadow(Theme.brightnessOf(context)),
+      surfaceTintColor: Colors.transparent,
+      width: width,
+      child: SafeArea(
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(left: 14, right: 4),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      title,
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Закрыть панель',
+                    onPressed: close,
+                    icon: const Icon(Icons.close),
+                  ).labelOnly,
+                ],
+              ),
+            ),
+            const SizedBox(height: 4),
+            Expanded(child: child),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _details(Scope? scope) => scope is DmScope && !scope.thread.isGroup
+      ? const DmInfoPanel()
+      : const MembersPanel();
+
+  Widget _dockNavigation(
+    BuildContext context,
+    AdaptiveWorkspaceLayout layout,
+    double viewport,
+  ) {
+    final expanded = layout.railMode == WorkspaceRail.expanded;
+    final railWidth = layout.railExtent;
+    final total = railWidth + layout.sidebar;
+    final reserved = layout.dockDetails
+        ? AdaptiveWorkspaceLayout.detailsWidth
+        : 0;
+    final available =
+        (viewport - 2 * layout.inset - layout.readingMinimum - reserved).clamp(
+          0.0,
+          viewport,
+        );
+    return TweenAnimationBuilder<double>(
+      tween: Tween(end: total),
+      duration: MediaQuery.disableAnimationsOf(context)
+          ? Duration.zero
+          : const Duration(milliseconds: 150),
+      curve: Curves.easeOutCubic,
+      builder: (context, occupied, child) {
+        final width = occupied.clamp(0.0, available);
+        if (width <= 0 || total == 0) return SizedBox(width: width);
+        return SizedBox(
+          width: width,
+          child: ClipRect(
+            child: OverflowBox(
+              alignment: AlignmentDirectional.centerStart,
+              minWidth: total,
+              maxWidth: total,
+              child: child,
+            ),
+          ),
+        );
+      },
+      child: Row(
+        children: [
+          if (layout.rail)
+            SizedBox(
+              width: railWidth,
+              child: WorkspacePane(
+                endGap: layout.gap,
+                child: CommunityRail(
+                  onHome: _showSocial,
+                  expanded: expanded,
+                  onAddServer: () => showAddMenu(context, ref),
                 ),
+              ),
+            ),
+          if (layout.hasSidebar)
+            SizedBox(
+              width: layout.sidebar,
+              child: WorkspacePane(
+                endGap: layout.gap,
+                child: _contextSidebar(context),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _detailsInspector(Scope scope, {required bool page}) {
+    final title = scope is DmScope && !scope.thread.isGroup
+        ? 'Профиль'
+        : 'Участники';
+    final titleStyle = Theme.of(context).textTheme.titleMedium;
+    void close() => setState(_closeInspector);
+    _inspectorScope.traversalEdgeBehavior = page
+        ? TraversalEdgeBehavior.closedLoop
+        : TraversalEdgeBehavior.parentScope;
+    return CallbackShortcuts(
+      bindings: {const SingleActivator(LogicalKeyboardKey.escape): close},
+      child: FocusScope(
+        node: _inspectorScope,
+        child: Material(
+          color: GrchatColors.of(context).bgSidebar,
+          child: Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(left: 14, right: 4),
+                child: Row(
+                  children: [
+                    if (page)
+                      IconButton(
+                        focusNode: _inspectorClose,
+                        tooltip: 'Назад к переписке',
+                        onPressed: close,
+                        icon: const Icon(Icons.arrow_back),
+                      ).labelOnly,
+                    Expanded(
+                      child: Text(
+                        title,
+                        overflow: TextOverflow.ellipsis,
+                        style: titleStyle,
+                      ),
+                    ),
+                    if (!page)
+                      IconButton(
+                        focusNode: _inspectorClose,
+                        tooltip: 'Закрыть панель',
+                        onPressed: close,
+                        icon: const Icon(Icons.close),
+                      ).labelOnly,
+                  ],
+                ),
+              ),
               Expanded(
-                  child: ChatView(
-                onToggleMembers: () =>
-                    setState(() => _membersOpen = !_membersOpen),
-                onInvite: () => showInviteDialog(context, ref),
-              )),
-              if (showMembers)
-                isBroadcast
-                    ? const ChannelInfoPanel()
-                    : scope is DmScope && !scope.thread.isGroup
-                        ? const DmInfoPanel()
-                        : const MembersPanel(),
+                child: page
+                    ? Align(
+                        alignment: Alignment.topCenter,
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 720),
+                          child: SizedBox.expand(child: _details(scope)),
+                        ),
+                      )
+                    : _details(scope),
+              ),
             ],
           ),
-          const Positioned(
-            top: 0,
-            left: 0,
-            right: 0,
-            child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [ConnectionBanner(), MissedBanner()]),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showPlaces(BuildContext context) =>
+      showQuickNav(context, ref, recentKeys: List.of(_navigationRecents));
+
+  Widget _contextSidebar(BuildContext context) => ContextSidebar(
+    social: _social,
+    initialQuery: _collectionQuery,
+    onQuery: (value) => _collectionQuery = value,
+    onClear: _workspaceFocus.requestFocus,
+    onNewDm: () => showNewDmDialog(context, ref),
+    collapsedCategories: _collapsedCategories,
+  );
+
+  Widget _navigation(BuildContext context) {
+    final communityOpen = ref.watch(
+      homeStateProvider.select((data) => data.activeCommunityId != null),
+    );
+    return DefaultTabController(
+      length: 2,
+      child: Column(
+        children: [
+          TabBar(
+            tabs: [
+              Tab(
+                text: communityOpen
+                    ? 'Комнаты'
+                    : ref.watch(workspaceFoldersProvider).personal
+                    ? 'Переписки'
+                    : 'Содержимое',
+              ),
+              const Tab(text: 'Пространства'),
+            ],
           ),
-          const CallOverlayHost(),
-        ]);
-          }),
+          Expanded(
+            child: Builder(
+              builder: (context) => TabBarView(
+                children: [
+                  _contextSidebar(context),
+                  CommunityRail(
+                    onHome: _showSocial,
+                    expanded: true,
+                    drawer: true,
+                    onBrowse: () =>
+                        DefaultTabController.of(context).animateTo(0),
+                    onAddServer: () => showAddMenu(context, ref),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _toolbar(
+    BuildContext context, {
+    required bool compact,
+    required bool showNavigation,
+  }) {
+    final colors = GrchatColors.of(context);
+    return Padding(
+      padding: EdgeInsets.symmetric(horizontal: compact ? 4 : 12),
+      child: SizedBox(
+        height: 48,
+        child: Row(
+          children: [
+            if (showNavigation)
+              IconButton(
+                tooltip: 'Открыть навигацию',
+                onPressed: () => _scaffold.currentState?.openDrawer(),
+                icon: const Icon(Icons.menu_rounded),
+              ).labelOnly,
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'GRChat',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: colors.textPrimary,
+                  fontSize: 18,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: -.6,
+                ),
+              ),
+            ),
+            if (!compact)
+              TextButton.icon(
+                onPressed: () => _showPlaces(context),
+                icon: const Icon(Icons.swap_horiz_rounded, size: 19),
+                label: const Text('Перейти · Ctrl+K'),
+              ),
+            IconButton(
+              focusNode: _searchButton,
+              tooltip: 'Поиск',
+              onPressed: () => setState(() => _searchOpen = true),
+              icon: const Icon(Icons.search_rounded),
+            ).labelOnly,
+            IconButton(
+              tooltip: 'Настройки приложения',
+              style: IconButton.styleFrom(minimumSize: const Size.square(44)),
+              onPressed: () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const SettingsScreen()),
+              ),
+              icon: const Icon(Icons.settings_outlined),
+            ).labelOnly,
+          ],
         ),
       ),
     );

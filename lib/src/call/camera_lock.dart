@@ -13,20 +13,25 @@ import 'dart:io';
 abstract final class CameraLock {
   static RandomAccessFile? _raf;
 
-  static File get _file =>
-      File('${Directory.systemTemp.path}${Platform.pathSeparator}'
-          'grchat_camera.lock');
+  static File get _file => File(
+    '${Directory.systemTemp.path}${Platform.pathSeparator}'
+    'grchat_camera.lock',
+  );
 
   /// Tries to take exclusive ownership. False = another grchat instance
   /// currently owns the camera path, use audio-only.
   static bool acquire() {
     if (_raf != null) return true; // already ours
+    RandomAccessFile? opened;
     try {
-      final raf = _file.openSync(mode: FileMode.write);
-      raf.lockSync(FileLock.exclusive);
-      _raf = raf;
+      opened = _file.openSync(mode: FileMode.append);
+      opened.lockSync(FileLock.exclusive);
+      _raf = opened;
       return true;
     } catch (_) {
+      try {
+        opened?.closeSync();
+      } catch (_) {}
       return false;
     }
   }
@@ -41,8 +46,6 @@ abstract final class CameraLock {
     try {
       raf.closeSync();
     } catch (_) {}
-    try {
-      _file.deleteSync();
-    } catch (_) {}
+    // Keep the lock path stable while another process may be opening it.
   }
 }

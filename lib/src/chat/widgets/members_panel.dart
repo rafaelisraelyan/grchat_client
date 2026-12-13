@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../widgets/action_hints.dart';
 import '../../app/providers.dart';
 import '../../app/theme.dart';
 import '../../search/search_address.dart';
@@ -9,60 +10,91 @@ import '../../widgets/esc_pop.dart';
 import '../../widgets/avatar.dart';
 import '../chat_repository.dart';
 import '../home_state.dart';
+import 'community_roster_view.dart';
 import '../../widgets/toast.dart';
 import '../models.dart';
 
 int _rank(String role) => switch (role) {
-      'owner' => 4,
-      'admin' => 3,
-      'mod' => 2,
-      _ => 1,
-    };
+  'owner' => 4,
+  'admin' => 3,
+  'mod' => 2,
+  _ => 1,
+};
 
 /// Right column: community members or DM participants.
 class MembersPanel extends ConsumerWidget {
-  const MembersPanel({super.key});
+  const MembersPanel({super.key, this.settings = false});
+
+  final bool settings;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final data = ref.watch(homeStateProvider);
+    final scope = data.scope;
+    final community = scope is ChannelScope ? scope.community : null;
     return SizedBox(
       width: 230,
       child: Material(
-        color: GrchatColors.of(context).bgSidebar,
-        child:
-            Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          Padding(
-              padding: const EdgeInsets.fromLTRB(12, 12, 12, 4),
-              child: Text('В СЕТИ — ${data.members.length}',
-                  style: const TextStyle(
-                      fontSize: 11,
-                      color: Colors.grey,
-                      fontWeight: FontWeight.w600))),
-          Expanded(
-            child: data.members.isEmpty
-                ? const Padding(
-                    padding: EdgeInsets.all(12),
-                    child:
-                        Text('—', style: TextStyle(color: Colors.grey)))
-                : ListView.builder(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 8),
-                    itemCount: data.members.length,
-                    itemBuilder: (ctx, i) =>
-                        _MemberRow(member: data.members[i]),
+        color: settings
+            ? Colors.transparent
+            : GrchatColors.of(context).bgSidebar,
+        child: community != null
+            ? CommunityRosterView(
+                key: ValueKey(community.id),
+                communityId: community.id,
+                initialPage: data.memberPage,
+                waitForInitialPage: data.loading,
+                settings: settings,
+                memberBuilder: (member) => _MemberRow(
+                  key: ValueKey(member.userId),
+                  member: member,
+                  settings: settings,
+                ),
+              )
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 12, 12, 4),
+                    child: Text(
+                      'В СЕТИ — ${data.members.length}',
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: GrchatColors.of(context).textMuted,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
                   ),
-          ),
-        ]),
+                  Expanded(
+                    child: data.members.isEmpty
+                        ? Padding(
+                            padding: const EdgeInsets.all(12),
+                            child: Text(
+                              '—',
+                              style: TextStyle(
+                                color: GrchatColors.of(context).textMuted,
+                              ),
+                            ),
+                          )
+                        : ListView.builder(
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                            itemCount: data.members.length,
+                            itemBuilder: (ctx, i) =>
+                                _MemberRow(member: data.members[i]),
+                          ),
+                  ),
+                ],
+              ),
       ),
     );
   }
 }
 
 class _MemberRow extends ConsumerStatefulWidget {
-  const _MemberRow({required this.member});
+  const _MemberRow({super.key, required this.member, this.settings = false});
 
   final Member member;
+  final bool settings;
 
   @override
   ConsumerState<_MemberRow> createState() => _MemberRowState();
@@ -78,71 +110,73 @@ class _MemberRowState extends ConsumerState<_MemberRow> {
     final data = ref.watch(homeStateProvider);
     final myId = ref.watch(sessionProvider)?.userId;
     final scope = data.scope;
-    final communityId =
-        scope is ChannelScope ? scope.community?.id : null;
+    final communityId = scope is ChannelScope ? scope.community?.id : null;
     final myRole = scope is ChannelScope
-        ? _roleOf(data.members, myId)
+        ? (_roleOf(data.members, myId) ?? scope.community?.role ?? '')
         : '';
+    final menu = PopupMenuButton<_ModAction>(
+      icon: const Icon(Icons.more_horiz, size: 18),
+      tooltip: 'Действия',
+      onSelected: (action) => _run(context, ref, repo, communityId, m, action),
+      itemBuilder: (_) => [
+        for (final action in [..._actions(myRole, m, myId), _ModAction.copy])
+          PopupMenuItem(value: action, child: Text(action.label)),
+      ],
+    ).labelOnly;
+    if (widget.settings) {
+      return CommunitySettingsMemberRow(member: m, action: menu);
+    }
     return MouseRegion(
       onEnter: (_) => setState(() => _hover = true),
       onExit: (_) => setState(() => _hover = false),
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 5),
-        child: Row(children: [
-          Avatar(m.nick, radius: 14),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Column(
+        child: Row(
+          children: [
+            Avatar(m.nick, radius: 14),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Text(m.nick,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 14)),
+                  Text(
+                    m.nick,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 14),
+                  ),
                   if (m.role.isNotEmpty && m.role != 'member')
-                    Text(m.role,
-                        style: TextStyle(
-                            fontSize: 11,
-                            color:
-                                GrchatColors.of(context).textMuted)),
-                ]),
-          ),
-          if (_hover)
-            IgnorePointer(
-              ignoring: !_hover,
-              child: AnimatedOpacity(
-                duration: const Duration(milliseconds: 120),
-                opacity: _hover ? 1 : 0,
-                child: PopupMenuButton<_ModAction>(
-                  icon: const Icon(Icons.more_vert, size: 16),
-                  tooltip: 'Действия',
-                  onSelected: (a) =>
-                      _run(context, ref, repo, communityId, m, a),
-                  itemBuilder: (ctx) => [
-                    for (final a in [
-                      ..._actions(myRole, m, myId),
-                      _ModAction.copy
-                    ])
-                      PopupMenuItem(value: a, child: Text(a.label)),
-                  ],
-                ),
+                    Text(
+                      switch (m.role) {
+                        'owner' => 'Владелец',
+                        'admin' => 'Администратор',
+                        'mod' => 'Модератор',
+                        _ => m.role,
+                      },
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: GrchatColors.of(context).textMuted,
+                      ),
+                    ),
+                ],
               ),
             ),
-        ]),
+            Visibility(visible: _hover, maintainState: true, child: menu),
+          ],
+        ),
       ),
     );
   }
 
-  static String _roleOf(List<Member> members, String? myId) {
+  static String? _roleOf(List<Member> members, String? myId) {
     for (final m in members) {
       if (m.userId == myId) return m.role;
     }
-    return '';
+    return null;
   }
 
-  List<_ModAction> _actions(
-      String myRole, Member target, String? myId) {
+  List<_ModAction> _actions(String myRole, Member target, String? myId) {
     if (myId == null || myId == target.userId) return const [];
     final mine = _rank(myRole);
     final theirs = _rank(target.role);
@@ -163,11 +197,18 @@ class _MemberRowState extends ConsumerState<_MemberRow> {
     return out;
   }
 
-  Future<void> _run(BuildContext context, WidgetRef ref,
-      ChatRepository repo, String? cid, Member target, _ModAction a) async {
+  Future<void> _run(
+    BuildContext context,
+    WidgetRef ref,
+    ChatRepository repo,
+    String? cid,
+    Member target,
+    _ModAction a,
+  ) async {
     if (a == _ModAction.copy) {
-      await Clipboard.setData(ClipboardData(
-          text: addressOf(SearchTargetType.user, target.nick)));
+      await Clipboard.setData(
+        ClipboardData(text: addressOf(SearchTargetType.user, target.nick)),
+      );
       if (context.mounted) Toast.show(context, 'Адрес скопирован');
       return;
     }
@@ -203,32 +244,40 @@ class _MemberRowState extends ConsumerState<_MemberRow> {
   }
 
   Future<({bool abort, int? minutes})> _askMinutes(
-      BuildContext context, String title,
-      {bool required = false}) async {
+    BuildContext context,
+    String title, {
+    bool required = false,
+  }) async {
     final tc = TextEditingController();
     final ok = await showEscDialog<bool>(
-        context: context,
-        autofocus: false,
-        builder: (ctx) => AlertDialog(
-              title: Text(title),
-              content: TextField(
-                  controller: tc,
-                  autofocus: true,
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(hintText: 'Минут')),
-              actions: [
-                TextButton(
-                    onPressed: () => Navigator.pop(ctx, false),
-                    child: const Text('Отмена')),
-                FilledButton(
-                    onPressed: () => Navigator.pop(ctx, true),
-                    child: const Text('Ок')),
-              ],
-            ));
+      context: context,
+      autofocus: false,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: TextField(
+          controller: tc,
+          autofocus: true,
+          keyboardType: TextInputType.number,
+          decoration: const InputDecoration(hintText: 'Минут'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Отмена'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Ок'),
+          ),
+        ],
+      ),
+    );
     if (ok != true) return (abort: true, minutes: null);
     final v = int.tryParse(tc.text.trim());
     if (v == null) {
-      return required ? (abort: true, minutes: null) : (abort: false, minutes: null);
+      return required
+          ? (abort: true, minutes: null)
+          : (abort: false, minutes: null);
     }
     return (abort: false, minutes: v);
   }
@@ -236,16 +285,18 @@ class _MemberRowState extends ConsumerState<_MemberRow> {
   Future<String?> _askRole(BuildContext context, String nick) {
     const roles = ['admin', 'mod', 'member'];
     return showEscDialog<String>(
-        context: context,
-        builder: (ctx) => SimpleDialog(
-              title: Text('Роль для $nick'),
-              children: [
-                for (final r in roles)
-                  SimpleDialogOption(
-                      onPressed: () => Navigator.pop(ctx, r),
-                      child: Text(r)),
-              ],
-            ));
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        title: Text('Роль для $nick'),
+        children: [
+          for (final r in roles)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(ctx, r),
+              child: Text(r),
+            ),
+        ],
+      ),
+    );
   }
 }
 
