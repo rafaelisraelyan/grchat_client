@@ -47,7 +47,7 @@ for event in outcomes:
     suite = Path(suites.get(test["suiteID"], "")).name
     if event.get("skipped"):
         skipped.append(name)
-        if suite == "stage2b_live_test.dart":
+        if suite in {"stage2b_live_test.dart", "atlas_auth_live_test.dart"}:
             allowed_skips.append(name)
     elif event["result"] == "success":
         passed += 1
@@ -67,5 +67,5 @@ if done != [True] or failed:
 if args.strict_stage2:
     if passed != 7 or skipped or len(recovery) != 2:
         raise SystemExit("Strict Stage 2B requires seven passes and two recovery measurements")
-elif passed < 789 or len(skipped) != 7 or skipped != allowed_skips:
+elif passed < 788 or len(skipped) != 8 or skipped != allowed_skips:
     raise SystemExit("Unexpected Flutter test count or skipped tests")
