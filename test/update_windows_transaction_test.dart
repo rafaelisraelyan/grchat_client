@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
@@ -114,6 +115,7 @@ Compress-Archive -Path (Join-Path $new '*') -DestinationPath (Join-Path $Root 's
         String id, {
         String version = '2.0.0-beta.2+2',
         String installed = '2.0.0-beta.1+1',
+        String? installPath,
       }) async {
         final script = File(path('$id\\apply.ps1'));
         final zip = File(path('$id\\update.zip'));
@@ -127,11 +129,12 @@ Compress-Archive -Path (Join-Path $new '*') -DestinationPath (Join-Path $Root 's
           sha256Sidecar: sha256.convert(bytes).toString(),
         );
         expect(digest, isNotNull, reason: id);
+        final directory = installPath ?? path(install);
         final body = UpdateCenter.buildApplyScript(
           pid: 2147483647,
           zipPath: zip.path,
-          dir: path(install),
-          exe: path('$install\\$exe'),
+          dir: directory,
+          exe: '$directory\\$exe',
           log: path('$id\\apply.log'),
           version: version,
           installedVersion: installed,
@@ -142,7 +145,7 @@ Compress-Archive -Path (Join-Path $new '*') -DestinationPath (Join-Path $Root 's
       }
 
       final previous = File(path('$install\\old.marker'));
-      Future<void> runCheck(
+      Future<String> runCheck(
         String script,
         List<String> options,
         int code,
@@ -155,27 +158,40 @@ Compress-Archive -Path (Join-Path $new '*') -DestinationPath (Join-Path $Root 's
           code,
           reason: '$script $options\n${result.stderr}\n$contents',
         );
+        return contents;
       }
 
+      // PowerShell resolves the configured parent spelling differently from
+      // DirectoryName, both for dot segments and short Windows paths.
+      final aliasedInstall = path('bundle\\..\\$install');
       for (final id in ['missing', 'corrupt']) {
-        final rejected = await powerShell(await updater(id), ['-StageOnly']);
-        expect(rejected.exitCode, 1, reason: '$id ${rejected.stderr}');
-        expect(previous.existsSync(), isTrue);
+        final script = await updater(id, installPath: aliasedInstall);
+        final log = await runCheck(script, ['-StageOnly'], 1);
+        expect(previous.existsSync(), isTrue, reason: '$id\n$log');
         expect(
           Directory(path('$install.grchat-stage-$id')).existsSync(),
           isFalse,
+          reason: '$id left a rejected stage behind\n$log',
         );
       }
       final mismatch = await updater('mismatch', version: '2.0.0-beta.3+2');
-      expect((await powerShell(mismatch, ['-StageOnly'])).exitCode, 1);
+      await runCheck(mismatch, ['-StageOnly'], 1);
       expect(previous.existsSync(), isTrue);
 
-      final cancel = await updater('cancel');
+      final cancel = await updater('cancel', installPath: aliasedInstall);
       await runCheck(cancel, ['-StageOnly'], 0);
-      await runCheck(cancel, ['-DiscardStage'], 0);
+      final digests = jsonDecode(
+        await File(path('cancel\\stage-digests.json')).readAsString(),
+      ) as List<dynamic>;
+      expect(
+        digests.map((file) => (file as Map<String, dynamic>)['path']),
+        contains(r'data\app.so'),
+      );
+      final cancellation = await runCheck(cancel, ['-DiscardStage'], 0);
       expect(
         Directory(path('$install.grchat-stage-cancel')).existsSync(),
         isFalse,
+        reason: 'cancel left a stage behind\n$cancellation',
       );
       expect(previous.existsSync(), isTrue);
 
@@ -192,7 +208,11 @@ Compress-Archive -Path (Join-Path $new '*') -DestinationPath (Join-Path $Root 's
       // stop. Recovery uses only the saved backup and the known identity.
       await Directory(path(install))
           .rename(path('$install.grchat-backup-interrupted'));
-      expect(previous.existsSync(), isFalse);
+      expect(
+        previous.existsSync(),
+        isFalse,
+        reason: 'install was moved to backup',
+      );
       await runCheck(interrupted, ['-Recover'], 0);
       expect(previous.existsSync(), isTrue);
       await runCheck(interrupted, ['-Recover'], 0);

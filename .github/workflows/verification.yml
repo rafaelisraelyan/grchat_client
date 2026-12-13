@@ -64,7 +64,7 @@ jobs:
           python tool/check-flutter-r2.py evidence/flutter-events.jsonl evidence/flutter-summary.json
           if ($testExit -ne 0 -or $LASTEXITCODE -ne 0) { throw 'Flutter test gate failed' }
       - name: Build and verify Windows Standard and Demo Release ZIPs
-        if: steps.flutter_tests.outcome == 'success'
+        if: ${{ !cancelled() && (steps.flutter_tests.outcome == 'success' || steps.flutter_tests.outcome == 'failure') }}
         shell: pwsh
         run: |
           $packages = Join-Path $env:RUNNER_TEMP 'r31-packages'

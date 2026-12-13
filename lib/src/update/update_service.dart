@@ -576,9 +576,10 @@ function Assert-StagedBundle {
 }
 
 function Get-StageDigests {
-  $digests = foreach ($file in (Get-ChildItem -LiteralPath $stage -File -Recurse | Sort-Object FullName)) {
+  $stageRoot = (Get-Item -LiteralPath $stage -Force).FullName
+  $digests = foreach ($file in (Get-ChildItem -LiteralPath $stageRoot -File -Recurse | Sort-Object FullName)) {
     [ordered]@{
-      path = $file.FullName.Substring($stage.Length + 1)
+      path = $file.FullName.Substring($stageRoot.Length + 1)
       sha256 = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
     }
   }
@@ -592,8 +593,9 @@ function Assert-OriginalVersion([string]$path) {
 }
 
 function Get-InstallProcesses {
+  $expectedEntry = [IO.Path]::GetFullPath($entry)
   Get-Process -Name ([IO.Path]::GetFileNameWithoutExtension($entryName)) -ErrorAction SilentlyContinue |
-    Where-Object { $_.Path -eq $entry }
+    Where-Object { $_.Path -and [IO.Path]::GetFullPath($_.Path) -ieq $expectedEntry }
 }
 
 function Wait-ForUpdatedWindow([Diagnostics.Process]$process) {
@@ -613,7 +615,10 @@ function Wait-ForUpdatedWindow([Diagnostics.Process]$process) {
 function Remove-OwnedStage {
   if (!(Test-Path -LiteralPath $stage -PathType Container)) { return }
   $stageItem = Get-Item -LiteralPath $stage -Force
-  if ($stageItem.Parent.FullName -ine [IO.Path]::GetDirectoryName($install) -or
+  # The provider resolves 8.3 names and dot segments in FullName. Resolve the
+  # expected parent the same way before checking the deletion boundary.
+  $installParent = Get-Item -LiteralPath ([IO.Path]::GetDirectoryName($install)) -Force
+  if ($stageItem.Parent.FullName -ine $installParent.FullName -or
       $stageItem.Name -ine ([IO.Path]::GetFileName($install) + ".grchat-stage-$tag") -or
       ($stageItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
     throw 'Invalid staging directory'
@@ -721,7 +726,7 @@ try {
   Write-UpdateLog ('DETAIL ' + $_.Exception.Message)
   if ($ownsStage) {
     try { Remove-OwnedStage }
-    catch { Write-UpdateLog 'Could not remove incomplete staging directory' }
+    catch { Write-UpdateLog ('Could not remove incomplete staging directory: ' + $_.Exception.Message) }
   }
   if ($exclusive -and !$StageOnly -and !$Recover -and !$DiscardStage -and !$moved -and
       (Test-Path -LiteralPath $entry -PathType Leaf)) {
