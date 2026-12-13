@@ -1,0 +1,86 @@
+name: Client verification
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.6'
+          cache: true
+      - run: flutter pub get --enforce-lockfile
+      - name: Check formatting of changed Dart files
+        shell: pwsh
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          $base = $env:BASE_SHA
+          if (!$base -or $base -match '^0+$') { $base = 'HEAD^' }
+          $files = @(git diff --name-only --diff-filter=ACMRT $base HEAD -- '*.dart')
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to determine changed Dart files' }
+          if ($files.Count) {
+            dart format --output=none --set-exit-if-changed @files
+            if ($LASTEXITCODE -ne 0) { throw 'Dart formatting mismatch' }
+          }
+      - run: dart analyze lib test integration_test
+      - name: Run and verify all unit and widget tests
+        id: flutter_tests
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory evidence -Force | Out-Null
+          flutter test --no-pub --machine *> evidence/flutter-events.jsonl
+          $testExit = $LASTEXITCODE
+          python tool/check-flutter-r2.py evidence/flutter-events.jsonl evidence/flutter-summary.json
+          if ($testExit -ne 0 -or $LASTEXITCODE -ne 0) { throw 'Flutter test gate failed' }
+      - name: Build Windows debug and verify the bundle
+        if: ${{ !cancelled() && (steps.flutter_tests.outcome == 'success' || steps.flutter_tests.outcome == 'failure') }}
+        shell: pwsh
+        run: |
+          flutter build windows --debug --no-pub *> evidence/windows-build.log
+          if ($LASTEXITCODE -ne 0) { throw 'Windows debug build failed' }
+          $bundle = 'build/windows/x64/runner/Debug'
+          $required = @('grchat_client.exe','flutter_windows.dll','flutter_webrtc_plugin.dll',
+            'libwebrtc.dll','livekit_client_plugin.dll','dartjni.dll','data/icudtl.dat',
+            'data/flutter_assets/AssetManifest.bin')
+          $hashes = foreach ($file in $required) {
+            $path = Join-Path $bundle $file
+            if (!(Test-Path -LiteralPath $path -PathType Leaf) -or (Get-Item $path).Length -eq 0) {
+              throw "Missing Windows bundle file $file"
+            }
+            [ordered]@{path=$file; sha256=(Get-FileHash $path -Algorithm SHA256).Hash}
+          }
+          $hashes | ConvertTo-Json | Set-Content -Encoding utf8 evidence/windows-bundle.json
+      - name: Upload Windows verification evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-r2-evidence
+          path: |
+            evidence/flutter-summary.json
+            evidence/windows-build.log
+            evidence/windows-bundle.json
+
+  dependencies:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: google/osv-scanner-action/osv-scanner-action@0e457b42d0120153c352875e9b758b1e5c58c7e5
+        with:
+          scan-args: --lockfile=./pubspec.lock
