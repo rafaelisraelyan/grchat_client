@@ -47,6 +47,7 @@ import 'message_context.dart';
 import 'ordinary_pins.dart';
 import 'unread_navigator.dart';
 import '../../secure/secure_dm.dart';
+import '../../secure/secure_navigation.dart';
 import '../../secure/secure_dm_screen.dart';
 
 import 'package:window_manager/window_manager.dart';
@@ -587,6 +588,8 @@ class ChatViewState extends ConsumerState<ChatView>
   String? _secureScope;
 
   void _leaveSecure() {
+    ref.read(secureDestinationProvider.notifier).clear();
+    ref.invalidate(secureInboxProvider);
     setState(() {
       _secureScope = null;
       _securePane = null;
@@ -620,7 +623,9 @@ class ChatViewState extends ConsumerState<ChatView>
     return IconButton(
       key: const ValueKey('dm.secure'),
       tooltip: exchangeEnabled
-          ? 'Защищённая переписка · эксперимент'
+          ? archive
+                ? 'Открыть секретный чат'
+                : 'Создать секретный чат'
           : archive
           ? 'Локальный архив переписки'
           : 'Экспериментальный обмен отключён',
@@ -628,7 +633,13 @@ class ChatViewState extends ConsumerState<ChatView>
         exchangeEnabled ? Icons.shield_outlined : Icons.archive_outlined,
         size: 20,
       ),
-      onPressed: () => _openSecure(scope, exchangeEnabled: exchangeEnabled),
+      onPressed: () {
+        if (exchangeEnabled) {
+          ref.read(secureDestinationProvider.notifier).open(scope.thread.id);
+        } else {
+          _openSecure(scope, exchangeEnabled: false);
+        }
+      },
     ).labelOnly;
   }
 
@@ -805,6 +816,37 @@ class ChatViewState extends ConsumerState<ChatView>
         _draftBeforeEdit = null;
       }
     });
+    final destination = ref.watch(secureDestinationProvider);
+    ref.listen(secureDestinationProvider, (before, after) {
+      if (before != null && after == null && _securePane != null) {
+        _securePane = null;
+        _secureScope = null;
+      }
+    });
+    if (scope is DmScope &&
+        !scope.thread.isGroup &&
+        destination == scope.thread.id &&
+        _securePane == null &&
+        experimentalMlsBuild) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted ||
+            ref.read(secureDestinationProvider) != destination ||
+            ref.read(homeStateProvider).scope?.key != scope.key ||
+            _securePane != null)
+          return;
+        _openSecure(
+          scope,
+          exchangeEnabled:
+              ref
+                  .read(messageFeaturesProvider)
+                  .asData
+                  ?.value
+                  .contains('secure_dm_v') ==
+              true,
+        );
+      });
+      return const Center(child: CircularProgressIndicator());
+    }
     if (scope is DmScope && _secureScope == scope.key && _securePane != null) {
       return _securePane!;
     }

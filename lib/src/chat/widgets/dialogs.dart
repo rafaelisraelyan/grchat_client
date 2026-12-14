@@ -5,6 +5,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/providers.dart';
+import '../../secure/secure_navigation.dart';
+import '../../secure/secure_dm.dart' show experimentalMlsBuild;
 import '../../app/theme.dart';
 import '../../auth/auth_repository.dart';
 import '../../search/find_dialog.dart';
@@ -757,6 +759,34 @@ Future<void> showInviteDialog(BuildContext context, WidgetRef ref) async {
 
 Future<void> showNewDmDialog(BuildContext context, WidgetRef ref) async {
   final nick = TextEditingController();
+  final account = ref.read(sessionProvider);
+  final research =
+      experimentalMlsBuild &&
+      ref.read(messageFeaturesProvider).asData?.value.contains('secure_dm_v') ==
+          true;
+  var secret = false;
+  var opening = false;
+  Future<void> open(BuildContext ctx, bool secure) async {
+    if (opening || !context.mounted || ref.read(sessionProvider) != account)
+      return;
+    opening = true;
+    try {
+      final dmId = await ref
+          .read(chatRepositoryProvider)
+          .openDm(nick.text.trim());
+      if (!ctx.mounted ||
+          !context.mounted ||
+          ref.read(sessionProvider) != account)
+        return;
+      secret = secure;
+      Navigator.pop(ctx, dmId);
+    } catch (e) {
+      if (ctx.mounted && context.mounted) Toast.show(context, '$e');
+    } finally {
+      opening = false;
+    }
+  }
+
   final id = await showEscDialog<String>(
     context: context,
     builder: (ctx) => AlertDialog(
@@ -770,28 +800,34 @@ Future<void> showNewDmDialog(BuildContext context, WidgetRef ref) async {
           onPressed: () => Navigator.pop(ctx),
           child: const Text('Отмена'),
         ),
+        if (research)
+          TextButton.icon(
+            onPressed: () => open(ctx, true),
+            icon: const Icon(Icons.shield_outlined, size: 18),
+            label: const Text('Создать секретный чат'),
+          ),
         TextButton(
-          onPressed: () async {
-            try {
-              final dmId = await ref
-                  .read(chatRepositoryProvider)
-                  .openDm(nick.text.trim());
-              if (ctx.mounted) Navigator.pop(ctx, dmId);
-            } catch (e) {
-              if (context.mounted) Toast.show(context, '$e');
-            }
-          },
+          onPressed: () => open(ctx, false),
           child: const Text('Открыть'),
         ),
       ],
     ),
   );
-  if (id != null && context.mounted) {
+  if (id != null && context.mounted && ref.read(sessionProvider) == account) {
     await ref.read(homeStateProvider.notifier).refresh();
+    if (!context.mounted || ref.read(sessionProvider) != account) return;
     final dms = ref.read(homeStateProvider).dms;
     final found = dms.where((d) => d.id == id);
     if (found.isNotEmpty && context.mounted) {
-      await ref.read(homeStateProvider.notifier).selectDm(found.first);
+      final selecting = ref
+          .read(homeStateProvider.notifier)
+          .selectDm(found.first);
+      if (secret) {
+        ref.read(secureDestinationProvider.notifier).open(id);
+      } else {
+        ref.read(secureDestinationProvider.notifier).clear();
+      }
+      await selecting;
     }
   }
 }

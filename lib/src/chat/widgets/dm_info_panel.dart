@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/providers.dart';
+import '../../secure/secure_navigation.dart';
 import '../../app/theme.dart';
 import '../../call/call_state.dart';
 import '../../call/media_session.dart';
@@ -103,6 +104,23 @@ class DmInfoPanel extends ConsumerWidget {
                     ),
                   ),
                   _PeerStatus(peer.userId),
+                  if (secureAvailable(ref))
+                    TextButton.icon(
+                      icon: const Icon(Icons.shield_outlined, size: 17),
+                      label: Text(
+                        ref
+                                    .watch(secureInboxProvider)
+                                    .asData
+                                    ?.value
+                                    .containsKey(thread.id) ==
+                                true
+                            ? 'Открыть секретный чат'
+                            : 'Создать секретный чат',
+                      ),
+                      onPressed: () => ref
+                          .read(secureDestinationProvider.notifier)
+                          .open(thread.id),
+                    ),
                   Center(
                     child: InkWell(
                       onTap: () {

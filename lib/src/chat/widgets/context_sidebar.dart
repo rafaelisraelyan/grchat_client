@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../widgets/action_hints.dart';
 import '../../app/providers.dart';
+import '../../secure/secure_navigation.dart';
 import '../../app/theme.dart';
 import '../../call/call_session.dart' show leaveVoice;
 import '../../settings/settings_screen.dart';
@@ -992,6 +993,10 @@ class _CollectionListState extends ConsumerState<_CollectionList> {
       }
     }
 
+    final secure = secureAvailable(ref)
+        ? ref.watch(secureInboxProvider).asData?.value
+        : null;
+    final destination = ref.watch(secureDestinationProvider);
     for (final dm in data.dms) {
       final key = 'd:${dm.id}';
       if (!folders.permits(key)) continue;
@@ -999,8 +1004,12 @@ class _CollectionListState extends ConsumerState<_CollectionList> {
       final tile = DmRow(
         thread: dm,
         myId: myId,
-        selected: !widget.social && data.scope?.key == key,
-        onTap: () => state.selectDm(dm),
+        selected:
+            !widget.social && data.scope?.key == key && destination != dm.id,
+        onTap: () {
+          ref.read(secureDestinationProvider.notifier).clear();
+          state.selectDm(dm);
+        },
         unread: data.unread[key],
       );
       entries[key] = Draggable<String>(
@@ -1009,6 +1018,30 @@ class _CollectionListState extends ConsumerState<_CollectionList> {
         feedback: Material(child: SizedBox(width: 220, child: tile)),
         child: tile,
       );
+      final entry = secure?[dm.id];
+      if (!dm.isGroup && entry != null) {
+        entries['secure:${dm.id}'] = ListTile(
+          key: ValueKey('secure.entry.${dm.id}'),
+          leading: Icon(Icons.shield_outlined, size: 22, color: colors.accent),
+          selected: destination == dm.id && !widget.social,
+          selectedTileColor: colors.surfaceSelected,
+          contentPadding: const EdgeInsets.symmetric(horizontal: 12),
+          minLeadingWidth: 26,
+          title: Text(
+            dm.title(myId),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          subtitle: Text(
+            entry.label,
+            style: TextStyle(color: colors.textSecondary, fontSize: 12),
+          ),
+          onTap: () {
+            if (data.scope?.key != key) state.selectDm(dm);
+            ref.read(secureDestinationProvider.notifier).open(dm.id);
+          },
+        );
+      }
     }
     for (final server in data.communities) {
       final key = 'server:${server.id}';

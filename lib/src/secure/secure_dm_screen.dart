@@ -258,7 +258,7 @@ class _SessionState extends State<_Session> with WidgetsBindingObserver {
                 ),
           backgroundColor: c.bgChat,
           title: Text(
-            localArchive ? 'Локальный архив' : 'Защищённый режим · эксперимент',
+            localArchive ? 'Локальный архив' : 'Секретный чат · эксперимент',
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
           ),
@@ -358,8 +358,10 @@ class _SessionState extends State<_Session> with WidgetsBindingObserver {
                                               icon: const Icon(
                                                 Icons.add_moderator_outlined,
                                               ),
-                                              label: const Text(
-                                                'Подключить устройство',
+                                              label: Text(
+                                                dm.peerDevice == null
+                                                    ? 'Отправить приглашение'
+                                                    : 'Принять приглашение',
                                               ),
                                             ),
                                           ),
@@ -602,11 +604,11 @@ class SecureStatusPanel extends StatelessWidget {
       ),
       SecurePhase.newDevice => (
         'Отдельная защищённая история',
-        'Подключите этот компьютер и сверьте отпечатки. Поддерживается одно устройство с каждой стороны. Пароль не восстановит потерянные ключи.',
+        'Только для тестовых данных. Обычная история останется отдельно. Сервер видит участников, время и объём обмена. Приглашение подключит этот компьютер. Затем сверьте отпечатки по другому каналу. Доступно одно устройство с каждой стороны. Пароль не восстановит ключи.',
       ),
       SecurePhase.waiting => (
         'Ожидаем второе устройство',
-        'Попросите собеседника открыть этот раздел и подключить устройство.',
+        'Приглашение отправлено. Собеседник сможет принять его в списке личных переписок.',
       ),
       SecurePhase.verify => (
         'Подтвердите устройство',

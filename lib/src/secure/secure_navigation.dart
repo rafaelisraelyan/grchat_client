@@ -1,0 +1,88 @@
+import 'dart:async';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../app/providers.dart';
+import '../chat/home_state.dart';
+import 'secure_dm.dart';
+
+enum SecureEntry {
+  incoming('Приглашение в секретный чат'),
+  waiting('Секретный чат · ожидание'),
+  registered('Секретный чат');
+
+  const SecureEntry(this.label);
+  final String label;
+
+  static SecureEntry? fromFlags(Object? own, Object? peer) {
+    if (own is! bool || peer is! bool) return null;
+    if (!own) return peer ? incoming : null;
+    return peer ? registered : waiting;
+  }
+}
+
+bool secureAvailable(WidgetRef ref) =>
+    experimentalMlsBuild &&
+    ref.watch(messageFeaturesProvider).asData?.value.contains('secure_dm_v') ==
+        true;
+
+// A route request can arrive before ChatView mounts on a narrow workspace.
+// The scope and session dependencies prevent replay in a different conversation.
+class SecureDestination extends Notifier<String?> {
+  @override
+  String? build() {
+    ref.watch(sessionProvider);
+    ref.watch(homeStateProvider.select((data) => data.scope?.key));
+    return null;
+  }
+
+  void open(String id) => state = id;
+  void clear() => state = null;
+}
+
+final secureDestinationProvider = NotifierProvider<SecureDestination, String?>(
+  SecureDestination.new,
+);
+
+final secureInboxProvider =
+    FutureProvider.autoDispose<Map<String, SecureEntry>>((ref) async {
+      if (!experimentalMlsBuild) return const {};
+      final session = ref.watch(sessionProvider);
+      final connection = ref.watch(connectionProvider);
+      final flags = ref.watch(messageFeaturesProvider).asData?.value;
+      if (session == null || flags?.contains('secure_inbox_v') != true)
+        return const {};
+      final generation = connection.socketGeneration;
+      final items = <String, SecureEntry>{};
+      String? after;
+      try {
+        for (var page = 0; page < 10; page++) {
+          final response = await connection.request(
+            'secure_inbox',
+            fields: {
+              'session_token': session.token,
+              if (after != null) 'after_dm': after,
+            },
+          );
+          if (!ref.mounted ||
+              generation != connection.socketGeneration ||
+              response['type'] != 'secure_inbox')
+            return const {};
+          final previous = after;
+          for (final item
+              in (response['items'] as List).cast<Map<String, dynamic>>()) {
+            final id = item['dm_id'] as String;
+            final entry = SecureEntry.fromFlags(item['own'], item['peer']);
+            if (entry != null) items[id] = entry;
+            after = id;
+          }
+          if (response['has_more'] != true || previous == after) break;
+        }
+        return items;
+      } finally {
+        if (ref.mounted) {
+          final timer = Timer(const Duration(seconds: 20), ref.invalidateSelf);
+          ref.onDispose(timer.cancel);
+        }
+      }
+    });
