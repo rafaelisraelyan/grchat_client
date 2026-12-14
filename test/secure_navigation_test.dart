@@ -2,6 +2,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:grchat_client/src/secure/secure_navigation.dart';
 
 void main() {
+  test('Reopening the same secret destination dismisses covering panels', () {
+    final route = SecureDestination();
+    expect(route.updateShouldNotify('a', 'a'), isTrue);
+    expect(route.updateShouldNotify('a', null), isTrue);
+    expect(route.updateShouldNotify(null, null), isFalse);
+  });
+
   test('Inbox flags describe invitations, never verified trust', () {
     expect(SecureEntry.fromFlags(false, true), SecureEntry.incoming);
     expect(SecureEntry.fromFlags(true, false), SecureEntry.waiting);

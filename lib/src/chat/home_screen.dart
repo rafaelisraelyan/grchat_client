@@ -27,6 +27,7 @@ import 'widgets/dm_info_panel.dart';
 import 'widgets/context_sidebar.dart';
 import 'widgets/dialogs.dart';
 import 'widgets/members_panel.dart';
+import '../secure/secure_navigation.dart';
 import 'widgets/missed_banner.dart';
 
 class HomeScreen extends ConsumerStatefulWidget {
@@ -225,6 +226,18 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
           ..remove(key)
           ..insert(0, key);
         if (_navigationRecents.length > 12) _navigationRecents.removeLast();
+      }
+      final scaffold = _scaffold.currentState;
+      if (scaffold?.isDrawerOpen == true) scaffold!.closeDrawer();
+    });
+    ref.listen(secureDestinationProvider, (before, after) {
+      if (before == null && after == null) return;
+      if (_social || _inspector != _InspectorMode.closed) {
+        setState(() {
+          _social = false;
+          _inspector = _InspectorMode.closed;
+          _focusBeforeInspector = null;
+        });
       }
       final scaffold = _scaffold.currentState;
       if (scaffold?.isDrawerOpen == true) scaffold!.closeDrawer();

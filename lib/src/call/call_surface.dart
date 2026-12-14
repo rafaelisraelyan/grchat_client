@@ -1373,30 +1373,37 @@ class CallProtectionBadge extends StatelessWidget {
   final CallProtection protection;
 
   @override
-  Widget build(BuildContext context) => TextButton.icon(
-    icon: Icon(switch (protection) {
-      CallProtection.connected => Icons.lock_outline,
-      CallProtection.establishing => Icons.shield_outlined,
-      CallProtection.verify => Icons.devices,
-      CallProtection.failed => Icons.error_outline,
-    }, size: 17),
-    label: Text(protection.label, maxLines: 1, overflow: TextOverflow.ellipsis),
-    onPressed: () => showDialog<void>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Защита звонка'),
-        content: const Text(
-          'Секретный чат передаёт параметры соединения между проверенными устройствами. '
-          'Замок появляется после подключения WebRTC по DTLS-SRTP. '
-          'Звонок завершится при выходе из чата или потере доверия. '
-          'Экспериментальный режим предназначен только для тестовых данных.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Понятно'),
+  Widget build(BuildContext context) => Tooltip(
+    message: protection.label,
+    child: TextButton.icon(
+      icon: Icon(switch (protection) {
+        CallProtection.connected => Icons.lock_outline,
+        CallProtection.establishing => Icons.shield_outlined,
+        CallProtection.verify => Icons.devices,
+        CallProtection.failed => Icons.error_outline,
+      }, size: 17),
+      label: Text(
+        protection.label,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      ),
+      onPressed: () => showDialog<void>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Защита звонка'),
+          content: const Text(
+            'Секретный чат передаёт параметры соединения между проверенными устройствами. '
+            'Замок появляется после подключения WebRTC по DTLS-SRTP. '
+            'Звонок завершится при выходе из чата или потере доверия. '
+            'Экспериментальный режим предназначен только для тестовых данных.',
           ),
-        ],
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Понятно'),
+            ),
+          ],
+        ),
       ),
     ),
   );

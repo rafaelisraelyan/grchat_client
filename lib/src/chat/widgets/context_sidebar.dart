@@ -1219,6 +1219,8 @@ class _CollectionListState extends ConsumerState<_CollectionList> {
                         in folders.current?.entries ?? entries.keys) ...[
                       if (sections[id] case final heading?) section(heading),
                       ?entries[id],
+                      if (folders.current != null && id.startsWith('d:'))
+                        ?entries['secure:${id.substring(2)}'],
                     ],
                     if (folders.personal)
                       ListTile(

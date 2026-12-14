@@ -638,19 +638,16 @@ Future<void> _r32Interactions(
   expect(circle, findsOneWidget);
   await save('video-idle');
   final player = container.read(mediaPlaybackProvider.notifier);
-  final note = container
-      .read(homeStateProvider)
-      .messages
-      .firstWhere((message) => message.media?.kind == MediaMessageKind.video);
   try {
-    await tester.runAsync(() => player.toggle(note));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 300));
+    await capture.tapAndSave('timeline.center', 'r32-video-play');
     expect(
       container.read(mediaPlaybackProvider).phase,
       MediaPlaybackPhase.playing,
     );
-    await save('video-play');
+    expect(
+      find.descendant(of: circle, matching: find.byIcon(Icons.play_arrow)),
+      findsNothing,
+    );
     await mouse.moveTo(tester.getCenter(circle));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 210));
@@ -790,6 +787,7 @@ class AtlasEvidence {
       matching: find.byWidgetPredicate((w) => w is PopupMenuItem),
     ),
     'ring.toggle': find.byKey(const ValueKey('timeline.center')),
+    'timeline.center': find.byKey(const ValueKey('timeline.center')),
     'folders.action': find.byWidgetPredicate(
       (w) => w is IconButton && w.tooltip == 'Папки навигации',
     ),
@@ -1114,6 +1112,7 @@ class AtlasEvidence {
       };
     }
     for (final entry in _flowControls().entries) {
+      if (entry.key == 'timeline.center') continue; // Already in regions.
       if (entry.value.evaluate().length != 1) continue;
       final widget = tester.widget(entry.value);
       final enabled = switch (widget) {

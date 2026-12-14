@@ -42,6 +42,10 @@ class SecureDestination extends Notifier<String?> {
     return null;
   }
 
+  @override
+  bool updateShouldNotify(String? previous, String? next) =>
+      next != null || previous != next;
+
   void open(String id) => state = id;
   void clear() => state = null;
 }

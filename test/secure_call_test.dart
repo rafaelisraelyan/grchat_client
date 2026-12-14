@@ -91,6 +91,7 @@ void main() {
         phase == CallProtection.connected ? findsOneWidget : findsNothing,
       );
       expect(find.text(phase.label), findsOneWidget);
+      expect(find.byTooltip(phase.label), findsOneWidget);
       expect(tester.takeException(), isNull);
     }
     await tester.tap(find.byType(CallProtectionBadge));

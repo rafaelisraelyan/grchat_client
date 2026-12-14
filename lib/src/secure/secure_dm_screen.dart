@@ -2,6 +2,9 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../call/call_state.dart';
 
 import '../app/theme.dart';
 
@@ -98,6 +101,7 @@ class _SessionState extends State<_Session> with WidgetsBindingObserver {
           dm == null ||
           dm.unread == 0 ||
           !dm.readable ||
+          !TickerMode.valuesOf(context).enabled ||
           !_visible ||
           _busy ||
           _checking ||
@@ -445,7 +449,15 @@ class _SessionState extends State<_Session> with WidgetsBindingObserver {
               : IconButton(
                   tooltip: 'Вернуться к обычной переписке',
                   icon: const Icon(Icons.arrow_back_rounded),
-                  onPressed: widget.screen.onExit,
+                  onPressed: () async {
+                    if (active && dm != null) {
+                      await ProviderScope.containerOf(
+                        context,
+                        listen: false,
+                      ).read(callStateProvider.notifier).leaveSecureChat(dm);
+                    }
+                    if (mounted) widget.screen.onExit?.call();
+                  },
                 ),
           backgroundColor: c.bgChat,
           title: Column(

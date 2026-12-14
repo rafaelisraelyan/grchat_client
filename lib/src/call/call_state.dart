@@ -7,6 +7,7 @@ import 'package:riverpod/riverpod.dart';
 import '../app/providers.dart';
 import '../auth/auth_repository.dart';
 import '../secure/secure_call.dart';
+import '../secure/secure_dm.dart' show SecureDm;
 import '../transport/grchat_connection.dart';
 import 'call_api.dart';
 import 'call_diagnostics.dart';
@@ -2099,6 +2100,10 @@ class CallState extends Notifier<ActiveCall?> {
     if (!cur.outgoing) _activateSecure();
   }
 
+  Future<void> leaveSecureChat(SecureDm dm) async {
+    if (identical(_secure?.dm, dm)) await _endSecure();
+  }
+
   Future<void> leaveSecure(
     SecureCallBinding binding, {
     bool failed = false,
@@ -2129,13 +2134,18 @@ class CallState extends Notifier<ActiveCall?> {
         );
       }
     }
-    if (notify && id != null && binding.trusted) {
-      unawaited(binding.transmit(id, 'end').catchError((_) {}));
-    }
-    return _secureClosing = _releaseSecure();
+    // Let an explicit exit finish its MLS notification while capture shuts
+    // down independently. Never delay closing the peer connection on the wire.
+    final delivery = notify && id != null && binding.trusted
+        ? binding
+              .transmit(id, 'end')
+              .timeout(const Duration(seconds: 3))
+              .catchError((_) {})
+        : Future<void>.value();
+    return _secureClosing = _releaseSecure(delivery);
   }
 
-  Future<void> _releaseSecure() async {
+  Future<void> _releaseSecure(Future<void> delivery) async {
     try {
       // Stop any connected transport immediately. Drain in-flight capture before
       // releasing the camera lock, even when the screen closes during setup.
@@ -2146,6 +2156,7 @@ class CallState extends Notifier<ActiveCall?> {
         await _securePreparing;
       } catch (_) {}
       await _cleanup();
+      await delivery;
     } finally {
       _secure = null;
       _secureClosing = null;
