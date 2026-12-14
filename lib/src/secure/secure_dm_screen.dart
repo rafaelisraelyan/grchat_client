@@ -174,10 +174,14 @@ class _SessionState extends State<_Session> with WidgetsBindingObserver {
     final dm = _dm!;
     final before = dm.messages.lastOrNull;
     final atEnd = !_scroll.hasClients || _scroll.position.extentAfter < 48;
-    _busy = true;
-    if (!quiet) setState(() => _notice = null);
+    setState(() {
+      _busy = true;
+      if (!quiet) _notice = null;
+    });
+    var succeeded = false;
     try {
       await task(dm);
+      succeeded = true;
     } catch (_) {
       if (mounted) {
         _notice = dm.pending
@@ -204,7 +208,8 @@ class _SessionState extends State<_Session> with WidgetsBindingObserver {
           _verify.clear();
         }
         setState(() => _busy = false);
-        if (atEnd && dm.messages.lastOrNull?.id != before?.id) _toEnd();
+        if (succeeded && atEnd && dm.messages.lastOrNull?.id != before?.id)
+          _toEnd();
       }
     }
   }
@@ -218,7 +223,14 @@ class _SessionState extends State<_Session> with WidgetsBindingObserver {
   Future<void> _send() async {
     final draft = _input.text;
     final text = draft.trim();
-    if (text.isEmpty || _busy) return;
+    if (text.isEmpty) return;
+    if (_busy) {
+      setState(
+        () => _notice =
+            'Идёт обмен. Отправьте черновик ещё раз после завершения.',
+      );
+      return;
+    }
     if (utf8.encode(text).length > 4096) {
       setState(
         () => _notice = 'Сообщение слишком длинное. Разделите его на части.',
@@ -240,7 +252,7 @@ class _SessionState extends State<_Session> with WidgetsBindingObserver {
         },
       );
     });
-    if (mounted) _toEnd();
+    if (mounted && _notice == null) _toEnd();
   }
 
   void _startReply(SecureText item, [String? quote]) {
@@ -436,10 +448,29 @@ class _SessionState extends State<_Session> with WidgetsBindingObserver {
                   onPressed: widget.screen.onExit,
                 ),
           backgroundColor: c.bgChat,
-          title: Text(
-            localArchive ? 'Локальный архив' : 'Секретный чат · эксперимент',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
+          title: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (_visible && widget.screen.peerLabel != null)
+                Text(
+                  widget.screen.peerLabel!,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textScaler: MediaQuery.textScalerOf(context)
+                      .clamp(maxScaleFactor: 1.25),
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+              Text(
+                localArchive
+                    ? 'Локальный архив'
+                    : 'Секретный чат · эксперимент',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                textScaler: MediaQuery.textScalerOf(context)
+                    .clamp(maxScaleFactor: 1.25),
+                style: Theme.of(context).textTheme.labelMedium,
+              ),
+            ],
           ),
           actions: [
             if (dm != null && dm.phase == SecurePhase.protected)
@@ -470,163 +501,160 @@ class _SessionState extends State<_Session> with WidgetsBindingObserver {
               ),
           ],
         ),
-        body: !_visible
-            ? const SizedBox.shrink()
-            : SafeArea(
-                child: Center(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 760),
-                    child: LayoutBuilder(
-                      builder: (context, box) {
-                        final inset = box.maxWidth < 440 ? 12.0 : 24.0;
-                        final inFlow =
-                            !active ||
-                            verification ||
-                            box.maxHeight < 360 ||
-                            MediaQuery.textScalerOf(context).scale(14) > 22;
-                        return Padding(
-                          padding: EdgeInsets.fromLTRB(inset, 4, inset, 12),
-                          child: Column(
-                            children: [
-                              Expanded(
-                                child: ListView(
-                                  controller: _scroll,
-                                  children: [
-                                    if (dm == null && _busy)
-                                      const LinearProgressIndicator()
-                                    else
-                                      SecureStatusPanel(
-                                        phase: phase,
-                                        peerLabel: widget.screen.peerLabel,
-                                        epoch: dm?.epoch ?? 0,
-                                      ),
-                                    if (dm?.unconfirmedAtClose == true)
-                                      const Padding(
-                                        padding: EdgeInsets.symmetric(
-                                          vertical: 8,
-                                        ),
-                                        child: Text(
-                                          'Последнее действие не подтверждено до закрытия переписки. Повтора не будет.',
-                                        ),
-                                      ),
-                                    if (disabled && dm?.pending == true)
-                                      const Padding(
-                                        padding: EdgeInsets.symmetric(
-                                          vertical: 8,
-                                        ),
-                                        child: Text(
-                                          'Последняя отправка не подтверждена. Пока обмен отключён, повтора не будет.',
-                                        ),
-                                      ),
-                                    if (_notice != null)
-                                      Padding(
-                                        padding: const EdgeInsets.symmetric(
-                                          vertical: 8,
-                                        ),
-                                        child: Text(
-                                          _notice!,
-                                          style: TextStyle(color: c.warning),
-                                        ),
-                                      ),
-                                    if (dm != null) ...[
-                                      if (phase == SecurePhase.newDevice)
-                                        Align(
-                                          alignment: Alignment.centerLeft,
-                                          child: Padding(
-                                            padding: const EdgeInsets.only(
-                                              top: 16,
-                                            ),
-                                            child: FilledButton.icon(
-                                              onPressed: _busy
-                                                  ? null
-                                                  : () => _run(
-                                                      (d) => d.register(),
-                                                    ),
-                                              icon: const Icon(
-                                                Icons.add_moderator_outlined,
-                                              ),
-                                              label: Text(
-                                                dm.peerDevice == null
-                                                    ? 'Отправить приглашение'
-                                                    : 'Принять приглашение',
-                                              ),
-                                            ),
+        body: Visibility(
+          visible: _visible,
+          maintainState: true,
+          child: SafeArea(
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 760),
+                child: LayoutBuilder(
+                  builder: (context, box) {
+                    final inset = box.maxWidth < 440 ? 12.0 : 24.0;
+                    final inFlow =
+                        !active ||
+                        verification ||
+                        box.maxHeight < 360 ||
+                        MediaQuery.textScalerOf(context).scale(14) > 22;
+                    return Padding(
+                      padding: EdgeInsets.fromLTRB(inset, 4, inset, 12),
+                      child: Column(
+                        children: [
+                          Expanded(
+                            child: ListView(
+                              controller: _scroll,
+                              children: [
+                                if (dm == null && _busy)
+                                  const LinearProgressIndicator()
+                                else
+                                  SecureStatusPanel(
+                                    phase: phase,
+                                    peerLabel: widget.screen.peerLabel,
+                                    epoch: dm?.epoch ?? 0,
+                                  ),
+                                if (dm?.unconfirmedAtClose == true)
+                                  const Padding(
+                                    padding: EdgeInsets.symmetric(vertical: 8),
+                                    child: Text(
+                                      'Последнее действие не подтверждено до закрытия переписки. Повтора не будет.',
+                                    ),
+                                  ),
+                                if (disabled && dm?.pending == true)
+                                  const Padding(
+                                    padding: EdgeInsets.symmetric(vertical: 8),
+                                    child: Text(
+                                      'Последняя отправка не подтверждена. Пока обмен отключён, повтора не будет.',
+                                    ),
+                                  ),
+                                if (dm != null) ...[
+                                  if (phase == SecurePhase.newDevice)
+                                    Align(
+                                      alignment: Alignment.centerLeft,
+                                      child: Padding(
+                                        padding: const EdgeInsets.only(top: 16),
+                                        child: FilledButton.icon(
+                                          onPressed: _busy
+                                              ? null
+                                              : () => _run((d) => d.register()),
+                                          icon: const Icon(
+                                            Icons.add_moderator_outlined,
+                                          ),
+                                          label: Text(
+                                            dm.peerDevice == null
+                                                ? 'Отправить приглашение'
+                                                : 'Принять приглашение',
                                           ),
                                         ),
-                                      if (phase == SecurePhase.changed ||
-                                          dm.localFingerprint != null &&
-                                              (verification ||
-                                                  phase ==
-                                                      SecurePhase.waiting ||
-                                                  phase ==
-                                                      SecurePhase.inviting))
-                                        _devices(dm, c),
-                                      if ((active || archive) && !verification)
-                                        SecureHistory(
-                                          source: dm,
-                                          tail: _tail,
-                                          onTailLayout: _scheduleRead,
-                                          onReply: !active || _busy
-                                              ? null
-                                              : _startReply,
-                                          onQuote: !active || _busy
-                                              ? null
-                                              : _startReply,
-                                          onAction: !active || _busy
-                                              ? null
-                                              : _action,
-                                          canForward:
-                                              widget.screen.forwardRequest !=
-                                                  null &&
-                                              widget.screen.destinations.keys
-                                                  .any(
-                                                    (id) =>
-                                                        id !=
-                                                        widget.screen.dmId,
-                                                  ),
-                                          revision: dm.revision,
-                                          focusNode: _searchFocus,
-                                          messages: dm.messages,
-                                          query: _query,
-                                        ),
-                                      if ((dm.canRevoke &&
-                                              ((!active && !archive) ||
-                                                  verification)) ||
-                                          phase == SecurePhase.revoked)
-                                        Align(
-                                          alignment: Alignment.centerLeft,
-                                          child: TextButton.icon(
-                                            onPressed: _busy
-                                                ? null
-                                                : _confirmRevoke,
-                                            style: TextButton.styleFrom(
-                                              foregroundColor: c.danger,
-                                            ),
-                                            icon: const Icon(
-                                              Icons.remove_moderator_outlined,
-                                            ),
-                                            label: Text(
-                                              dm.canRevoke
-                                                  ? 'Отозвать это устройство'
-                                                  : 'Удалить местную историю',
-                                            ),
+                                      ),
+                                    ),
+                                  if (phase == SecurePhase.changed ||
+                                      dm.localFingerprint != null &&
+                                          (verification ||
+                                              phase == SecurePhase.waiting ||
+                                              phase == SecurePhase.inviting))
+                                    _devices(dm, c),
+                                  if ((active || archive) && !verification)
+                                    SecureHistory(
+                                      source: dm,
+                                      tail: _tail,
+                                      onTailLayout: _scheduleRead,
+                                      onReply: !active || _busy
+                                          ? null
+                                          : _startReply,
+                                      onQuote: !active || _busy
+                                          ? null
+                                          : _startReply,
+                                      onAction: !active || _busy
+                                          ? null
+                                          : _action,
+                                      canForward:
+                                          widget.screen.forwardRequest !=
+                                              null &&
+                                          widget.screen.destinations.keys.any(
+                                            (id) => id != widget.screen.dmId,
                                           ),
+                                      revision: dm.revision,
+                                      focusNode: _searchFocus,
+                                      messages: dm.messages,
+                                      query: _query,
+                                    ),
+                                  if ((dm.canRevoke &&
+                                          ((!active && !archive) ||
+                                              verification)) ||
+                                      phase == SecurePhase.revoked)
+                                    Align(
+                                      alignment: Alignment.centerLeft,
+                                      child: TextButton.icon(
+                                        onPressed: _busy
+                                            ? null
+                                            : _confirmRevoke,
+                                        style: TextButton.styleFrom(
+                                          foregroundColor: c.danger,
                                         ),
-                                      if (active && !verification && inFlow)
-                                        _composer(c),
-                                    ],
-                                  ],
+                                        icon: const Icon(
+                                          Icons.remove_moderator_outlined,
+                                        ),
+                                        label: Text(
+                                          dm.canRevoke
+                                              ? 'Отозвать это устройство'
+                                              : 'Удалить местную историю',
+                                        ),
+                                      ),
+                                    ),
+                                  if (active && !verification && inFlow)
+                                    _composer(c),
+                                ],
+                              ],
+                            ),
+                          ),
+                          if (_notice != null)
+                            Semantics(
+                              liveRegion: true,
+                              child: ConstrainedBox(
+                                constraints: BoxConstraints(
+                                  maxHeight: box.maxHeight * .25,
+                                ),
+                                child: SingleChildScrollView(
+                                  padding: const EdgeInsets.symmetric(
+                                    vertical: 6,
+                                  ),
+                                  child: Text(
+                                    _notice!,
+                                    style: TextStyle(color: c.warning),
+                                  ),
                                 ),
                               ),
-                              if (!inFlow) _composer(c),
-                            ],
-                          ),
-                        );
-                      },
-                    ),
-                  ),
+                            ),
+                          if (!inFlow) _composer(c),
+                        ],
+                      ),
+                    );
+                  },
                 ),
               ),
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -709,7 +737,15 @@ class _SessionState extends State<_Session> with WidgetsBindingObserver {
             IconButton.filled(
               tooltip: 'Отправить зашифрованное сообщение',
               onPressed: _busy ? null : _send,
-              icon: const Icon(Icons.send_rounded),
+              icon: _busy
+                  ? const SizedBox.square(
+                      dimension: 20,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        semanticsLabel: 'Идёт обмен',
+                      ),
+                    )
+                  : const Icon(Icons.send_rounded),
             ),
           ],
         ),

@@ -298,6 +298,14 @@ void main() {
         }
         expect(find.byType(SecureHistory), findsOneWidget);
         await snap('private', ['secure.status', 'secure.search']);
+        final history = t.state(find.byType(SecureHistory));
+        t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+        await t.pump();
+        expect(find.byType(SecureHistory), findsNothing);
+        t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        await t.pump();
+        expect(identical(t.state(find.byType(SecureHistory)), history), isTrue);
+        await t.pump(const Duration(milliseconds: 600));
         final query = find.descendant(
           of: find.byType(SecureHistory),
           matching: find.byType(TextField),
