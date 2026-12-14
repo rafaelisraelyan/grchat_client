@@ -152,17 +152,29 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
           final scaffold = _scaffold.currentState;
           if (scaffold?.isDrawerOpen == true) scaffold!.closeDrawer();
           await focusWindow();
+          // Keep the verified pair, media type and call ID out of OS history.
+          if (!mounted ||
+              next.protection != null ||
+              ref.read(callStateProvider)?.callId != next.callId ||
+              ref.read(callStateProvider)?.phase != CallPhase.ringing) {
+            return;
+          }
           final st = ref.read(callStateProvider.notifier);
           backend.showCall(
             tag: 'call:${next.callId}',
             title: next.video ? 'Входящий видеозвонок' : 'Входящий звонок',
             body: next.peerNick,
             onOpen: () => focusWindow(),
-            onDecline: () => st.decline(),
+            onDecline: () {
+              if (mounted &&
+                  ref.read(callStateProvider)?.callId == next.callId) {
+                st.decline();
+              }
+            },
           );
         }();
       }
-      if (next == null && prev != null) {
+      if (next == null && prev != null && prev.protection == null) {
         backend.cancel('call:${prev.callId}');
       }
     });

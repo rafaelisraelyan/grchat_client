@@ -6,6 +6,18 @@ void main() {
     expect(SecureEntry.fromFlags(false, true), SecureEntry.incoming);
     expect(SecureEntry.fromFlags(true, false), SecureEntry.waiting);
     expect(SecureEntry.fromFlags(true, true), SecureEntry.registered);
+    expect(
+      SecureEntry.fromFlags(false, true, sealed: true),
+      SecureEntry.closed,
+    );
+    expect(
+      SecureEntry.fromFlags(true, false, sealed: true),
+      SecureEntry.closed,
+    );
+    expect(
+      SecureEntry.fromFlags(false, true, sealed: null),
+      SecureEntry.closed,
+    );
     expect(SecureEntry.fromFlags(false, false), isNull);
     expect(SecureEntry.fromFlags(null, true), isNull);
     expect(SecureEntry.fromFlags(true, 'yes'), isNull);

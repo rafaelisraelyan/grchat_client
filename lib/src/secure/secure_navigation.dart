@@ -8,14 +8,20 @@ import 'secure_dm.dart';
 
 enum SecureEntry {
   incoming('Приглашение в секретный чат'),
+  closed('Секретный чат · обмен завершён'),
   waiting('Секретный чат · ожидание'),
   registered('Секретный чат');
 
   const SecureEntry(this.label);
   final String label;
 
-  static SecureEntry? fromFlags(Object? own, Object? peer) {
+  static SecureEntry? fromFlags(
+    Object? own,
+    Object? peer, {
+    Object? sealed = false,
+  }) {
     if (own is! bool || peer is! bool) return null;
+    if (sealed != false) return SecureEntry.closed;
     if (!own) return peer ? incoming : null;
     return peer ? registered : waiting;
   }
@@ -71,7 +77,11 @@ final secureInboxProvider =
           for (final item
               in (response['items'] as List).cast<Map<String, dynamic>>()) {
             final id = item['dm_id'] as String;
-            final entry = SecureEntry.fromFlags(item['own'], item['peer']);
+            final entry = SecureEntry.fromFlags(
+              item['own'],
+              item['peer'],
+              sealed: item['sealed'],
+            );
             if (entry != null) items[id] = entry;
             after = id;
           }
