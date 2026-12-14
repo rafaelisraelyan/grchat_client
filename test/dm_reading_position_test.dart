@@ -15,6 +15,51 @@ import 'package:grchat_client/src/chat/widgets/chat_view.dart';
 import 'package:grchat_client/src/chat/widgets/message_list.dart';
 import 'package:grchat_client/src/transport/grchat_connection.dart';
 
+import 'package:grchat_client/src/secure/secure_navigation.dart';
+import 'package:grchat_client/src/secure/secure_dm.dart'
+    show experimentalMlsBuild;
+import 'package:flutter/gestures.dart' show kSecondaryMouseButton;
+
+import 'package:grchat_client/src/chat/widgets/dialogs.dart'
+    show showNewDmDialog;
+import 'package:grchat_client/src/chat/widgets/dm_info_panel.dart';
+
+class _Profile extends HomeState {
+  @override
+  HomeData build() {
+    final dm = DmThread(
+      id: 'd1',
+      isGroup: false,
+      members: [DmMember(userId: 'user', nick: 'Анна')],
+    );
+    return HomeData(
+      scope: DmScope(dm, _mine),
+      dms: [dm],
+      loading: false,
+      hasMore: false,
+    );
+  }
+}
+
+class _Stub extends GrchatConnection {
+  final requests = <String>[];
+  @override
+  Future<Map<String, dynamic>> request(
+    String type, {
+    String? reqId,
+    Map<String, dynamic> fields = const {},
+  }) async {
+    requests.add(type);
+    return {
+      'type': 'secure_inbox',
+      'items': [
+        {'dm_id': 'd1', 'own': false, 'peer': true, 'sealed': false},
+        {'dm_id': 'd2', 'own': true, 'peer': true, 'sealed': true},
+      ],
+    };
+  }
+}
+
 const _mine = 'me';
 
 class _Account extends SessionState {
@@ -89,7 +134,7 @@ Message _message(int sequence, {String? author}) => Message(
 
 List<Message> _recent() => List.generate(36, (index) => _message(index));
 
-Future<_History> _open(WidgetTester tester) async {
+Future<_History> _open(WidgetTester tester, {bool legacy = false}) async {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = const Size(1024, 800);
   addTearDown(tester.view.resetDevicePixelRatio);
@@ -103,7 +148,7 @@ Future<_History> _open(WidgetTester tester) async {
         sessionProvider.overrideWith(_Account.new),
         homeStateProvider.overrideWith(_History.new),
         messageFeaturesProvider.overrideWith(
-          (_) async => {'message_reply_v', 'message_quote_v'},
+          (_) async => {'message_reply_v', if (!legacy) 'message_quote_v'},
         ),
       ],
       child: MaterialApp(
@@ -160,6 +205,204 @@ void _expectPosition(
 }
 
 void main() {
+  for (final enabled in [true, false]) {
+    testWidgets(
+      'QA B01 open new DM dialog and profile visibility, build=$experimentalMlsBuild server=$enabled',
+      (t) async {
+        final c = _Stub();
+        addTearDown(c.dispose);
+        await t.pumpWidget(
+          ProviderScope(
+            overrides: [
+              connectionProvider.overrideWithValue(c),
+              sessionProvider.overrideWith(_Account.new),
+              homeStateProvider.overrideWith(_Profile.new),
+              messageFeaturesProvider.overrideWith(
+                (_) async => {if (enabled) 'secure_dm_v'},
+              ),
+            ],
+            child: MaterialApp(
+              theme: grchatDark,
+              home: Scaffold(
+                body: Row(
+                  children: [
+                    const DmInfoPanel(),
+                    Consumer(
+                      builder: (context, ref, _) {
+                        ref.watch(messageFeaturesProvider);
+                        return TextButton(
+                          onPressed: () => showNewDmDialog(context, ref),
+                          child: const Text('Личка'),
+                        );
+                      },
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+        await t.pumpAndSettle();
+        final present = enabled && experimentalMlsBuild;
+        final create = find.text('Создать секретный чат');
+        expect(find.text('Анна'), findsAtLeastNWidgets(1));
+        expect(create, present ? findsOneWidget : findsNothing);
+        final scope = ProviderScope.containerOf(
+          t.element(find.byType(DmInfoPanel)),
+        );
+        if (present) {
+          await t.tap(create);
+          await t.pumpAndSettle();
+          expect(scope.read(secureDestinationProvider), 'd1');
+          scope.read(secureDestinationProvider.notifier).clear();
+        }
+        await t.tap(find.text('Личка'));
+        await t.pumpAndSettle();
+        final dialog = find.byType(AlertDialog);
+        expect(dialog, findsOneWidget);
+        expect(
+          find.descendant(of: dialog, matching: create),
+          present ? findsOneWidget : findsNothing,
+        );
+        await t.tap(find.text('Отмена'));
+        await t.pumpAndSettle();
+        expect(scope.read(secureDestinationProvider), isNull);
+        await t.pumpWidget(const SizedBox());
+      },
+    );
+  }
+  testWidgets('QA A01 no unread returns to latest without remote append', (
+    t,
+  ) async {
+    await _open(t);
+    final position = _position(t);
+    final before = t.getRect(_list());
+    position.jumpTo(position.maxScrollExtent * .35);
+    await t.pumpAndSettle();
+    expect(position.extentAfter, greaterThan(100));
+    await t.tap(find.byKey(const ValueKey('history.navigator')));
+    await t.pumpAndSettle();
+    expect(position.extentAfter, lessThan(1));
+    expect(t.getRect(_list()), before);
+    expect(find.byType(Dialog), findsNothing);
+  });
+  testWidgets('QA A02 A03 right click has reply and forward but no quote', (
+    t,
+  ) async {
+    await _open(t);
+    final target = find.byType(SelectableText).last;
+    final start = t.getTopLeft(target) + const Offset(5, 9);
+    await t.tapAt(
+      start,
+      kind: PointerDeviceKind.mouse,
+      buttons: kSecondaryMouseButton,
+    );
+    await t.pumpAndSettle();
+    expect(find.text('Ответить'), findsOneWidget);
+    expect(find.text('Переслать'), findsOneWidget);
+    expect(find.text('Цитировать'), findsNothing);
+    await t.tap(find.text('Ответить'));
+    await t.pumpAndSettle();
+    expect(
+      t.widget<TextField>(find.byType(TextField)).focusNode!.hasFocus,
+      isTrue,
+    );
+  });
+  testWidgets(
+    'QA A03 collapsed selection, scroll and switch discard old action',
+    (t) async {
+      final history = await _open(t);
+      final line = find.byType(SelectableText).last;
+      final start = t.getTopLeft(line) + const Offset(1, 8);
+      final mouse = await t.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: start);
+      await mouse.down(start);
+      await mouse.up();
+      await t.pumpAndSettle();
+      final quote = find.byKey(const ValueKey('selection.quote'));
+      expect(quote, findsNothing);
+      await t.pump(const Duration(seconds: 1));
+      await mouse.down(start);
+      await mouse.moveBy(const Offset(85, 0));
+      await mouse.up();
+      await t.pumpAndSettle();
+      expect(quote, findsOneWidget);
+      _position(t).jumpTo(_position(t).pixels - 100);
+      await t.pumpAndSettle();
+      expect(quote, findsNothing);
+      history.select('next', [_message(10)]);
+      await t.pumpAndSettle();
+      expect(quote, findsNothing);
+      await mouse.removePointer();
+    },
+  );
+  testWidgets(
+    'QA A03 legacy reply-only capability must not offer a selected quote',
+    (t) async {
+      await _open(t, legacy: true);
+      final start =
+          t.getTopLeft(find.byType(SelectableText).last) + const Offset(1, 8);
+      final mouse = await t.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: start);
+      await mouse.down(start);
+      await mouse.moveBy(const Offset(85, 0));
+      await mouse.up();
+      await t.pumpAndSettle();
+      await mouse.removePointer();
+      expect(find.byKey(const ValueKey('selection.quote')), findsNothing);
+    },
+  );
+  for (final flags in <Set<String>>[
+    {},
+    {'secure_dm_v'},
+    {'secure_dm_v', 'secure_inbox_v'},
+  ]) {
+    testWidgets(
+      'QA B01 build=$experimentalMlsBuild flags=$flags entry and inbox',
+      (t) async {
+        final c = _Stub();
+        addTearDown(c.dispose);
+        await t.pumpWidget(
+          ProviderScope(
+            overrides: [
+              connectionProvider.overrideWithValue(c),
+              sessionProvider.overrideWith(_Account.new),
+              messageFeaturesProvider.overrideWith((_) async => flags),
+            ],
+            child: MaterialApp(
+              home: Consumer(
+                builder: (context, ref, _) {
+                  final allowed = secureAvailable(ref);
+                  final data = ref.watch(secureInboxProvider).asData?.value;
+                  return Text(
+                    '$allowed/${data?["d1"]?.name}/${data?["d2"]?.name}',
+                  );
+                },
+              ),
+            ),
+          ),
+        );
+        await t.pumpAndSettle();
+        final visible = experimentalMlsBuild && flags.contains('secure_dm_v');
+        final inbox = visible && flags.contains('secure_inbox_v');
+        expect(c.requests, inbox ? ['secure_inbox'] : isEmpty);
+        expect(
+          find.text('$visible/${inbox ? "incoming/closed" : "null/null"}'),
+          findsOneWidget,
+        );
+        await t.pumpWidget(const SizedBox());
+      },
+    );
+  }
+  testWidgets('QA B01 pending destination resets on chat switch', (t) async {
+    final history = await _open(t, legacy: true);
+    final scope = ProviderScope.containerOf(t.element(find.byType(ChatView)));
+    scope.read(secureDestinationProvider.notifier).open('history');
+    expect(scope.read(secureDestinationProvider), 'history');
+    history.select('other', [_message(1)]);
+    await t.pumpAndSettle();
+    expect(scope.read(secureDestinationProvider), isNull);
+  });
   testWidgets(
     'A01 seeks the first unread row, keeps geometry and waits for read evidence',
     (tester) async {

@@ -491,6 +491,29 @@ void main() {
 
   final ring = find.byKey(const ValueKey('timeline.ring'));
   final surface = find.byKey(const ValueKey('timeline.center'));
+  testWidgets('QA A04 repeated hover does not reopen or seek', (t) async {
+    final p = await mountNote(t);
+    await t.tap(surface);
+    await t.pumpAndSettle();
+    final video = t.element(find.byType(CircularVideoViewport));
+    final center = t.getCenter(ring);
+    final gesture = await t.createGesture(kind: PointerDeviceKind.mouse);
+    await gesture.addPointer(location: Offset.zero);
+    for (var i = 0; i < 8; i++) {
+      await gesture.moveTo(center);
+      await t.pump(const Duration(milliseconds: 35));
+      await gesture.moveTo(Offset.zero);
+      await t.pump(const Duration(milliseconds: 35));
+    }
+    await t.pumpAndSettle();
+    await gesture.removePointer();
+    expect(p.opened, ['controls']);
+    expect(p.seeks, isEmpty);
+    expect(p.stopped, isEmpty);
+    expect(t.element(find.byType(CircularVideoViewport)), same(video));
+    expect(find.byIcon(Icons.play_arrow), findsNothing);
+    await t.pumpWidget(const SizedBox());
+  });
   void expectEdge(WidgetTester tester) {
     final bounds = Offset.zero & tester.getSize(ring);
     expect(

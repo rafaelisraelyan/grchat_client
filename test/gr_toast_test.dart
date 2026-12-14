@@ -50,6 +50,31 @@ Future<BuildContext> _mount(
 
 void main() {
   testWidgets(
+    'QA A05 long critical notice, constrained height, 2.5x and 240dp',
+    (t) async {
+      final ctx = await _mount(
+        t,
+        width: 240,
+        composerHeight: 430,
+        scale: 2.5,
+        accessible: true,
+      );
+      final before = t.getRect(find.byKey(_composer));
+      Toast.error(ctx, 'Связь прервана. ' * 14, critical: true);
+      await t.pumpAndSettle();
+      await t.pump(const Duration(minutes: 3));
+      final toast = t.getRect(find.byKey(_toast));
+      expect(toast.bottom, lessThan(before.top));
+      expect(toast.width, lessThanOrEqualTo(216));
+      expect(t.getRect(find.byKey(_composer)), before);
+      expect(find.byType(SingleChildScrollView), findsOneWidget);
+      expect(t.takeException(), isNull);
+      await t.tap(find.byTooltip('Закрыть уведомление'));
+      await t.pumpAndSettle();
+      expect(find.byKey(_toast), findsNothing);
+    },
+  );
+  testWidgets(
     'Compact toast follows the conversation, does not move composer, expires in 1.8 s',
     (t) async {
       final context = await _mount(t, width: 800);
