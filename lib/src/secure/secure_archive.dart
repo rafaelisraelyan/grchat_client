@@ -22,6 +22,15 @@ extension _LocalArchive on SecureDm {
 
   Future<void> _spill(List<dynamic> history) async {
     if (history.length <= 64) return;
+    _data['head'] = await _writePage(
+      history.take(32).toList(),
+      _data['head'] as String?,
+    );
+    _data['archived'] = (_data['archived'] as int? ?? 0) + 32;
+    history.removeRange(0, 32);
+  }
+
+  Future<String> _writePage(List<dynamic> items, String? previous) async {
     final id = newClientRequestId();
     if (_data['archive_key'] == null) {
       final generated = await _cipher.newSecretKey();
@@ -34,10 +43,7 @@ extension _LocalArchive on SecureDm {
     final key = SecretKey(base64Decode(_data['archive_key'] as String));
     try {
       final body = utf8.encode(
-        jsonEncode({
-          'previous': _data['head'],
-          'items': history.take(32).toList(),
-        }),
+        jsonEncode({'previous': previous, 'items': items}),
       );
       final sealed = await _cipher.encrypt(
         body,
@@ -47,11 +53,45 @@ extension _LocalArchive on SecureDm {
       final file = _pageFile(id);
       await file.create(exclusive: true);
       await file.writeAsBytes(sealed.concatenation(), flush: true);
-      _data['head'] = id;
-      _data['archived'] = (_data['archived'] as int? ?? 0) + 32;
-      history.removeRange(0, 32);
+      return id;
     } finally {
       key.destroy();
+    }
+  }
+
+  // Copy on write. Old pages stay valid until _receive saves the new cursor
+  // and head in one vault write. Keep only page IDs in memory while walking.
+  Future<void> _mutateRecord(String target, bool Function(_Map) change) async {
+    _Map? find(List rows) =>
+        rows.cast<_Map>().where((r) => r['id'] == target).firstOrNull;
+    final live = find(_data['history'] as List? ?? const []);
+    if (live != null) {
+      change(live);
+      return;
+    }
+    var page = _data['head'] as String?;
+    var left = _data['archived'] as int? ?? 0;
+    final newer = <String>[];
+    while (page != null && left >= 32) {
+      final body = await _readPage(page);
+      final rows = body['items'] as List;
+      _require(rows.length == 32);
+      final item = find(rows);
+      final previous = body['previous'] as String?;
+      if (item != null) {
+        if (!change(item)) return;
+        var head = await _writePage(rows, previous);
+        for (final id in newer.reversed) {
+          final next = await _readPage(id);
+          head = await _writePage(next['items'] as List, head);
+        }
+        _data['head'] = head;
+        _obsoletePages.addAll([...newer, page]);
+        return;
+      }
+      newer.add(page);
+      page = previous;
+      left -= 32;
     }
   }
 
@@ -97,9 +137,32 @@ extension _LocalArchive on SecureDm {
 }
 
 extension LocalPrivateSearch on SecureDm {
+  Future<int?> positionOf(String id) async {
+    final at = revision;
+    var position = 0;
+    for (final m in messages.reversed) {
+      if (m.id == id) return position;
+      position++;
+    }
+    String? page = _data['head'] as String?;
+    var remaining = _data['archived'] as int? ?? 0;
+    while (page != null && remaining >= 32 && !_closed && readable) {
+      final data = await _readPage(page);
+      if (_closed || !readable || at != revision) return null;
+      for (final item in (data['items'] as List).cast<_Map>().reversed) {
+        if (item['id'] == id) return position;
+        position++;
+      }
+      remaining -= 32;
+      page = data['previous'] as String?;
+    }
+    return null;
+  }
+
   Future<bool> containsMessage(SecureText value) async {
     if (!readable || value.id == null) return false;
     bool matches(SecureText item) =>
+        !item.deleted &&
         item.id == value.id &&
         item.mine == value.mine &&
         item.text == value.text;
@@ -151,7 +214,8 @@ extension LocalPrivateSearch on SecureDm {
     final hits = <SecureText>[];
     void collect(Iterable<SecureText> items) {
       for (final item in items) {
-        if (item.text.toLowerCase().contains(needle)) {
+        if (needle.isEmpty ||
+            (!item.deleted && item.text.toLowerCase().contains(needle))) {
           if (count >= offset && hits.length < limit) {
             hits.add(item);
             positions.add(scanned);

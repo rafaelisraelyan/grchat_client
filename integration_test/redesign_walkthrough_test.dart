@@ -577,6 +577,20 @@ Future<void> _r32Interactions(
   Finder key(String id) => find.byKey(ValueKey(id));
   Future<void> save(String name) async {
     await tester.pump(const Duration(milliseconds: 100));
+    if (name.startsWith('video-') && name != 'video-idle') {
+      expect(
+        container.read(mediaPlaybackProvider).phase,
+        MediaPlaybackPhase.playing,
+        reason: '$name lifecycle=${WidgetsBinding.instance.lifecycleState}',
+      );
+      expect(
+        find.descendant(
+          of: key('video-note-circle'),
+          matching: find.byIcon(Icons.play_arrow),
+        ),
+        findsNothing,
+      );
+    }
     await capture.save('r32-$name', 'dark');
   }
 
@@ -631,6 +645,7 @@ Future<void> _r32Interactions(
   try {
     await tester.runAsync(() => player.toggle(note));
     await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
     expect(
       container.read(mediaPlaybackProvider).phase,
       MediaPlaybackPhase.playing,
@@ -896,7 +911,13 @@ class AtlasEvidence {
         },
         'provenance': {
           'producer': 'gr-design-flutter-frame-capture',
-          'source_revision': revision,
+          'source_revision':
+              const String.fromEnvironment(
+                'GRCHAT_REDESIGN_SOURCE_SHA256',
+                defaultValue: '',
+              ).isEmpty
+              ? revision
+              : const String.fromEnvironment('GRCHAT_REDESIGN_SOURCE_SHA256'),
           'run_id': revision.substring(0, 12),
           'frame': _manifest.length + 1,
           'profile': 'windows-debug-flutter-integration-1x-ru',

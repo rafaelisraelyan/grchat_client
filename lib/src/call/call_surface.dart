@@ -14,6 +14,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import '../widgets/action_hints.dart';
 import '../widgets/avatar.dart';
 import '../widgets/toast.dart';
+import '../secure/secure_call.dart';
 import 'call_session.dart';
 import 'call_state.dart';
 import 'camera_notice.dart';
@@ -1366,6 +1367,41 @@ const double kCardRadius = 16;
   }
 }
 
+/// Visible in the existing direct call header, including the dry ring.
+class CallProtectionBadge extends StatelessWidget {
+  const CallProtectionBadge(this.protection, {super.key});
+  final CallProtection protection;
+
+  @override
+  Widget build(BuildContext context) => TextButton.icon(
+    icon: Icon(switch (protection) {
+      CallProtection.connected => Icons.lock_outline,
+      CallProtection.establishing => Icons.shield_outlined,
+      CallProtection.verify => Icons.devices,
+      CallProtection.failed => Icons.error_outline,
+    }, size: 17),
+    label: Text(protection.label, maxLines: 1, overflow: TextOverflow.ellipsis),
+    onPressed: () => showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Защита звонка'),
+        content: const Text(
+          'Секретный чат передаёт параметры соединения между проверенными устройствами. '
+          'Замок появляется после подключения WebRTC по DTLS-SRTP. '
+          'Звонок завершится при выходе из чата или потере доверия. '
+          'Экспериментальный режим предназначен только для тестовых данных.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Понятно'),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
 /// Centered, elevated, visually separate from the chat (§33–§34).
 class CallWindow extends StatelessWidget {
   const CallWindow({
@@ -1430,7 +1466,14 @@ class CallWindow extends StatelessWidget {
     if (call.kind == CallKind.direct) {
       return Row(
         children: [
-          const Expanded(child: SizedBox.shrink()),
+          Expanded(
+            child: call.protection == null
+                ? const SizedBox.shrink()
+                : Align(
+                    alignment: Alignment.centerLeft,
+                    child: CallProtectionBadge(call.protection!),
+                  ),
+          ),
           IconButton(
             tooltip: 'Свернуть',
             icon: const Icon(Icons.remove, size: 20),
@@ -1612,7 +1655,8 @@ class CallWindow extends StatelessWidget {
           () => call.onToggleMute(),
         ),
         const SizedBox(width: 12),
-        if (call.kind == CallKind.direct || call.video) ...[
+        if ((call.kind == CallKind.direct && call.protection == null) ||
+            call.video) ...[
           _roundBtn(
             watchingOnly ? Colors.red : null,
             watchingOnly ? Icons.videocam_off : Icons.videocam,
@@ -1622,6 +1666,7 @@ class CallWindow extends StatelessWidget {
           const SizedBox(width: 12),
         ],
         if (call.kind == CallKind.direct &&
+            call.protection == null &&
             call.video &&
             call.phase == CallPhase.active)
           _roundBtn(
@@ -1631,6 +1676,7 @@ class CallWindow extends StatelessWidget {
             () => call.onToggleShare(),
           ),
         if (call.kind == CallKind.direct &&
+            call.protection == null &&
             call.video &&
             call.phase == CallPhase.active)
           const SizedBox(width: 12),
@@ -2112,7 +2158,8 @@ class MiniCallControlBar extends StatelessWidget {
   /// a voice-only call — pressing it turns the device on.
   bool get _cameraAvailable =>
       call.kind == CallKind.serverVoice ||
-      call.kind == CallKind.direct ||
+      (call.kind == CallKind.direct &&
+          (call.protection == null || call.video)) ||
       (call.kind == CallKind.group && call.video);
 
   String get _endTooltip => switch (call.kind) {
@@ -2183,7 +2230,9 @@ class MiniCallControlBar extends StatelessWidget {
                       style: const TextStyle(fontWeight: FontWeight.w700),
                     ),
                     Text(
-                      _pillStatus(call, secs),
+                      call.protection?.label ?? _pillStatus(call, secs),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: const TextStyle(fontSize: 11, color: Colors.grey),
                     ),
                   ],

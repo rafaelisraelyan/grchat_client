@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:grchat_client/src/auth/auth_repository.dart';
 import 'package:grchat_client/src/secure/secure_dm.dart';
@@ -38,6 +39,7 @@ class _Relay {
           ...response,
           'devices': devices.values.toList(),
           'retire_v': 1,
+          'secure_media_v': 1,
           'last_seq': events.length,
           'sealed': devices.length == 1 && events.isNotEmpty,
           'epoch': events.lastOrNull?['epoch'] ?? 0,
@@ -137,6 +139,141 @@ void main() {
     expect(b.phase, SecurePhase.protected);
     return (a, b);
   }
+
+  test(
+    'MLS edits, actions, selected replies and call signals stay private',
+    () async {
+      final (a, b) = await pair();
+      await a.send(
+        'marker-один два',
+        media: {
+          'files': ['marker-attachment'],
+        },
+      );
+      await b.sync();
+      final item = b.messages.single;
+      expect(item.media?['files'], ['marker-attachment']);
+      expect(item.senderDeviceId, a.deviceId);
+      expect(b.unread, 1);
+      await b.markRead(b.revision - 1);
+      expect(b.unread, 1);
+      await b.markRead(b.revision);
+      expect(b.unread, 0);
+      await expectLater(b.edit(item, 'forbidden'), throwsA(anything));
+      await expectLater(b.delete(item), throwsA(anything));
+      await expectLater(
+        b.send('answer', reply: item, quote: 'absent'),
+        throwsA(anything),
+      );
+      await b.send('marker-answer', reply: item, quote: 'два');
+      await b.react(item, '❤');
+      await b.setPinned(item, true);
+      await a.sync();
+      expect(a.messages.last.quote, 'два');
+      expect(a.messages.first.peerReaction, '❤');
+      expect(a.messages.first.pinned, isTrue);
+      await a.edit(a.messages.first, 'marker-edit');
+      await b.sync();
+      expect(b.messages.first.edited, isTrue);
+      expect(b.messages.first.text, 'marker-edit');
+      final firstKey = await a.exportCallKey('call-a');
+      expect(firstKey.length, 32);
+      expect(listEquals(await b.exportCallKey('call-a'), firstKey), isTrue);
+      expect(listEquals(await b.exportCallKey('call-b'), firstKey), isFalse);
+      final event = b.callSignals.first.timeout(const Duration(seconds: 4));
+      await a.sendCall({'test': 'marker-signal', 'body': 'x' * 20480});
+      await b.sync();
+      expect((await event)['test'], 'marker-signal');
+      expect(b.messages.length, 2);
+      relay.loseAck = true;
+      await expectLater(
+        a.delete(a.messages.first),
+        throwsA(isA<GrchatException>()),
+      );
+      final count = relay.events.length;
+      await close(a);
+      final reopened = await open('a');
+      expect(relay.events.length, count);
+      expect(reopened.messages.first.deleted, isTrue);
+      await b.sync();
+      expect(b.messages.first.deleted, isTrue);
+      expect(b.messages.first.pinned, isFalse);
+      expect(b.messages.first.media, isNull);
+      expect((await b.searchLocal('marker-edit')).matches, 0);
+      expect(relay.leak, isFalse);
+    },
+    skip: !Platform.isWindows,
+  );
+
+  test('archived actions survive copy on write, restart and removal', () async {
+    final (a, b) = await pair();
+    for (var i = 0; i < 98; i++) {
+      await a.send('marker-record-$i');
+    }
+    final early = (await a.searchLocal('marker-record-0')).items.single;
+    await a.edit(early, 'marker-revised');
+    await b.sync();
+    expect((await b.searchLocal('marker-record-0')).matches, 0);
+    await close(b);
+    final resumed = await open('b');
+    final fresh = (await resumed.searchLocal('marker-revised')).items.single;
+    expect(fresh.edited, isTrue);
+    await resumed.setPinned(fresh, true);
+    await a.sync();
+    final pinned = (await a.searchLocal('marker-revised')).items.single;
+    expect(pinned.pinned, isTrue);
+    await a.delete(pinned);
+    await resumed.sync();
+    expect((await resumed.searchLocal('marker-revised')).matches, 0);
+    expect(resumed.available, 98);
+    expect(resumed.unread, 97);
+    expect(relay.leak, isFalse);
+  }, skip: !Platform.isWindows);
+
+  test(
+    'explicit forwarding only reencrypts text for an established other pair',
+    () async {
+      final (a, b) = await pair();
+      await b.send('marker-original');
+      await a.sync();
+      final second = _Relay();
+      Future<SecureDm> destination(String user) async {
+        final client = await SecureDm.open(
+          serverId: 'test.invalid',
+          dmId: 'second',
+          accountId: user,
+          request: second.forUser(user),
+          exchangeEnabled: true,
+          testDirectory: home,
+        );
+        clients.add(client);
+        return client;
+      }
+
+      final sender = await destination('a');
+      final receiver = await destination('c');
+      await expectLater(
+        a.forwardText(a.messages.single, sender),
+        throwsA(anything),
+      );
+      await sender.register();
+      await receiver.register();
+      await sender.sync();
+      await sender.verifyPeer(receiver.localFingerprint!);
+      await receiver.verifyPeer(sender.localFingerprint!);
+      await a.forwardText(a.messages.single, sender);
+      await receiver.sync();
+      expect(receiver.messages.single.text, 'marker-original');
+      expect(receiver.messages.single.replyTo, isNull);
+      expect(receiver.messages.single.id, isNot(a.messages.single.id));
+      expect(
+        second.events.last['payload'] == relay.events.last['payload'],
+        isFalse,
+      );
+      expect(second.leak, isFalse);
+    },
+    skip: !Platform.isWindows,
+  );
 
   test(
     'default build cannot request exchange or create an MLS identity',

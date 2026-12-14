@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -23,6 +24,7 @@ import '../models.dart';
 import '../file_api.dart';
 import 'attachment_save.dart';
 import 'dialogs.dart';
+import 'media_message_video.dart' show CircularVideoViewport;
 
 bool isGalleryItem(Attachment a) =>
     a.mime.startsWith('image/') || a.mime.startsWith('video/');
@@ -119,8 +121,55 @@ Future<void> showMediaViewer(
   );
 }
 
+/// No file lookup, save, forwarding, thumbnails, or ordinary history access.
+/// The caller checks membership before handing the viewer authenticated bytes.
+Future<void> showPrivateMediaViewer(
+  BuildContext context,
+  Attachment file,
+  Uint8List bytes, {
+  required String dmId,
+  required bool Function() current,
+  required Future<void> Function() renew,
+  bool circle = false,
+}) async {
+  try {
+    await showGeneralDialog<void>(
+      context: context,
+      barrierLabel: 'Закрыть просмотр',
+      barrierDismissible: true,
+      barrierColor: Colors.black.withValues(alpha: .89),
+      transitionDuration: MediaQuery.disableAnimationsOf(context)
+          ? Duration.zero
+          : const Duration(milliseconds: 165),
+      pageBuilder: (context, _, _) => _Viewer(
+        [(owner: null, file: file, entry: null)],
+        0,
+        'd:$dmId',
+        privateBytes: bytes,
+        current: current,
+        renew: renew,
+        circle: circle,
+      ),
+    );
+  } finally {
+    bytes.fillRange(0, bytes.length, 0);
+  }
+}
+
 class _Viewer extends ConsumerStatefulWidget {
-  const _Viewer(this.items, this.start, this.scope);
+  const _Viewer(
+    this.items,
+    this.start,
+    this.scope, {
+    this.privateBytes,
+    this.current,
+    this.renew,
+    this.circle = false,
+  });
+  final Uint8List? privateBytes;
+  final bool Function()? current;
+  final Future<void> Function()? renew;
+  final bool circle;
   final String? scope;
   final List<_Item> items;
   final int start;
@@ -139,6 +188,11 @@ class _ViewerState extends ConsumerState<_Viewer> {
   late final _player = ref.read(mediaPlaybackProvider.notifier);
   final _transform = TransformationController();
   File? _source;
+  ui.Image? _privateImage;
+  bool _privateReady = false;
+  bool get _hasSource => _source != null || _privateReady;
+  bool get _voice =>
+      widget.privateBytes != null && _item.file.mime.startsWith('audio/');
   Directory? _imageDirectory;
   String? _id;
   int _epoch = 0;
@@ -177,6 +231,7 @@ class _ViewerState extends ConsumerState<_Viewer> {
     _accessTimer?.cancel();
     _events.cancel();
     _active.dispose();
+    _privateImage?.dispose();
     _epoch++;
     _cancellation?.cancel();
     unawaited(removeMediaTemporaryDirectory(_imageDirectory));
@@ -280,7 +335,7 @@ class _ViewerState extends ConsumerState<_Viewer> {
       _id = null;
     });
     final a = _item.file;
-    final video = a.mime.startsWith('video/');
+    final video = a.mime.startsWith('video/') || _voice;
     Directory? temp;
     try {
       if (old != null) {
@@ -292,6 +347,60 @@ class _ViewerState extends ConsumerState<_Viewer> {
       if (!current()) return;
       if (a.sizeBytes <= 0 || video && _blocked) {
         throw StateError('unavailable');
+      }
+      if (widget.privateBytes case final data?) {
+        if (widget.current?.call() != true) {
+          _close();
+          return;
+        }
+        _accessTimer = Timer.periodic(const Duration(seconds: 1), (
+          timer,
+        ) async {
+          if (!current()) return;
+          if (widget.current?.call() != true) {
+            _close();
+            return;
+          }
+          // The DM's normal status timer sleeps while a modal is visible.
+          if (timer.tick % 12 != 0) return;
+          try {
+            await widget.renew!().timeout(const Duration(seconds: 6));
+          } catch (_) {
+            if (current()) _close();
+          }
+        });
+        if (video) {
+          final id = _id = 'private:${identityHashCode(this)}:$epoch';
+          await _player.openSecureAttachment(id, data, voice: _voice);
+          if (!current()) {
+            await _player.stopMessage(id);
+            return;
+          }
+          final playback = ref.read(mediaPlaybackProvider);
+          if (playback.id != id ||
+              playback.phase == MediaPlaybackPhase.failed) {
+            throw StateError('decoder');
+          }
+        } else {
+          // RawImage avoids registering decrypted thumbnails in ImageCache.
+          final codec = await ui.instantiateImageCodec(
+            data,
+            targetWidth: 2048,
+            allowUpscaling: false,
+          );
+          try {
+            final image = (await codec.getNextFrame()).image;
+            if (!current()) {
+              image.dispose();
+              return;
+            }
+            _privateImage = image;
+          } finally {
+            codec.dispose();
+          }
+        }
+        if (current()) setState(() => _privateReady = true);
+        return;
       }
       final scope = widget.scope;
       final features = await ref.read(messageFeaturesProvider.future);
@@ -429,7 +538,7 @@ class _ViewerState extends ConsumerState<_Viewer> {
       (_, _) => _close(),
     );
     void stopIfBusy() {
-      if (_item.file.mime.startsWith('video/') && _blocked) {
+      if ((_item.file.mime.startsWith('video/') || _voice) && _blocked) {
         _epoch++;
         _cancellation?.cancel();
         if (_id case final id?) unawaited(_player.stopMessage(id));
@@ -445,7 +554,7 @@ class _ViewerState extends ConsumerState<_Viewer> {
     ref.listen(groupCallProvider, (_, _) => stopIfBusy());
     ref.listen(mediaCaptureProvider, (_, _) => stopIfBusy());
     final state = ref.watch(mediaPlaybackProvider);
-    final video = _item.file.mime.startsWith('video/');
+    final video = _item.file.mime.startsWith('video/') || _voice;
     final controller = state.id == _id ? state.videoController : null;
     final owner = _source == null ? null : _resolvedOwner;
     final date = _source == null
@@ -469,13 +578,21 @@ class _ViewerState extends ConsumerState<_Viewer> {
     final total = state.duration.inMilliseconds;
     final playing = state.phase == MediaPlaybackPhase.playing;
     final zoom = MediaQuery.sizeOf(context).width;
-    final failed = _failed || video && _source != null && controller == null;
+    final failed =
+        _failed ||
+        video &&
+            _hasSource &&
+            (_voice
+                ? state.id != _id || state.phase == MediaPlaybackPhase.failed
+                : controller == null);
     final error = Center(
       child: TextButton.icon(
-        onPressed: () => _load(_index),
+        onPressed: widget.privateBytes == null ? () => _load(_index) : _close,
         icon: const Icon(Icons.refresh),
         label: Text(
-          video && _blocked
+          widget.privateBytes != null
+              ? 'Просмотр недоступен. Закрыть'
+              : video && _blocked
               ? 'Завершите звонок или запись'
               : 'Не удалось открыть. Повторить',
         ),
@@ -488,7 +605,7 @@ class _ViewerState extends ConsumerState<_Viewer> {
             _load(_index - 1),
         const SingleActivator(LogicalKeyboardKey.arrowRight): () =>
             _load(_index + 1),
-        if (controller != null)
+        if (controller != null || _voice && _privateReady && !failed)
           const SingleActivator(LogicalKeyboardKey.space): () =>
               _player.toggleAttachment(_id!),
       },
@@ -524,7 +641,7 @@ class _ViewerState extends ConsumerState<_Viewer> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
-                                _source == null
+                                !_hasSource
                                     ? (video ? 'Видео' : 'Фото')
                                     : owner?.authorNick ??
                                           _item.entry?.authorNick ??
@@ -559,7 +676,7 @@ class _ViewerState extends ConsumerState<_Viewer> {
                             'Исходный масштаб',
                             () => _transform.value = Matrix4.identity(),
                           ),
-                        if (video)
+                        if (video && !_voice)
                           _button(
                             _fullscreen
                                 ? Icons.fullscreen_exit
@@ -584,11 +701,12 @@ class _ViewerState extends ConsumerState<_Viewer> {
                               );
                             }
                           }),
-                        SaveAttachmentButton(
-                          attachment: _item.file,
-                          source: failed ? null : _source,
-                          gallery: true,
-                        ),
+                        if (widget.privateBytes == null)
+                          SaveAttachmentButton(
+                            attachment: _item.file,
+                            source: failed ? null : _source,
+                            gallery: true,
+                          ),
                         _button(
                           Icons.close,
                           'Закрыть просмотр',
@@ -612,10 +730,32 @@ class _ViewerState extends ConsumerState<_Viewer> {
                               key: const ValueKey('viewer.frame'),
                               child: failed
                                   ? error
-                                  : _source == null
+                                  : !_hasSource
                                   ? Center(
                                       child: CircularProgressIndicator(
                                         value: _progress,
+                                      ),
+                                    )
+                                  : _voice
+                                  ? const Center(
+                                      child: Icon(
+                                        Icons.graphic_eq_rounded,
+                                        color: Colors.white,
+                                        size: 72,
+                                      ),
+                                    )
+                                  : widget.circle && controller != null
+                                  ? Center(
+                                      child: LayoutBuilder(
+                                        builder: (_, bounds) =>
+                                            CircularVideoViewport(
+                                              controller: controller,
+                                              diameter: bounds
+                                                  .biggest
+                                                  .shortestSide
+                                                  .clamp(1, 420)
+                                                  .toDouble(),
+                                            ),
                                       ),
                                     )
                                   : video
@@ -630,15 +770,19 @@ class _ViewerState extends ConsumerState<_Viewer> {
                                       transformationController: _transform,
                                       minScale: 1,
                                       maxScale: 6,
-                                      child: Image.file(
-                                        _source!,
-                                        fit: BoxFit.contain,
-                                        cacheWidth: (zoom * 2).round().clamp(
-                                          768,
-                                          3072,
-                                        ),
-                                        errorBuilder: (_, _, _) => error,
-                                      ),
+                                      child: _privateImage != null
+                                          ? RawImage(
+                                              image: _privateImage,
+                                              fit: BoxFit.contain,
+                                            )
+                                          : Image.file(
+                                              _source!,
+                                              fit: BoxFit.contain,
+                                              cacheWidth: (zoom * 2)
+                                                  .round()
+                                                  .clamp(768, 3072),
+                                              errorBuilder: (_, _, _) => error,
+                                            ),
                                     ),
                             ),
                           ),
@@ -653,7 +797,9 @@ class _ViewerState extends ConsumerState<_Viewer> {
                         ],
                       ),
                     ),
-                    if (video && controller != null && _source != null)
+                    if (video &&
+                        (controller != null || _voice && !failed) &&
+                        _hasSource)
                       Center(
                         child: ConstrainedBox(
                           constraints: const BoxConstraints(maxWidth: 840),
@@ -709,16 +855,18 @@ class _ViewerState extends ConsumerState<_Viewer> {
                                           : Icons.volume_up,
                                     ),
                                   ),
-                                  SizedBox(
-                                    width: compact ? 84 : 132,
-                                    child: Slider(
-                                      value: _volume,
-                                      onChanged: (v) {
-                                        setState(() => _volume = v);
-                                        _player.setAttachmentVolume(_id!, v);
-                                      },
+                                  if (widget.privateBytes == null ||
+                                      MediaQuery.sizeOf(context).width > 460)
+                                    SizedBox(
+                                      width: compact ? 84 : 132,
+                                      child: Slider(
+                                        value: _volume,
+                                        onChanged: (v) {
+                                          setState(() => _volume = v);
+                                          _player.setAttachmentVolume(_id!, v);
+                                        },
+                                      ),
                                     ),
-                                  ),
                                 ],
                               ),
                             ),

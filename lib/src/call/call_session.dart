@@ -4,6 +4,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:livekit_client/livekit_client.dart';
 
 import '../app/providers.dart';
+import '../secure/secure_call.dart';
 import '../chat/home_state.dart';
 import '../voice/voice_state.dart';
 import 'call_state.dart';
@@ -103,6 +104,7 @@ class UnifiedCall {
       required this.onToggleShare,      required this.onSetMinimized,
       required this.friendlyError,
       this.switchDetail,
+      this.protection,
       this.spotlight,
       this.remoteVideo = false,
       required this.presentation});
@@ -144,6 +146,7 @@ class UnifiedCall {
   /// Call-waiting context for the incoming window (§31–§33), e.g.
   /// 'Вы сейчас в голосовом канале «Studio».' Null = free, plain accept.
   final String? switchDetail;
+  final CallProtection? protection;
 
   /// A remote video track arrived (late peer camera in a voice-started
   /// call): opens the wide hero view even when this side never sent video.
@@ -231,6 +234,7 @@ UnifiedCall _fromDirect(Ref ref, ActiveCall call) {
   return UnifiedCall(
     kind: CallKind.direct,
     sessionId: call.callId,
+    protection: call.protection,
     title: call.peerNick,
     subtitle: incoming
         ? (call.video ? 'Входящий видеозвонок' : 'Входящий аудиозвонок')
@@ -255,7 +259,7 @@ UnifiedCall _fromDirect(Ref ref, ActiveCall call) {
     onDecline: incoming ? () => st.decline() : null,
     // Escalate: live direct peer + ringing caller continue in a room.
     // Only when both nicks are known (direct over direct).
-    onAcceptAsGroup: incoming
+    onAcceptAsGroup: incoming && call.protection == null
         ? () {
             final active = coord.activeMedia();
             if (active == null ||

@@ -8,7 +8,10 @@ import '../app/theme.dart';
 import 'package:flutter/services.dart';
 
 import '../chat/widgets/dialogs.dart' show UniversalSearchField;
+import 'device_trust.dart';
 import 'secure_dm.dart';
+import 'secure_call_actions.dart';
+import 'secure_media_widgets.dart';
 
 /// Open only from a named direct conversation. Never reuses the clear composer.
 class SecureDmScreen extends StatelessWidget {
@@ -16,6 +19,8 @@ class SecureDmScreen extends StatelessWidget {
     super.key,
     this.peerLabel,
     this.onExit,
+    this.destinations = const {},
+    this.forwardRequest,
     required this.serverId,
     required this.accountId,
     required this.dmId,
@@ -25,6 +30,8 @@ class SecureDmScreen extends StatelessWidget {
 
   final String? peerLabel;
   final VoidCallback? onExit;
+  final Map<String, String> destinations;
+  final SecureRequest? forwardRequest;
   final String serverId;
   final String accountId;
   final String dmId;
@@ -46,6 +53,8 @@ class _Session extends StatefulWidget {
 
 class _SessionState extends State<_Session> with WidgetsBindingObserver {
   final _input = TextEditingController();
+  final _composerFocus = FocusNode(debugLabel: 'Secure composer');
+  final _tail = GlobalKey();
   final _verify = TextEditingController();
   final _query = TextEditingController();
   final _searchFocus = FocusNode(debugLabel: 'Private search');
@@ -55,12 +64,14 @@ class _SessionState extends State<_Session> with WidgetsBindingObserver {
   bool _busy = false;
   bool _checking = false;
   SecureText? _reply;
+  String? _quote;
   bool _visible = true;
   String? _notice;
 
   @override
   void initState() {
     super.initState();
+    _scroll.addListener(_scheduleRead);
     WidgetsBinding.instance.addObserver(this);
     unawaited(_open());
     if (!widget.screen.exchangeEnabled) return;
@@ -72,6 +83,38 @@ class _SessionState extends State<_Session> with WidgetsBindingObserver {
           ModalRoute.of(context)?.isCurrent == true &&
           _dm != null) {
         unawaited(_run((dm) => dm.sync(), quiet: true));
+      }
+    });
+  }
+
+  bool _readScheduled = false;
+  void _scheduleRead() {
+    if (_readScheduled || _dm?.unread == 0) return;
+    _readScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      _readScheduled = false;
+      final dm = _dm;
+      if (!mounted ||
+          dm == null ||
+          dm.unread == 0 ||
+          !dm.readable ||
+          !_visible ||
+          _busy ||
+          _checking ||
+          _query.text.isNotEmpty ||
+          ModalRoute.of(context)?.isCurrent != true ||
+          _tail.currentContext == null ||
+          !_scroll.hasClients ||
+          _scroll.position.extentAfter > 2) {
+        return;
+      }
+      try {
+        await dm.markRead(dm.revision);
+        if (mounted) setState(() {});
+      } catch (_) {
+        if (mounted) {
+          setState(() => _notice = 'Не удалось сохранить позицию чтения.');
+        }
       }
     });
   }
@@ -114,6 +157,7 @@ class _SessionState extends State<_Session> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     _timer?.cancel();
     _input.dispose();
+    _composerFocus.dispose();
     _searchFocus.dispose();
     _query.dispose();
     _verify.dispose();
@@ -149,7 +193,10 @@ class _SessionState extends State<_Session> with WidgetsBindingObserver {
           _checking = false;
         }
         if (!dm.readable) _query.clear();
-        if (dm.phase != SecurePhase.protected) _reply = null;
+        if (dm.phase != SecurePhase.protected) {
+          _reply = null;
+          _quote = null;
+        }
         if (dm.phase == SecurePhase.changed ||
             dm.phase == SecurePhase.revoked ||
             dm.phase == SecurePhase.newDevice) {
@@ -157,7 +204,7 @@ class _SessionState extends State<_Session> with WidgetsBindingObserver {
           _verify.clear();
         }
         setState(() => _busy = false);
-        if (atEnd && dm.messages.lastOrNull != before) _toEnd();
+        if (atEnd && dm.messages.lastOrNull?.id != before?.id) _toEnd();
       }
     }
   }
@@ -183,8 +230,12 @@ class _SessionState extends State<_Session> with WidgetsBindingObserver {
       await dm.send(
         text,
         reply: reply,
+        quote: _quote,
         onQueued: () {
-          if (mounted && identical(_reply, reply)) _reply = null;
+          if (mounted && identical(_reply, reply)) {
+            _reply = null;
+            _quote = null;
+          }
           if (mounted && _input.text == draft) _input.clear();
         },
       );
@@ -192,32 +243,159 @@ class _SessionState extends State<_Session> with WidgetsBindingObserver {
     if (mounted) _toEnd();
   }
 
-  Future<void> _confirmRevoke() async {
-    final accepted = await showDialog<bool>(
+  void _startReply(SecureText item, [String? quote]) {
+    setState(() {
+      _reply = item;
+      _quote = quote;
+    });
+    _composerFocus.requestFocus();
+    _toEnd();
+  }
+
+  Future<void> _forward(SecureText item) async {
+    final args = widget.screen;
+    final request = args.forwardRequest;
+    if (request == null || item.media != null || _busy) return;
+    final target = await showDialog<String>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Отозвать это устройство?'),
-        content: const Text(
-          'Вы потеряете доступ к местной истории и ключам этой переписки. '
-          'У собеседника сохранится уже доступная история. Для нового обмена ему тоже нужно будет '
-          'отозвать своё устройство. Затем вы сможете заново сверить отпечатки.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Отмена'),
+      builder: (ctx) => SimpleDialog(
+        title: const Text('Переслать в секретный чат'),
+        children: [
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 24, vertical: 8),
+            child: Text(
+              'Отправится отдельная копия текста. Удаление оригинала не удалит копию.',
+            ),
           ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Отозвать'),
+          for (final entry in args.destinations.entries)
+            if (entry.key != args.dmId)
+              SimpleDialogOption(
+                onPressed: () => Navigator.pop(ctx, entry.key),
+                child: Text(entry.value),
+              ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Отмена'),
           ),
         ],
       ),
     );
-    if (mounted && accepted == true) {
-      _checking = false;
-      await _run((dm) => dm.revoke());
+    if (!mounted ||
+        target == null ||
+        _busy ||
+        widget.screen.accountId != args.accountId ||
+        widget.screen.destinations[target] != args.destinations[target]) {
+      return;
     }
+    await _run((source) async {
+      final other = await SecureDm.open(
+        serverId: args.serverId,
+        accountId: args.accountId,
+        dmId: target,
+        exchangeEnabled: args.exchangeEnabled,
+        request: (type, fields) {
+          if (!mounted || fields['dm_id'] != target) {
+            throw StateError('Destination changed');
+          }
+          return request(type, fields);
+        },
+      );
+      try {
+        if (!mounted || other.phase != SecurePhase.protected || other.pending) {
+          _notice = 'Сначала проверьте устройства в выбранном чате.';
+          return;
+        }
+        await source.forwardText(item, other);
+        _notice = 'Копия отправлена в выбранный секретный чат.';
+      } finally {
+        await other.close();
+      }
+    });
+  }
+
+  Future<void> _action(SecureText item, String action) async {
+    if (!mounted || _busy || item.deleted) return;
+    if (action == 'forward') return _forward(item);
+    if (action == 'edit') {
+      var value = item.text;
+      final edited = await showDialog<String>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Изменить сообщение'),
+          content: TextFormField(
+            initialValue: value,
+            onChanged: (v) => value = v,
+            autofocus: true,
+            autocorrect: false,
+            enableSuggestions: false,
+            enableIMEPersonalizedLearning: false,
+            maxLines: 5,
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Отмена'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, value.trim()),
+              child: const Text('Сохранить'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || edited == null || value.trim() == item.text) return;
+      if (edited.isEmpty || utf8.encode(edited).length > 4096) {
+        setState(() => _notice = 'Введите текст до 4096 байт.');
+        return;
+      }
+      return _run((dm) => dm.edit(item, edited));
+    }
+    if (action == 'delete') {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Удалить сообщение?'),
+          content: const Text(
+            'Обновлённые клиенты скроют его при синхронизации. Старые версии и сохранённые копии могут оставить текст.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Отмена'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Удалить'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || confirmed != true) return;
+      return _run((dm) => dm.delete(item));
+    }
+    if (action == 'pin') return _run((dm) => dm.setPinned(item, !item.pinned));
+    if (secureReactions.contains(action)) {
+      return _run(
+        (dm) => dm.react(item, item.myReaction == action ? null : action),
+      );
+    }
+  }
+
+  Future<void> _confirmRevoke() async {
+    final dm = _dm;
+    if (dm == null || _busy) return;
+    final binding = DeviceBinding.fromDm(dm);
+    if (!await confirmDeviceRemoval(context, binding) || !mounted) return;
+    if (!identical(dm, _dm) ||
+        _busy ||
+        !binding.canStillRemove(DeviceBinding.fromDm(dm))) {
+      setState(
+        () => _notice = 'Состояние изменилось. Проверьте устройство ещё раз.',
+      );
+      return;
+    }
+    _checking = false;
+    await _run((d) => d.revoke());
   }
 
   @override
@@ -230,6 +408,7 @@ class _SessionState extends State<_Session> with WidgetsBindingObserver {
     final archive = localArchive || phase == SecurePhase.archive;
     final disabled = localArchive || phase == SecurePhase.disabled;
     final verification = _checking || phase == SecurePhase.verify;
+    if (active && !verification) _scheduleRead();
     void startSearch() {
       if ((active || archive) && !verification) {
         _searchFocus.requestFocus();
@@ -263,6 +442,14 @@ class _SessionState extends State<_Session> with WidgetsBindingObserver {
             overflow: TextOverflow.ellipsis,
           ),
           actions: [
+            if (dm != null && dm.phase == SecurePhase.protected)
+              SecureCallActions(
+                key: ValueKey((dm, dm.epoch, dm.deviceId, dm.peerDevice)),
+                dm: dm,
+                peerLabel: widget.screen.peerLabel,
+                incoming: dm.callSignals,
+                send: dm.sendCall,
+              ),
             if (widget.screen.exchangeEnabled || dm == null)
               IconButton(
                 tooltip: 'Обновить',
@@ -366,20 +553,37 @@ class _SessionState extends State<_Session> with WidgetsBindingObserver {
                                             ),
                                           ),
                                         ),
-                                      if (dm.localFingerprint != null &&
-                                          (verification ||
-                                              phase == SecurePhase.waiting ||
-                                              phase == SecurePhase.inviting))
+                                      if (phase == SecurePhase.changed ||
+                                          dm.localFingerprint != null &&
+                                              (verification ||
+                                                  phase ==
+                                                      SecurePhase.waiting ||
+                                                  phase ==
+                                                      SecurePhase.inviting))
                                         _devices(dm, c),
                                       if ((active || archive) && !verification)
                                         SecureHistory(
                                           source: dm,
+                                          tail: _tail,
+                                          onTailLayout: _scheduleRead,
                                           onReply: !active || _busy
                                               ? null
-                                              : (item) {
-                                                  setState(() => _reply = item);
-                                                  _toEnd();
-                                                },
+                                              : _startReply,
+                                          onQuote: !active || _busy
+                                              ? null
+                                              : _startReply,
+                                          onAction: !active || _busy
+                                              ? null
+                                              : _action,
+                                          canForward:
+                                              widget.screen.forwardRequest !=
+                                                  null &&
+                                              widget.screen.destinations.keys
+                                                  .any(
+                                                    (id) =>
+                                                        id !=
+                                                        widget.screen.dmId,
+                                                  ),
                                           revision: dm.revision,
                                           focusNode: _searchFocus,
                                           messages: dm.messages,
@@ -401,8 +605,10 @@ class _SessionState extends State<_Session> with WidgetsBindingObserver {
                                             icon: const Icon(
                                               Icons.remove_moderator_outlined,
                                             ),
-                                            label: const Text(
-                                              'Отозвать это устройство',
+                                            label: Text(
+                                              dm.canRevoke
+                                                  ? 'Отозвать это устройство'
+                                                  : 'Удалить местную историю',
                                             ),
                                           ),
                                         ),
@@ -425,98 +631,22 @@ class _SessionState extends State<_Session> with WidgetsBindingObserver {
     );
   }
 
-  Widget _devices(SecureDm dm, GrchatColors c) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 16),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Text(
-          'Это устройство · ваш отпечаток',
-          style: Theme.of(context).textTheme.titleMedium,
-        ),
-        const SizedBox(height: 8),
-        SelectableText(
-          dm.localFingerprint!
-              .replaceAllMapped(RegExp(r'.{8}'), (m) => '${m[0]} ')
-              .trim(),
-          key: const ValueKey('secure.fingerprint'),
-          style: TextStyle(
-            fontFamily: 'Consolas',
-            fontSize: 16,
-            color: c.accent,
-          ),
-        ),
-        const SizedBox(height: 10),
-        const Text(
-          'Сравните полные отпечатки лично или по другому доверенному каналу. '
-          'Передайте собеседнику свой и получите его отпечаток.',
-        ),
-        if (dm.phase == SecurePhase.verify) ...[
-          const SizedBox(height: 14),
-          TextField(
-            controller: _verify,
-            maxLines: 3,
-            minLines: 1,
-            autocorrect: false,
-            enableSuggestions: false,
-            enableIMEPersonalizedLearning: false,
-            decoration: const InputDecoration(
-              labelText: 'Отпечаток собеседника',
-              hintText: '64 символа, можно с пробелами',
-            ),
-          ),
-          const SizedBox(height: 12),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: FilledButton(
-              key: const ValueKey('secure.verify'),
-              style: FilledButton.styleFrom(minimumSize: const Size(160, 50)),
-              onPressed: _busy
-                  ? null
-                  : () => _run((d) async {
-                      final fingerprint = _verify.text;
-                      await d.verifyPeer(fingerprint);
-                      if (!mounted) return;
-                      if (d.phase == SecurePhase.verify) {
-                        _notice = 'Отпечатки не совпадают. Повторите проверку.';
-                      } else {
-                        _checking = false;
-                        _verify.clear();
-                      }
-                    }),
-              child: const Text('Сверить и подтвердить'),
-            ),
-          ),
-        ],
-        if (dm.phase == SecurePhase.protected) ...[
-          const SizedBox(height: 16),
-          Text(
-            'Подтверждённое устройство собеседника',
-            style: Theme.of(context).textTheme.titleMedium,
-          ),
-          SelectableText(
-            dm.peerFingerprint!
-                .replaceAllMapped(RegExp(r'.{8}'), (m) => '${m[0]} ')
-                .trim(),
-            style: TextStyle(fontFamily: 'Consolas', color: c.textSecondary),
-          ),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              TextButton(
-                onPressed: () => setState(() => _checking = false),
-                child: const Text('К сообщениям'),
-              ),
-              OutlinedButton(
-                onPressed: _busy ? null : () => _run((d) => d.rotate()),
-                child: const Text('Обновить ключи'),
-              ),
-            ],
-          ),
-        ],
-      ],
-    ),
+  Widget _devices(SecureDm dm, GrchatColors c) => DeviceTrustPanel(
+    binding: DeviceBinding.fromDm(dm),
+    controller: _verify,
+    busy: _busy,
+    onVerify: (fingerprint) => _run((d) async {
+      await d.verifyPeer(fingerprint);
+      if (!mounted) return;
+      if (d.phase == SecurePhase.verify) {
+        _notice = 'Отпечатки не совпадают. Повторите проверку.';
+      } else {
+        _checking = false;
+        _verify.clear();
+      }
+    }),
+    onClose: () => setState(() => _checking = false),
+    onRotate: () => _run((d) => d.rotate()),
   );
 
   Widget _composer(GrchatColors c) => Container(
@@ -537,23 +667,33 @@ class _SessionState extends State<_Session> with WidgetsBindingObserver {
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  reply.text,
+                  '${reply.mine ? "Вы" : widget.screen.peerLabel ?? "Собеседник"} · ${_quote ?? reply.text}',
                   overflow: TextOverflow.ellipsis,
                   maxLines: 1,
                 ),
               ),
               IconButton(
                 tooltip: 'Отменить ответ',
-                onPressed: () => setState(() => _reply = null),
+                onPressed: () => setState(() {
+                  _reply = null;
+                  _quote = null;
+                }),
                 icon: const Icon(Icons.close_rounded, size: 18),
               ),
             ],
           ),
         Row(
           children: [
+            if (_dm case final dm? when dm.supportsMedia)
+              SecureMediaButton(
+                dm: dm,
+                busy: _busy,
+                run: (operation) => _run((_) => operation()),
+              ),
             Expanded(
               child: TextField(
                 controller: _input,
+                focusNode: _composerFocus,
                 autocorrect: false,
                 enableSuggestions: false,
                 enableIMEPersonalizedLearning: false,
@@ -635,7 +775,7 @@ class SecureStatusPanel extends StatelessWidget {
         'Для нового обмена второй участник должен завершить прежнюю привязку. Пароль не вернёт старые ключи.',
       ),
       SecurePhase.changed => (
-        'Ключ устройства изменился',
+        'Ключ или регистрация устройства изменились',
         'Отправка остановлена. Свяжитесь с собеседником по другому каналу и повторно зарегистрируйте устройства.',
       ),
       SecurePhase.revoked => (
@@ -702,6 +842,11 @@ class SecureHistory extends StatefulWidget {
     super.key,
     this.source,
     this.onReply,
+    this.onAction,
+    this.tail,
+    this.onTailLayout,
+    this.onQuote,
+    this.canForward = false,
     this.revision = 0,
     required this.messages,
     required this.query,
@@ -710,6 +855,11 @@ class SecureHistory extends StatefulWidget {
   final FocusNode? focusNode;
   final SecureDm? source;
   final ValueChanged<SecureText>? onReply;
+  final void Function(SecureText, String)? onAction;
+  final void Function(SecureText, String)? onQuote;
+  final bool canForward;
+  final GlobalKey? tail;
+  final VoidCallback? onTailLayout;
   final int revision;
   final List<SecureText> messages;
   final TextEditingController query;
@@ -719,6 +869,7 @@ class SecureHistory extends StatefulWidget {
 }
 
 class _SecureHistoryState extends State<SecureHistory> {
+  final _anchor = GlobalKey();
   int _generation = 0;
   int? _contextPosition;
   int _savedOffset = 0;
@@ -727,7 +878,140 @@ class _SecureHistoryState extends State<SecureHistory> {
     _savedOffset = _offset;
     _contextPosition = position;
     _refresh((position - 3).clamp(0, position), contextView: true);
+    if (!_loading) _reveal();
   }
+
+  void _reveal() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final ctx = _anchor.currentContext;
+      if (mounted && ctx != null) {
+        Scrollable.ensureVisible(
+          ctx,
+          alignment: .45,
+          duration: MediaQuery.disableAnimationsOf(ctx)
+              ? Duration.zero
+              : const Duration(milliseconds: 220),
+        );
+      }
+    });
+  }
+
+  Future<void> _follow(String id) async {
+    final ticket = _generation;
+    try {
+      final index = widget.messages.indexWhere((m) => m.id == id);
+      final position = index >= 0
+          ? widget.messages.length - 1 - index
+          : await widget.source?.positionOf(id);
+      if (mounted && ticket == _generation && position != null) {
+        setState(() => _showContext(position));
+      }
+    } catch (_) {
+      if (mounted && ticket == _generation) setState(() => _error = true);
+    }
+  }
+
+  Widget _quoteMenu(SecureText item, EditableTextState state) {
+    final value = state.textEditingValue;
+    final selection = value.selection;
+    if (!selection.isValid || selection.isCollapsed || widget.onQuote == null) {
+      return const SizedBox.shrink();
+    }
+    final fragment = selection.textInside(value.text);
+    if (fragment.trim().isEmpty || fragment.length > 1024) {
+      return const SizedBox.shrink();
+    }
+    return AdaptiveTextSelectionToolbar.buttonItems(
+      anchors: state.contextMenuAnchors,
+      buttonItems: [
+        ContextMenuButtonItem(
+          label: 'Цитировать',
+          onPressed: () {
+            state.hideToolbar();
+            widget.onQuote?.call(item, fragment);
+          },
+        ),
+      ],
+    );
+  }
+
+  Widget _selectable(SecureText item, TextSpan span, GrchatColors colors) {
+    // Windows doesn't show a selection toolbar automatically after mouse drag.
+    return Actions(
+      actions: {
+        CopySelectionTextIntent: CallbackAction<CopySelectionTextIntent>(
+          onInvoke: (_) => null,
+        ),
+      },
+      child: Builder(
+        builder: (ctx) => SelectableText.rich(
+          span,
+          style: TextStyle(color: colors.textPrimary),
+          contextMenuBuilder: (_, state) => _quoteMenu(item, state),
+          onSelectionChanged: (range, cause) {
+            if (widget.onQuote == null ||
+                !range.isValid ||
+                range.isCollapsed ||
+                cause == SelectionChangedCause.longPress) {
+              return;
+            }
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (!ctx.mounted) return;
+              void visit(Element e) {
+                if (e.widget is EditableText && e is StatefulElement) {
+                  final state = e.state as EditableTextState;
+                  if (state.textEditingValue.selection == range &&
+                      state.widget.focusNode.hasFocus) {
+                    state.showToolbar();
+                  }
+                } else {
+                  e.visitChildren(visit);
+                }
+              }
+
+              ctx.visitChildElements(visit);
+            });
+          },
+        ),
+      ),
+    );
+  }
+
+  Widget _options(SecureText item) => PopupMenuButton<String>(
+    tooltip: 'Действия с сообщением',
+    icon: const Icon(Icons.more_horiz_rounded, size: 19),
+    onSelected: (action) => widget.onAction?.call(item, action),
+    itemBuilder: (ctx) => [
+      PopupMenuItem(
+        enabled: false,
+        child: Wrap(
+          children: [
+            for (final emoji in secureReactions)
+              IconButton(
+                tooltip: item.myReaction == emoji
+                    ? 'Убрать реакцию'
+                    : 'Реакция $emoji',
+                onPressed: () => Navigator.pop(ctx, emoji),
+                icon: Text(emoji),
+              ),
+          ],
+        ),
+      ),
+      PopupMenuItem(
+        value: 'pin',
+        child: Text(item.pinned ? 'Открепить' : 'Закрепить'),
+      ),
+      if (item.media == null && widget.canForward)
+        const PopupMenuItem(
+          value: 'forward',
+          child: Text('Переслать в секретный чат'),
+        ),
+      if (item.mine) ...[
+        const PopupMenuItem(value: 'edit', child: Text('Изменить')),
+        const PopupMenuItem(value: 'delete', child: Text('Удалить')),
+      ],
+    ],
+  );
 
   TextSpan _highlight(String value, String query, GrchatColors colors) {
     final hit = RegExp(
@@ -791,6 +1075,7 @@ class _SecureHistoryState extends State<SecureHistory> {
                 _result = value;
                 _loading = false;
               });
+              if (contextView) _reveal();
             },
             onError: (Object _) {
               if (stale()) return;
@@ -833,6 +1118,15 @@ class _SecureHistoryState extends State<SecureHistory> {
     };
     final count = _result?.matches ?? filtered.length;
     final total = widget.source?.available ?? widget.messages.length;
+    final atTail =
+        !_loading &&
+        !_error &&
+        !contextView &&
+        q.isEmpty &&
+        _offset == 0 &&
+        filtered.isNotEmpty &&
+        widget.tail != null;
+    if (atTail) widget.onTailLayout?.call();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -910,6 +1204,9 @@ class _SecureHistoryState extends State<SecureHistory> {
         if (!_loading && !_error)
           for (final (index, m) in filtered.indexed)
             Align(
+              key: positions[index] == _contextPosition
+                  ? _anchor
+                  : ValueKey((m.id, positions[index])),
               alignment: m.mine ? Alignment.centerRight : Alignment.centerLeft,
               child: Container(
                 constraints: const BoxConstraints(maxWidth: 540),
@@ -930,47 +1227,86 @@ class _SecureHistoryState extends State<SecureHistory> {
                         mainAxisSize: MainAxisSize.min,
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
+                          if (m.pinned ||
+                              m.edited ||
+                              !m.mine &&
+                                  !m.deleted &&
+                                  m.seq > (widget.source?.readThrough ?? m.seq))
+                            Text(
+                              [
+                                if (m.pinned) 'Закреплено',
+                                if (m.edited) 'Изменено',
+                                if (!m.mine &&
+                                    m.seq >
+                                        (widget.source?.readThrough ?? m.seq))
+                                  'Новое',
+                              ].join(' · '),
+                              style: Theme.of(context).textTheme.labelSmall
+                                  ?.copyWith(color: c.accent),
+                            ),
                           if (m.replyTo != null)
-                            Padding(
-                              padding: const EdgeInsets.only(bottom: 5),
+                            TextButton(
+                              onPressed: () => _follow(m.replyTo!),
                               child: Text(
-                                '↳ ${known[m.replyTo]?.text ?? "Исходное сообщение вне страницы"}',
-                                maxLines: 1,
+                                '↳ ${m.preview(known[m.replyTo])}',
+                                maxLines: 2,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(color: c.accent),
                               ),
                             ),
-                          Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Flexible(
-                                child: SelectableText(
-                                  m.text,
-                                  style: TextStyle(color: c.textPrimary),
-                                ),
-                              ),
-                              if (m.id != null && widget.onReply != null)
-                                IconButton(
-                                  tooltip: 'Ответить в защищённом режиме',
-                                  onPressed: () => widget.onReply!(m),
-                                  icon: Icon(
-                                    Icons.reply_rounded,
-                                    size: 17,
-                                    color: c.textSecondary,
+                          if (m.deleted)
+                            Text(
+                              'Сообщение удалено',
+                              style: TextStyle(color: c.textSecondary),
+                            )
+                          else
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Flexible(
+                                  child: _selectable(
+                                    m,
+                                    TextSpan(text: m.text),
+                                    c,
                                   ),
                                 ),
-                            ],
-                          ),
+                                if (m.id != null && widget.onReply != null)
+                                  IconButton(
+                                    tooltip: 'Ответить в защищённом режиме',
+                                    onPressed: () => widget.onReply!(m),
+                                    icon: Icon(
+                                      Icons.reply_rounded,
+                                      size: 17,
+                                      color: c.textSecondary,
+                                    ),
+                                  ),
+                                if (m.id != null && widget.onAction != null)
+                                  _options(m),
+                              ],
+                            ),
+                          if (!m.deleted && m.media != null)
+                            SecureMediaGallery(
+                              key: ValueKey(m.id),
+                              dm: widget.source,
+                              message: m,
+                            ),
+                          if (m.myReaction != null || m.peerReaction != null)
+                            Wrap(
+                              spacing: 8,
+                              children: [
+                                if (m.myReaction != null)
+                                  Text('Вы · ${m.myReaction}'),
+                                if (m.peerReaction != null)
+                                  Text('Собеседник · ${m.peerReaction}'),
+                              ],
+                            ),
                         ],
                       )
                     : Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           Flexible(
-                            child: SelectableText.rich(
-                              _highlight(m.text, q, c),
-                              style: TextStyle(color: c.textPrimary),
-                            ),
+                            child: _selectable(m, _highlight(m.text, q, c), c),
                           ),
                           IconButton(
                             tooltip: 'Показать в переписке',
@@ -982,6 +1318,7 @@ class _SecureHistoryState extends State<SecureHistory> {
                       ),
               ),
             ),
+        if (atTail) SizedBox(key: widget.tail, height: 1),
       ],
     );
   }

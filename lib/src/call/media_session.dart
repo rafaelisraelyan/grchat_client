@@ -299,6 +299,9 @@ class MediaCoordinator extends Notifier<bool> {
     required List<String> nicks,
     required bool video,
   }) {
+    if (ref.read(callStateProvider)?.protection != null) {
+      return Future.value(SwitchResult.aborted);
+    }
     return switchStart(() async {
       final thread = await ref.read(chatRepositoryProvider).openGroupDm(nicks);
       await ref.read(homeStateProvider.notifier).refreshDms();
@@ -457,7 +460,9 @@ Future<MediaChoice> ensureMediaSlot(
               onPressed: () => Navigator.pop(ctx, MediaChoice.cancel),
               child: const Text('Отмена'),
             ),
-            if (groupNicks != null && !recording)
+            if (groupNicks != null &&
+                !recording &&
+                ref.read(callStateProvider)?.protection == null)
               FilledButton.tonal(
                 onPressed: () => Navigator.pop(ctx, MediaChoice.group),
                 child: const Text('Групповой звонок'),

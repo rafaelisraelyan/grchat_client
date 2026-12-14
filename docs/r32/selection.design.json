@@ -1,0 +1,22 @@
+{
+  "revision": 1,
+  "schema_version": "0.2",
+  "status": "proposed",
+  "scenario": "workspace",
+  "id": "contract.r32.selection",
+  "component": "r32.selection",
+  "requirements": [
+    {
+      "statement": "Выделение открывает доступную для нажатия кнопку у текста.",
+      "check": {
+        "min_height": 28,
+        "type": "min_hit_target",
+        "min_width": 70
+      },
+      "id": "check.selection.quote",
+      "severity": "mandatory",
+      "target": "selection.quote"
+    }
+  ],
+  "project": "grchat"
+}

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -6,12 +7,20 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_webrtc/flutter_webrtc.dart' as rtc;
+import 'package:grchat_client/src/secure/secure_call.dart';
+
+import 'r32_secure_transport_test.dart' show gather;
+
 import 'package:integration_test/integration_test.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:grchat_client/src/app/providers.dart';
 import 'package:grchat_client/src/app/theme.dart';
 import 'package:grchat_client/src/auth/auth_repository.dart';
 import 'package:grchat_client/src/chat/home_state.dart';
+import 'package:grchat_client/src/chat/file_api.dart'
+    show MediaTransferCancellation;
+import 'package:grchat_client/src/secure/secure_media.dart';
 import 'package:grchat_client/src/secure/secure_dm.dart';
 import 'package:grchat_client/src/secure/secure_dm_screen.dart';
 import 'package:grchat_client/src/transport/client_request_id.dart';
@@ -94,7 +103,14 @@ void main() {
         }
         count++;
         cleartext |=
-            [marker, reply, rotated].any(jsonEncode(fields).contains) ||
+            [
+              marker,
+              reply,
+              rotated,
+              'r32-synthetic.bin',
+              'a=fingerprint:',
+              'a=candidate:',
+            ].any(jsonEncode(fields).contains) ||
             fields.keys.any(
               {'signer', 'db', 'text', 'history', 'draft', 'pin'}.contains,
             );
@@ -132,16 +148,19 @@ void main() {
     final boundary = GlobalKey();
     Widget screen() => RepaintBoundary(
       key: boundary,
-      child: MaterialApp(
-        debugShowCheckedModeBanner: false,
-        theme: grchatDark,
-        home: SecureDmScreen(
-          peerLabel: '@Two_$id',
-          serverId: endpoint,
-          accountId: first.read(sessionProvider)!.userId,
-          dmId: dmId,
-          request: relay(first),
-          exchangeEnabled: true,
+      child: UncontrolledProviderScope(
+        container: first,
+        child: MaterialApp(
+          debugShowCheckedModeBanner: false,
+          theme: grchatDark,
+          home: SecureDmScreen(
+            peerLabel: '@Two_$id',
+            serverId: endpoint,
+            accountId: first.read(sessionProvider)!.userId,
+            dmId: dmId,
+            request: relay(first),
+            exchangeEnabled: true,
+          ),
         ),
       ),
     );
@@ -240,10 +259,14 @@ void main() {
     await profiles.on(firstDir, () => a.send(marker));
     await profiles.on(secondDir, b.sync);
     expect(b.messages.single.text == marker, isTrue);
-    await profiles.on(secondDir, () => b.send(reply, reply: b.messages.single));
+    await profiles.on(
+      secondDir,
+      () => b.send(reply, reply: b.messages.single, quote: 'в семь'),
+    );
     await profiles.on(firstDir, a.sync);
     expect(a.messages.last.text == reply, isTrue);
     expect(a.messages.last.replyTo, a.messages.first.id);
+    expect(a.messages.last.quote, 'в семь');
     expect((await repo.historyDm(dmId)).isEmpty, isTrue);
 
     await close(b);
@@ -361,10 +384,158 @@ void main() {
       }
     });
     await pace();
+    if (experimentalMlsBuild) {
+      final sender = await open(first, firstDir);
+      expect(sender.supportsMedia && resumed.supportsMedia, isTrue);
+      final senderId = sender.deviceId!;
+      SecureMediaTransfer transfer(SecureDm dm) => SecureMediaTransfer(
+        request: dm.mediaRequest,
+        group: dm.groupId!,
+        sender: senderId,
+        isCurrent: () => dm.phase == SecurePhase.protected,
+        cancel: MediaTransferCancellation(),
+      );
+      final bytes = List<int>.generate(35000, (i) => i % 251);
+      final source = await File('${firstDir.path}/synthetic.bin')
+          .writeAsBytes(bytes);
+      try {
+        await profiles.on(
+          firstDir,
+          () => transfer(sender).upload(
+            [SecureUpload(source, 'r32-synthetic.bin', bytes.length)],
+            (manifest, queued) => sender.send(
+              'Тестовое вложение',
+              media: manifest,
+              onQueued: queued,
+            ),
+          ),
+        );
+      } finally {
+        await source.delete();
+      }
+      await profiles.on(secondDir, resumed.sync);
+      final attachment = SecureAttachment.parse(resumed.messages.last.media!)
+          .single;
+      final result = await profiles.on(
+        secondDir,
+        () => transfer(resumed).download(attachment),
+      );
+      expect(result.length, bytes.length);
+      expect(
+        List.generate(
+          bytes.length,
+          (i) => result[i] == bytes[i],
+        ).every((ok) => ok),
+        isTrue,
+      );
+      result.fillRange(0, result.length, 0);
+      await profiles.on(
+        secondDir,
+        () => resumed.react(resumed.messages.last, '👍'),
+      );
+      await profiles.on(firstDir, sender.sync);
+      expect(sender.messages.last.peerReaction, '👍');
+      await pace();
+      final pcs = <rtc.RTCPeerConnection>[];
+      final connected = <Future<void>>[];
+      Future<rtc.RTCPeerConnection> peer() async {
+        final pc = await rtc.createPeerConnection({
+          'sdpSemantics': 'unified-plan',
+          'iceServers': [],
+        });
+        pcs.add(pc);
+        final ready = Completer<void>();
+        connected.add(ready.future);
+        pc.onConnectionState = (s) {
+          if (s == rtc.RTCPeerConnectionState.RTCPeerConnectionStateConnected &&
+              !ready.isCompleted) {
+            ready.complete();
+          }
+        };
+        return pc;
+      }
+
+      final linkA = SecureCallBinding(sender, sender.sendCall, 'A');
+      final linkB = SecureCallBinding(resumed, resumed.sendCall, 'B');
+      final callId = linkA.newId();
+      Future<String> pass(
+        SecureCallBinding from,
+        SecureCallBinding to,
+        Directory src,
+        Directory dst,
+        String kind,
+        String sdp,
+      ) async {
+        final event = to.dm.callSignals.first.timeout(
+          const Duration(seconds: 20),
+        );
+        await profiles.on(src, () => from.transmit(callId, kind, sdp));
+        await profiles.on(dst, to.dm.sync);
+        final signal = to.receive(await event);
+        expect(
+          signal?.id == callId && signal?.kind == kind && signal?.sdp == sdp,
+          isTrue,
+        );
+        return signal!.sdp!;
+      }
+
+      try {
+        final local = await peer();
+        final remote = await peer();
+        for (final kind in [
+          rtc.RTCRtpMediaType.RTCRtpMediaTypeAudio,
+          rtc.RTCRtpMediaType.RTCRtpMediaTypeVideo,
+        ]) {
+          await local.addTransceiver(
+            kind: kind,
+            init: rtc.RTCRtpTransceiverInit(
+              direction: rtc.TransceiverDirection.SendRecv,
+            ),
+          );
+        }
+        final offer = await pass(
+          linkA,
+          linkB,
+          firstDir,
+          secondDir,
+          'offer',
+          await gather(local, await local.createOffer({})),
+        );
+        await remote.setRemoteDescription(
+          rtc.RTCSessionDescription(offer, 'offer'),
+        );
+        final answer = await pass(
+          linkB,
+          linkA,
+          secondDir,
+          firstDir,
+          'answer',
+          await gather(remote, await remote.createAnswer({})),
+        );
+        await local.setRemoteDescription(
+          rtc.RTCSessionDescription(answer, 'answer'),
+        );
+        await Future.wait(connected).timeout(const Duration(seconds: 15));
+      } finally {
+        for (final pc in pcs) {
+          await pc.close();
+          await pc.dispose();
+        }
+      }
+      expect(resumed.messages.length, 4);
+      await pace();
+      await profiles.on(firstDir, () => sender.delete(sender.messages.last));
+      await profiles.on(secondDir, resumed.sync);
+      expect(resumed.messages.last.deleted, isTrue);
+      expect(resumed.messages.last.media, isNull);
+      expect((await repo.historyDm(dmId)).isEmpty, isTrue);
+      await close(sender);
+      await pace();
+    }
     await profiles.on(secondDir, resumed.revoke);
     final former = await open(first, firstDir);
     expect(former.phase, SecurePhase.archive);
-    expect(former.messages.length, 3);
+    expect(former.messages.length, experimentalMlsBuild ? 4 : 3);
     expect(
       (await former.searchLocal('десять')).items.single.text == rotated,
       isTrue,
@@ -392,5 +563,5 @@ void main() {
       }
     });
     expect(cleartext, isFalse);
-  }, timeout: const Timeout(Duration(minutes: 4)));
+  }, timeout: const Timeout(Duration(minutes: 6)));
 }

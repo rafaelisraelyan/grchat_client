@@ -763,6 +763,63 @@ class ChatViewState extends ConsumerState<ChatView>
               ),
             );
           }
+          final registered = exchangeEnabled
+              ? watch.watch(secureInboxProvider).asData?.value
+              : null;
+          final destinations = {
+            for (final thread in watch.watch(
+              homeStateProvider.select((data) => data.dms),
+            ))
+              if (!thread.isGroup &&
+                  thread.id != id &&
+                  registered?[thread.id] == SecureEntry.registered)
+                thread.id: thread.title(session.userId),
+          };
+          Future<Map<String, dynamic>> request(
+            String target,
+            String type,
+            Map<String, dynamic> fields,
+          ) async {
+            if (!context.mounted ||
+                (target != id && !destinations.containsKey(target))) {
+              throw StateError('Destination unavailable');
+            }
+            final current = watch.read(sessionProvider);
+            if (current == null ||
+                current.userId != session.userId ||
+                watch.read(connectionProvider) != connection ||
+                connection.cacheEndpoint != endpoint) {
+              throw StateError('Account changed');
+            }
+            final generation = connection.socketGeneration;
+            bool sessionUnchanged() =>
+                context.mounted &&
+                watch.read(sessionProvider) == current &&
+                generation == connection.socketGeneration;
+            // After each reconnect, use the capabilities of that socket.
+            // Never replay secure operations with cached capabilities.
+            if (generation != capabilityGeneration) {
+              final reply = await connection.request('ping');
+              if (!sessionUnchanged()) throw StateError('Session changed');
+              if (reply['type'] != 'pong') throw StateError('Expected pong');
+              supported = reply['secure_dm_v'] == 1;
+              capabilityGeneration = generation;
+            }
+            if (!supported) throw GrchatException('MLS_DISABLED');
+            final result = await connection.request(
+              type,
+              fields: {
+                ...fields,
+                'dm_id': target,
+                'session_token': current.token,
+              },
+            );
+            if (!sessionUnchanged()) {
+              throw StateError('Session changed');
+            }
+            return result;
+          }
+
           return SecureDmScreen(
             onExit: _leaveSecure,
             peerLabel: scope.thread.title(session.userId),
@@ -770,42 +827,12 @@ class ChatViewState extends ConsumerState<ChatView>
             accountId: session.userId,
             dmId: id,
             exchangeEnabled: exchangeEnabled,
-            request: (type, fields) async {
-              final current = watch.read(sessionProvider);
-              if (current == null ||
-                  current.userId != session.userId ||
-                  watch.read(connectionProvider) != connection ||
-                  connection.cacheEndpoint != endpoint) {
-                throw StateError('Account changed');
-              }
-              final generation = connection.socketGeneration;
-              bool sessionUnchanged() =>
-                  context.mounted &&
-                  watch.read(sessionProvider) == current &&
-                  generation == connection.socketGeneration;
-              // After each reconnect, use the capabilities of that socket.
-              // Never replay secure operations with cached capabilities.
-              if (generation != capabilityGeneration) {
-                final reply = await connection.request('ping');
-                if (!sessionUnchanged()) throw StateError('Session changed');
-                if (reply['type'] != 'pong') throw StateError('Expected pong');
-                supported = reply['secure_dm_v'] == 1;
-                capabilityGeneration = generation;
-              }
-              if (!supported) throw GrchatException('MLS_DISABLED');
-              final result = await connection.request(
-                type,
-                fields: {
-                  ...fields,
-                  'dm_id': id,
-                  'session_token': current.token,
-                },
-              );
-              if (!sessionUnchanged()) {
-                throw StateError('Session changed');
-              }
-              return result;
-            },
+            request: (type, fields) => request(id, type, fields),
+            destinations: destinations,
+            forwardRequest: destinations.isEmpty
+                ? null
+                : (type, fields) =>
+                      request(fields['dm_id'] as String, type, fields),
           );
         },
       );

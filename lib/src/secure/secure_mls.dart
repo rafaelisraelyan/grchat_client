@@ -139,7 +139,9 @@ extension _SecureMls on SecureDm {
     }
   }
 
-  Future<({String text, String? replyTo})?> _process(_Map event) async {
+  Future<({String text, String? replyTo, _Map? extra})?> _process(
+    _Map event,
+  ) async {
     final bytes = base64Decode(event['payload'] as String);
     final kind = event['kind'];
     _require(bytes.isNotEmpty && bytes.length <= 32768);
@@ -180,6 +182,7 @@ extension _SecureMls on SecureDm {
           _matchesCredential(preview.senderCredential, false),
     );
     String? text, replyTo;
+    _Map? extra;
     if (kind == 'commit') {
       final commit = preview.stagedCommitInfo;
       _require(
@@ -218,6 +221,8 @@ extension _SecureMls on SecureDm {
         );
       }
       _require(text.trim().isNotEmpty && utf8.encode(text).length <= 4096);
+      extra = content['gr32'] as _Map?;
+      if (extra != null) _validateExtra(extra, replyTo);
     }
     await _markDirty();
     await _engine!.processMessage(groupIdBytes: _gid, messageBytes: bytes);
@@ -225,7 +230,7 @@ extension _SecureMls on SecureDm {
       _data['epoch'] = event['epoch'];
       await _checkRoster();
     }
-    return text == null ? null : (text: text, replyTo: replyTo);
+    return text == null ? null : (text: text, replyTo: replyTo, extra: extra);
   }
 
   Future<void> _markDirty() async {

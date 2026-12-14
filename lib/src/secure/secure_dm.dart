@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -17,6 +18,7 @@ import '../transport/client_request_id.dart';
 part 'secure_vault.dart';
 part 'secure_archive.dart';
 part 'secure_mls.dart';
+part 'secure_actions.dart';
 
 typedef _Map = Map<String, dynamic>;
 typedef SecureRequest = Future<Map<String, dynamic>> Function(
@@ -48,17 +50,55 @@ class SecureText {
   final String text;
   final String? id;
   final String? replyTo;
+  final String? quote;
+  final Map<String, dynamic>? media;
+  final bool edited;
+  final bool deleted;
+  final bool pinned;
+  final String? myReaction;
+  final String? peerReaction;
+  final int seq;
+  String? get senderDeviceId => id?.split('/').first;
+  String preview(SecureText? original) {
+    if (original == null || original.id != replyTo) {
+      return 'Исходное сообщение вне страницы';
+    }
+    if (original.deleted) return 'Сообщение удалено';
+    final selected = quote;
+    return selected != null && original.text.contains(selected)
+        ? selected
+        : original.text;
+  }
+
   const SecureText({
     required this.mine,
     required this.text,
     this.id,
     this.replyTo,
+    this.quote,
+    this.media,
+    this.edited = false,
+    this.deleted = false,
+    this.pinned = false,
+    this.myReaction,
+    this.peerReaction,
+    this.seq = 0,
   });
   SecureText.fromRecord(Map<String, dynamic> r)
     : mine = r['mine'] as bool,
       text = r['text'] as String,
       id = r['id'] as String?,
-      replyTo = r['reply'] as String?;
+      replyTo = r['reply'] as String?,
+      quote = r['quote'] as String?,
+      media = r['media'] == null
+          ? null
+          : jsonDecode(jsonEncode(r['media'])) as _Map,
+      edited = r['edited'] == true,
+      deleted = r['deleted'] == true,
+      pinned = r['pinned'] == true,
+      myReaction = r['my_reaction'] as String?,
+      peerReaction = r['peer_reaction'] as String?,
+      seq = r['seq'] as int? ?? 0;
 }
 
 const _suite = MlsCiphersuite.mls128DhkemX25519Aes128GcmSha256Ed25519;
@@ -93,6 +133,15 @@ class SecureDm {
   bool _closed = false;
   bool _failed = false;
   Future<void>? _active;
+  final _signals = StreamController<_Map>.broadcast();
+  final _incoming = <(int, _Map)>[];
+  final _obsoletePages = <String>[];
+  bool _mediaEnabled = false;
+  bool get supportsMedia => _mediaEnabled && _phase == SecurePhase.protected;
+  String? get groupId => _data['group_id'] as String?;
+  Stream<Map<String, dynamic>> get callSignals => _signals.stream;
+  int get unread => readable ? _data['unread'] as int? ?? 0 : 0;
+  int get readThrough => _data['read_through'] as int? ?? 0;
   String? _serverDevice;
   static Future<void>? _runtime;
 
@@ -192,7 +241,14 @@ class SecureDm {
     Future<void> Function() task, {
     bool requiresExchange = true,
   }) async {
-    if (_closed || _active != null) throw StateError('busy');
+    while (_active != null && !_closed) {
+      try {
+        await _active;
+      } catch (_) {
+        // The pending operation reports its own failure to its caller.
+      }
+    }
+    if (_closed) throw StateError('closed');
     if (requiresExchange &&
         (!_exchangeEnabled ||
             _phase == SecurePhase.disabled ||
@@ -202,6 +258,13 @@ class SecureDm {
     try {
       _active = task();
       await _active;
+      if (!_closed && _phase == SecurePhase.protected) {
+        for (final (at, signal) in _incoming) {
+          if (at == epoch) _signals.add(signal);
+        }
+      }
+    } on _ObsoleteAction {
+      rethrow;
     } on GrchatException catch (error) {
       if (error.code == 'MLS_DISABLED') {
         _useLocalArchive();
@@ -221,6 +284,7 @@ class SecureDm {
       _phase = SecurePhase.unreadable;
       rethrow;
     } finally {
+      _incoming.clear();
       _active = null;
     }
   }
@@ -311,6 +375,7 @@ class SecureDm {
       if (deviceId != null) 'device_id': deviceId,
     });
     _supportsRetirement = state['retire_v'] == 1;
+    _mediaEnabled = state['secure_media_v'] == 1;
     final sealed = _supportsRetirement && state['sealed'] == true;
     final devices = (state['devices'] as List).cast<_Map>();
     _require(devices.length <= 2);
@@ -451,14 +516,41 @@ class SecureDm {
   Future<void> send(
     String text, {
     SecureText? reply,
+    String? quote,
+    Map<String, dynamic>? media,
     void Function()? onQueued,
+  }) => _sendApp(
+    text,
+    reply: reply,
+    onQueued: onQueued,
+    extra: {'quote': ?quote, 'media': ?media},
+  );
+
+  Future<void> _sendApp(
+    String text, {
+    SecureText? reply,
+    SecureText? target,
+    void Function()? onQueued,
+    required _Map extra,
   }) => _run(() async {
     _require(text.trim().isNotEmpty && utf8.encode(text).length <= 4096);
     await _sync();
     _require(_phase == SecurePhase.protected && !pending);
-    if (reply != null) {
-      _require(reply.id != null && await containsMessage(reply));
+    final chosen = reply ?? target;
+    if (chosen != null && (chosen.deleted || !await containsMessage(chosen))) {
+      throw const _ObsoleteAction();
     }
+    if (extra['quote'] case final String fragment) {
+      if (reply == null ||
+          fragment.trim().isEmpty ||
+          fragment.length > 1024 ||
+          !reply.text.contains(fragment)) {
+        throw const _ObsoleteAction();
+      }
+    }
+    if (extra['media'] != null && !supportsMedia) throw const _ObsoleteAction();
+    final extension = jsonDecode(jsonEncode(extra)) as _Map;
+    _validateExtra(extension, reply?.id);
     final id = newClientRequestId();
     final body = utf8.encode(
       jsonEncode({
@@ -466,8 +558,10 @@ class SecureDm {
         'op_id': id,
         'text': text,
         if (reply != null) 'reply': reply.id,
+        if (extension.isNotEmpty) 'gr32': extension,
       }),
     );
+    if (body.length > 28672) throw const _ObsoleteAction();
     await _markDirty();
     final result = await _engine!.createMessage(
       groupIdBytes: _gid,
@@ -475,6 +569,11 @@ class SecureDm {
       message: body,
     );
     if (reply != null) _data['pending_reply'] = reply.id;
+    if (extension.isNotEmpty) {
+      _data['pending_extra'] = extension.containsKey('call')
+          ? <String, dynamic>{'call': true}
+          : extension;
+    }
     await _queue(id, 'app', epoch, result.ciphertext, text: text);
     try {
       await _flush();
@@ -550,6 +649,7 @@ class SecureDm {
         _data.remove('out');
         _data.remove('draft');
         _data.remove('pending_reply');
+        _data.remove('pending_extra');
         await _save();
       }
       rethrow;
@@ -562,6 +662,7 @@ class SecureDm {
 
   Future<void> _receive(_Map event, _Map peer) async {
     String? text, replyTo;
+    _Map? extra;
     final mine = event['user_id'] == accountId;
     if (mine) {
       final echo = _data['echo'] as _Map;
@@ -580,6 +681,7 @@ class SecureDm {
       _data.remove('echo');
       text = _data.remove('draft') as String?;
       replyTo = _data.remove('pending_reply') as String?;
+      extra = _data.remove('pending_extra') as _Map?;
     } else {
       _require(
         event['user_id'] == peer['user_id'] &&
@@ -588,20 +690,39 @@ class SecureDm {
       final body = await _process(event);
       text = body?.text;
       replyTo = body?.replyTo;
+      extra = body?.extra;
     }
-    if (text != null) {
+    if (extra?['call'] != null) {
+      if (!mine && _incoming.length < 32) {
+        _incoming.add((epoch, extra!['call'] as _Map));
+      }
+    } else if (extra?['action'] != null) {
+      await _applyAction(extra!, mine);
+    } else if (text != null) {
       final history = (_data['history'] ??= <dynamic>[]) as List;
-      history.add({
+      history.add(<String, dynamic>{
         'mine': mine,
         'text': text,
         'id': "${event['device_id']}/${event['op_id']}",
         'reply': ?replyTo,
+        'seq': event['seq'],
+        'quote': ?extra?['quote'],
+        'media': ?extra?['media'],
       });
+      if (!mine) _data['unread'] = (_data['unread'] as int? ?? 0) + 1;
       await _spill(history);
     }
     _data['seq'] = event['seq'];
     _data.remove('dirty');
     await _save();
+    for (final id in _obsoletePages) {
+      try {
+        await _pageFile(id).delete();
+      } on FileSystemException {
+        // A stale encrypted page will be picked up on local revocation.
+      }
+    }
+    _obsoletePages.clear();
   }
 
   Future<void> close() async {
@@ -614,6 +735,7 @@ class SecureDm {
     try {
       await _engine?.close();
     } finally {
+      unawaited(_signals.close());
       _data = {};
       _peer = null;
       _phase = SecurePhase.disconnected;

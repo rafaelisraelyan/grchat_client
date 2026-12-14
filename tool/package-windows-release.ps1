@@ -2,7 +2,7 @@
 param(
     [Parameter(Mandatory)][string]$Destination,
     [string]$Flutter = 'flutter.bat',
-    [ValidateSet('Standard', 'Demo')][string[]]$Flavor = @('Standard', 'Demo'),
+    [ValidateSet('Standard', 'Demo', 'Research')][string[]]$Flavor = @('Standard', 'Demo'),
     [switch]$Offline
 )
 
@@ -36,6 +36,7 @@ try {
         $target = if ($demo) { 'tool/redesign_demo.dart' } else { 'lib/main.dart' }
         $options = @('build', 'windows', '--release', '--no-pub', '-t', $target)
         if ($demo) { $options += '--dart-define=GRCHAT_ATLAS31_DEMO=true' }
+        if ($name -eq 'Research') { $options += '--dart-define=GRCHAT_EXPERIMENTAL_MLS=true' }
         & $Flutter @options *> (Join-Path $output "windows-$name.log")
         if ($LASTEXITCODE -ne 0) { throw "Windows $name Release build failed" }
 
@@ -94,6 +95,7 @@ try {
             git_sha = $head
             mode = 'Release'
             flavor = $name
+            experimental_mls = ($name -eq 'Research')
             target = $target
             version = $version
             pe_version = $actualPe -join '.'

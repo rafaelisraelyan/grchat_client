@@ -988,7 +988,10 @@ class _TextLineState extends State<_TextLine> {
     if (range == null || widget.onReply == null) return const SizedBox.shrink();
     final colors = GrchatColors.of(context);
     return TextSelectionToolbar(
-      anchorAbove: _anchor.topCenter,
+      // Leave the author and timestamp on the line above the selection legible.
+      anchorAbove:
+          _anchor.topCenter -
+          Offset(0, MediaQuery.textScalerOf(context).scale(23)),
       anchorBelow: _anchor.bottomCenter,
       toolbarBuilder: (_, child) => TextFieldTapRegion(
         child: GrchatSurface(

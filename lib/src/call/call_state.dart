@@ -6,6 +6,7 @@ import 'package:riverpod/riverpod.dart';
 
 import '../app/providers.dart';
 import '../auth/auth_repository.dart';
+import '../secure/secure_call.dart';
 import '../transport/grchat_connection.dart';
 import 'call_api.dart';
 import 'call_diagnostics.dart';
@@ -41,6 +42,7 @@ class ActiveCall {
     this.minimized = false,
     this.ringCameraOn = true,
     this.dmId,
+    this.protection,
   });
 
   final String callId;
@@ -70,6 +72,7 @@ class ActiveCall {
   /// DM this call belongs to, if dialed by dm (group redial needs it:
   /// group calls have no peer nick).
   final String? dmId;
+  final CallProtection? protection;
 
   ActiveCall copyWith({
     CallPhase? phase,
@@ -81,6 +84,7 @@ class ActiveCall {
     bool? minimized,
     bool? video,
     bool? ringCameraOn,
+    CallProtection? protection,
   }) => ActiveCall(
     callId: callId,
     peerNick: peerNick,
@@ -97,6 +101,7 @@ class ActiveCall {
     minimized: minimized ?? this.minimized,
     ringCameraOn: ringCameraOn ?? this.ringCameraOn,
     dmId: dmId,
+    protection: protection ?? this.protection,
   );
 }
 
@@ -399,6 +404,10 @@ class CallState extends Notifier<ActiveCall?> {
   /// A refusal never ends the call: only the ICE machine knows whether audio
   /// actually stopped.
   void _onConnStatus(ConnStatus status) {
+    if (_secure != null) {
+      if (status != ConnStatus.connected) unawaited(_endSecure(failed: true));
+      return;
+    }
     final cur = state;
     final callId = cur?.callId;
     // Stage 2C.3.1: the media controller must know that signaling is down,
@@ -483,6 +492,7 @@ class CallState extends Notifier<ActiveCall?> {
   }
 
   Future<RTCPeerConnection> _newPc(String callId) async {
+    final secure = _secure;
     final pc = await createPeerConnection(await _rtcConfig(), {});
     // A new transport is a new session generation (§epoch-guard): everything
     // async that belonged to the previous call becomes stale right here.
@@ -511,6 +521,9 @@ class CallState extends Notifier<ActiveCall?> {
     // _cleanup (call end), which is where ownership actually changes.
     _remoteVideoArrived = false;
     pc.onIceCandidate = (c) {
+      // Secure descriptions carry their complete candidate list inside MLS.
+      // Capture the route here so a callback after teardown cannot leak ICE.
+      if (secure != null || !identical(pc, _pc)) return;
       if (c.candidate == null || c.candidate!.isEmpty) return;
       dlog(
         'ice local candidate ${iceDigest(c.candidate)} '
@@ -538,10 +551,17 @@ class CallState extends Notifier<ActiveCall?> {
     pc.onSignalingState = (s) => dlog('pc signaling=$s');
     pc.onIceGatheringState = (s) => dlog('pc iceGathering=$s');
     pc.onConnectionState = (s) {
+      if (secure != null) {
+        if (identical(pc, _pc) && identical(secure, _secure)) {
+          _secureLink(s);
+        }
+        return;
+      }
       dlog('pc connection=$s');
       _onLinkState(s, from: pc);
     };
     pc.onIceConnectionState = (s) {
+      if (secure != null) return;
       dlog('pc iceConnection=$s');
       // §2C.4d: a native transition is the ONLY reliable moment to capture a
       // candidate-pair snapshot — the periodic 10 s tick can step over a
@@ -588,10 +608,13 @@ class CallState extends Notifier<ActiveCall?> {
           break;
       }
     };
-    pc.onTrack = (ev) => _onTrack(ev);
+    pc.onTrack = (ev) {
+      if (identical(pc, _pc)) unawaited(_onTrack(ev));
+    };
     // Legacy fallback: Unified Plan delivers via onTrack; keep for old
     // endpoints, but never let it clobber the onTrack stream.
     pc.onAddStream = (s) {
+      if (!identical(pc, _pc)) return;
       if (_remoteR?.srcObject == null) {
         dlog('onAddStream fallback streams=1');
         _remoteR?.srcObject = s;
@@ -652,6 +675,7 @@ class CallState extends Notifier<ActiveCall?> {
   /// is scoped to [epoch] + callId, so a callback from a finished call can
   /// never finish a different one).
   void _onLinkState(RTCPeerConnectionState s, {RTCPeerConnection? from}) {
+    if (_secure != null) return;
     final cur = state;
     if (cur == null || cur.phase != CallPhase.active) return;
     if (_tearingDown) {
@@ -1877,6 +1901,258 @@ class CallState extends Notifier<ActiveCall?> {
     await _remoteR!.initialize();
   }
 
+  SecureCallBinding? _secure;
+  Future<void>? _securePreparing;
+  Future<void>? _secureClosing;
+  bool _secureConnected = false;
+  bool _secureStopping = false;
+  Timer? _secureDeadline;
+
+  bool ownsSecure(SecureCallBinding binding) =>
+      identical(binding, _secure) && !_secureStopping;
+
+  void _requireSecure(SecureCallBinding binding) {
+    if (!ownsSecure(binding) || !binding.trusted || !ref.mounted) {
+      throw StateError('Secure call binding changed');
+    }
+  }
+
+  void _secureLink(RTCPeerConnectionState status) {
+    if (_secureStopping || !ref.mounted) return;
+    _secureConnected =
+        status == RTCPeerConnectionState.RTCPeerConnectionStateConnected;
+    if (_secure?.trusted != true ||
+        linkStateFor(status) == LinkState.failed ||
+        linkStateFor(status) == LinkState.closed) {
+      unawaited(_endSecure(failed: true));
+      return;
+    }
+    _showSecureLink();
+  }
+
+  void _showSecureLink() {
+    final cur = state;
+    if (cur == null || cur.phase != CallPhase.active || _secureStopping) return;
+    // ICE connectivity alone never confirms the DTLS handshake.
+    final ok = _secureConnected && _remoteDescSet && _secure?.trusted == true;
+    state = cur.copyWith(
+      protection: ok ? CallProtection.connected : CallProtection.establishing,
+      linkDown: !ok,
+    );
+    if (ok) {
+      _secureDeadline?.cancel();
+      _secureDeadline = null;
+      _startQuality();
+    } else {
+      _secureDeadline ??= Timer(const Duration(seconds: 15), () {
+        unawaited(_endSecure(failed: true));
+      });
+    }
+  }
+
+  bool _secureSlot(SecureCallBinding binding) =>
+      binding.trusted &&
+      _secure == null &&
+      state == null &&
+      _pc == null &&
+      _displaced == null &&
+      ref.read(mediaCoordinatorProvider.notifier).requestSlot('secure') ==
+          SessionRequest.free;
+
+  Future<void> startSecure(
+    SecureCallBinding binding, {
+    required bool video,
+  }) async {
+    if (!_secureSlot(binding)) {
+      _notice('Завершите другой разговор или проверьте устройство');
+      return;
+    }
+    _beginSecure(binding, binding.newId(), video, true);
+    unawaited(_startRingback());
+    await _prepareSecure(binding);
+  }
+
+  void _beginSecure(
+    SecureCallBinding binding,
+    String id,
+    bool video,
+    bool outgoing,
+  ) {
+    ensureListening();
+    ref.read(callRedialProvider.notifier).clear();
+    _secure = binding;
+    _callId = id;
+    _remoteDescSet = false;
+    _secureConnected = false;
+    _secureStopping = false;
+    state = ActiveCall(
+      callId: id,
+      peerNick: binding.peerLabel,
+      video: video,
+      outgoing: outgoing,
+      phase: CallPhase.ringing,
+      protection: CallProtection.establishing,
+    );
+    _ringTimer?.cancel();
+    _ringTimer = Timer(const Duration(seconds: 50), () {
+      if (ownsSecure(binding) && state?.callId == id) {
+        _notice('Нет ответа в секретном чате');
+        unawaited(_endSecure());
+      }
+    });
+  }
+
+  Future<void> receiveSecure(
+    SecureCallBinding binding,
+    SecureSignal signal,
+  ) async {
+    if (!binding.trusted) return;
+    if (signal.kind == 'offer') {
+      if (!_secureSlot(binding)) return;
+      _pendingOfferSdp = signal.sdp;
+      _beginSecure(binding, signal.id, signal.sdp!.contains('m=video'), false);
+      return;
+    }
+    if (!ownsSecure(binding) || _callId != signal.id) return;
+    if (signal.kind == 'end') {
+      await _endSecure(notify: false);
+    } else if (signal.kind == 'answer' &&
+        state?.outgoing == true &&
+        state?.phase == CallPhase.ringing &&
+        !_remoteDescSet) {
+      try {
+        await _securePreparing;
+        _requireSecure(binding);
+        if (_callId != signal.id || _remoteDescSet) return;
+        await _pc!.setRemoteDescription(
+          RTCSessionDescription(signal.sdp, 'answer'),
+        );
+        _requireSecure(binding);
+        _remoteDescSet = true;
+        await _stopRingback();
+        _requireSecure(binding);
+        _activateSecure();
+      } catch (_) {
+        if (ownsSecure(binding)) await _endSecure(failed: true);
+      }
+    }
+  }
+
+  void _activateSecure() {
+    _ringTimer?.cancel();
+    state = state?.copyWith(
+      phase: CallPhase.active,
+      cameraOff:
+          _captureMissingAtStart || (state!.video && !state!.ringCameraOn),
+    );
+    _showSecureLink();
+    _armStatsTick();
+  }
+
+  Future<void> _prepareSecure(SecureCallBinding binding) async {
+    if (_securePreparing != null || _secureStopping) return;
+    try {
+      await (_securePreparing = _negotiateSecure(binding));
+    } catch (_) {
+      if (ownsSecure(binding)) unawaited(_endSecure(failed: true));
+    } finally {
+      _securePreparing = null;
+    }
+  }
+
+  Future<void> _negotiateSecure(SecureCallBinding binding) async {
+    _requireSecure(binding);
+    final cur = state!;
+    final pc = _pc = await _newPc(cur.callId);
+    _requireSecure(binding);
+    await _addLocal(pc, cur.video && cur.ringCameraOn);
+    _requireSecure(binding);
+    if (!cur.outgoing) {
+      await pc.setRemoteDescription(
+        RTCSessionDescription(_pendingOfferSdp, 'offer'),
+      );
+      _remoteDescSet = true;
+      _requireSecure(binding);
+    }
+    final raw = cur.outgoing
+        ? await pc.createOffer({})
+        : await pc.createAnswer({});
+    _requireSecure(binding);
+    await pc.setLocalDescription(
+      RTCSessionDescription(tuneOpusSdp(raw.sdp ?? ''), raw.type),
+    );
+    // Non-trickle: no candidates are ever sent via ordinary ice messages.
+    final elapsed = Stopwatch()..start();
+    while (elapsed.elapsed < const Duration(seconds: 6) &&
+        pc.iceGatheringState !=
+            RTCIceGatheringState.RTCIceGatheringStateComplete) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      _requireSecure(binding);
+    }
+    final sdp = (await pc.getLocalDescription())?.sdp;
+    _requireSecure(binding);
+    if (sdp == null || cur.video != sdp.contains('m=video')) {
+      throw StateError('Secure media unavailable');
+    }
+    await binding.transmit(cur.callId, cur.outgoing ? 'offer' : 'answer', sdp);
+    _requireSecure(binding);
+    if (!cur.outgoing) _activateSecure();
+  }
+
+  Future<void> leaveSecure(
+    SecureCallBinding binding, {
+    bool failed = false,
+  }) async {
+    if (ownsSecure(binding)) await _endSecure(failed: failed);
+  }
+
+  Future<void> _endSecure({bool notify = true, bool failed = false}) {
+    if (_secureClosing != null) return _secureClosing!;
+    final binding = _secure;
+    if (binding == null) return Future.value();
+    _secureStopping = true;
+    _secureDeadline?.cancel();
+    _secureDeadline = null;
+    _ringTimer?.cancel();
+    final id = _callId;
+    if (ref.mounted) {
+      state = state?.copyWith(
+        protection: failed
+            ? CallProtection.failed
+            : CallProtection.establishing,
+      );
+      if (failed) {
+        _notice(
+          binding.trusted
+              ? 'Не удалось сохранить защиту. Звонок завершён.'
+              : 'Проверьте устройство. Защищённый звонок завершён.',
+        );
+      }
+    }
+    if (notify && id != null && binding.trusted) {
+      unawaited(binding.transmit(id, 'end').catchError((_) {}));
+    }
+    return _secureClosing = _releaseSecure();
+  }
+
+  Future<void> _releaseSecure() async {
+    try {
+      // Stop any connected transport immediately. Drain in-flight capture before
+      // releasing the camera lock, even when the screen closes during setup.
+      try {
+        await _pc?.close();
+      } catch (_) {}
+      try {
+        await _securePreparing;
+      } catch (_) {}
+      await _cleanup();
+    } finally {
+      _secure = null;
+      _secureClosing = null;
+      _secureStopping = false;
+    }
+  }
+
   Future<void> startCall({
     String? peerNick,
     String? dmId,
@@ -1998,6 +2274,11 @@ class CallState extends Notifier<ActiveCall?> {
   Future<void> acceptIncoming() async {
     final cur = state;
     if (cur == null || cur.outgoing) return;
+    final binding = _secure;
+    if (binding != null) {
+      if (cur.phase == CallPhase.ringing) await _prepareSecure(binding);
+      return;
+    }
     ref.read(callRedialProvider.notifier).clear();
     final api = ref.read(callApiProvider);
     try {
@@ -2049,6 +2330,7 @@ class CallState extends Notifier<ActiveCall?> {
   }
 
   Future<void> decline() async {
+    if (_secure != null) return _endSecure();
     final cur = state;
     if (cur == null) return;
     final disp = _displaced;
@@ -2086,6 +2368,15 @@ class CallState extends Notifier<ActiveCall?> {
   /// The accepted pending ([exceptPendingId]) keeps its dry offer while a
   /// displaced transport underneath is dropped. Idempotent (§38).
   Future<void> endAll({String? exceptPendingId}) async {
+    if (_secure != null) {
+      if (exceptPendingId != null &&
+          exceptPendingId == _callId &&
+          state?.phase == CallPhase.ringing &&
+          state?.outgoing == false) {
+        return;
+      }
+      return _endSecure();
+    }
     // From here on this call is finished, whatever the server round-trip
     // takes: transport events must stop steering it (§reconnect).
     _tearingDown = true;
@@ -2173,6 +2464,10 @@ class CallState extends Notifier<ActiveCall?> {
   /// a fresh offer rides `call_renegotiate` over the same ICE transport,
   /// the peer replies with the same push, answer:true.
   Future<void> enableCamera() async {
+    if (_secure != null) {
+      _notice('Для включения камеры начните новый защищённый видеозвонок');
+      return;
+    }
     final cur = state;
     final pc = _pc;
     // The gate is REAL local capture, not the call's `video` flag: a
@@ -2249,6 +2544,7 @@ class CallState extends Notifier<ActiveCall?> {
     String callId, {
     bool iceRestart = false,
   }) async {
+    if (_secure != null) return false;
     final pc = _pc;
     if (pc == null) return false;
     try {
@@ -2684,6 +2980,7 @@ class CallState extends Notifier<ActiveCall?> {
   /// same video m-line, so the remote side just sees the new picture).
   /// Desktop-only button: active video calls.
   Future<void> toggleScreenShare() async {
+    if (_secure != null) return;
     final cur = state;
     final pc = _pc;
     if (cur == null ||
@@ -2880,6 +3177,7 @@ class CallState extends Notifier<ActiveCall?> {
   }
 
   void _onPush(Map<String, dynamic> ev) {
+    if (_secure != null) return;
     switch (ev['type']?.toString()) {
       case 'call_incoming':
         final marker = parseSfuMarker((ev['sdp'] ?? '').toString());

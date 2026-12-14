@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -9,6 +10,7 @@ import '../app/providers.dart';
 import '../chat/file_api.dart';
 import '../chat/home_state.dart';
 import '../chat/models.dart';
+import '../secure/secure_media_source.dart';
 import 'media_cache_provider.dart';
 import 'media_capture.dart';
 import 'media_disk_cache.dart';
@@ -258,14 +260,49 @@ class MediaPlayback extends Notifier<MediaPlaybackState> {
     await _toggleCurrent(id);
   }
 
+  /// Owns the authenticated buffer until the decoder is released. Never pass
+  /// private bytes to NativeMediaFile, a preview, or the ordinary disk cache.
+  Future<void> openSecureAttachment(
+    String id,
+    Uint8List data, {
+    required bool voice,
+  }) async {
+    if (!Platform.isWindows) {
+      throw UnsupportedError('Private playback unavailable');
+    }
+    final stream = voice ? null : await SecureVideoSource.open(data);
+    await _start(
+      id: id,
+      kind: voice ? MediaMessageKind.voice : MediaMessageKind.video,
+      durationMs: 0,
+      attachment: true,
+      autoPlay: false,
+      privateAudio: voice ? data : null,
+      privateVideo: stream?.uri,
+      load: (_) async => (
+        path: '',
+        release: () async {
+          if (stream != null) await stream.close();
+          data.fillRange(0, data.length, 0);
+        },
+      ),
+    );
+  }
+
   Future<void> setAttachmentVolume(String id, double volume) =>
       _command((player, before) async {
-        if (before.id != id || player is! _VideoPlayback) return null;
-        await player.controller.setVolume(volume.clamp(0, 1));
+        if (before.id != id) return null;
+        if (player is _VideoPlayback) {
+          await player.controller.setVolume(volume.clamp(0, 1));
+        } else if (player is _VoicePlayback) {
+          await player.audio.setVolume(volume.clamp(0, 1));
+        }
         return (MediaPlaybackState now) => now.withChanges(muted: volume == 0);
       });
   Future<void> _start({
     bool attachment = false,
+    Uint8List? privateAudio,
+    Uri? privateVideo,
     required String id,
     String? channelId,
     required MediaMessageKind kind,
@@ -297,22 +334,24 @@ class MediaPlayback extends Notifier<MediaPlaybackState> {
       await _serialize(_release);
       if (!_isCurrent(generation) && !attachment) return;
       final source = await load(cancellation);
-      final NativeMediaFile native;
+      NativeMediaFile? native;
       try {
         if (!_isCurrent(generation)) throw const MediaTransferCancelled();
-        native = await NativeMediaFile.open(
-          File(source.path),
-          video: kind == MediaMessageKind.video,
-          maxBytes: kind.maxBytes,
-          cancelled: () => cancellation.isCancelled,
-        );
+        if (privateAudio == null && privateVideo == null) {
+          native = await NativeMediaFile.open(
+            File(source.path),
+            video: kind == MediaMessageKind.video,
+            maxBytes: kind.maxBytes,
+            cancelled: () => cancellation.isCancelled,
+          );
+        }
       } catch (_) {
         await source.release?.call();
         rethrow;
       }
       Future<void> releaseSource() async {
         try {
-          await native.release();
+          await native?.release();
         } finally {
           await source.release?.call();
         }
@@ -328,10 +367,14 @@ class MediaPlayback extends Notifier<MediaPlaybackState> {
         final player = _player = switch (kind) {
           MediaMessageKind.voice => _VoicePlayback(
             ref.read(mediaAudioPlayerFactoryProvider)(),
-            native.file.path,
+            privateAudio == null
+                ? DeviceFileSource(native!.file.path, mimeType: 'audio/mp4')
+                : BytesSource(privateAudio),
           ),
           MediaMessageKind.video => _VideoPlayback(
-            ref.read(mediaVideoPlayerFactoryProvider)(native.file),
+            privateVideo == null
+                ? ref.read(mediaVideoPlayerFactoryProvider)(native!.file)
+                : VideoPlayerController.networkUrl(privateVideo),
           ),
         };
         await player.initialize();
@@ -367,6 +410,10 @@ class MediaPlayback extends Notifier<MediaPlaybackState> {
                 ? player.controller.value.duration
                 : null,
           );
+        } else if (privateAudio != null && player is _VoicePlayback) {
+          final duration = await player.audio.getDuration();
+          if (!_isCurrent(generation)) return;
+          state = state.withChanges(actualDuration: duration);
         }
         if (autoPlay) await player.play();
         if (player is _VoicePlayback && _rate != 1) {
@@ -567,17 +614,17 @@ abstract interface class _PlaybackDevice {
 }
 
 class _VoicePlayback implements _PlaybackDevice {
-  _VoicePlayback(this.audio, this.path);
+  _VoicePlayback(this.audio, this.source);
 
   final AudioPlayer audio;
-  final String path;
+  final Source source;
   StreamSubscription<Duration>? _position;
   StreamSubscription<void>? _completed;
 
   @override
   Future<void> initialize() async {
     await audio.setReleaseMode(ReleaseMode.stop);
-    await audio.setSource(DeviceFileSource(path, mimeType: 'audio/mp4'));
+    await audio.setSource(source);
   }
 
   @override
