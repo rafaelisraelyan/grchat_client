@@ -1314,6 +1314,8 @@ class ChatViewState extends ConsumerState<ChatView>
     }
     final code = error is GrchatException ? error.code : null;
     final notice = switch (code) {
+      'QUOTE_UNAVAILABLE' =>
+        'Сервер не поддерживает выделенные цитаты. Черновик сохранён.',
       'BATCH_NOT_SAVED' =>
         'Не удалось сохранить операцию на этом устройстве. Проверьте историю.',
       'OPERATION_LIMIT' =>
@@ -1438,6 +1440,8 @@ class ChatViewState extends ConsumerState<ChatView>
           'Локальная запись уже обработана. Проверьте историю.',
         'OPERATION_OFFLINE' =>
           'Дождитесь подключения к серверу с поддержкой подтверждений.',
+        'QUOTE_UNAVAILABLE' =>
+          'Для повтора нужен сервер с поддержкой выделенных цитат.',
         _ => 'Подтверждение пока недоступно. Запись сохранена для повтора.',
       });
     } finally {

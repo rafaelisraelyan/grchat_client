@@ -28,6 +28,7 @@ void main() {
     final pong = await demo.request('ping');
     for (final flag in [
       'message_reply_v',
+      'message_quote_v',
       'message_reaction_v',
       'message_forward_v',
       'message_pins_v',

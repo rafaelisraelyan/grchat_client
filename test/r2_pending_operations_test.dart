@@ -19,6 +19,7 @@ class _Peer extends GrchatConnection {
   String? quote;
   String? fileId;
   bool lose = false;
+  bool supportQuote = true;
   String? error;
 
   @override
@@ -29,6 +30,12 @@ class _Peer extends GrchatConnection {
   }) async {
     calls.add(type);
     switch (type) {
+      case 'ping':
+        return {
+          'type': 'pong',
+          'message_reply_v': 1,
+          if (supportQuote) 'message_quote_v': 1,
+        };
       case 'file_offer':
         return {'type': 'file_offered', 'file_id': 'existing-file'};
       case 'file_chunk':
@@ -79,6 +86,14 @@ void main() {
       expect('$k ${prefs.get(k)}', isNot(contains('selected part')));
     }
     peer.lose = false;
+    peer.supportQuote = false;
+    final beforeRetry = peer.calls.length;
+    await expectLater(
+      send('first', 'selected part'),
+      throwsA(isA<GrchatException>()),
+    );
+    expect(peer.calls.skip(beforeRetry), ['ping']);
+    peer.supportQuote = true;
     await send('different', 'different part');
     expect(peer.requestId, 'different');
     await send('plain', null);

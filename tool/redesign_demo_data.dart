@@ -325,6 +325,7 @@ class DemoConnection extends GrchatConnection {
           'social_v': 1,
           'content_search_v': 1,
           'message_reply_v': 1,
+          'message_quote_v': 1,
           'message_reaction_v': 1,
           'message_forward_v': 1,
           'forward_attribution_v': 1,

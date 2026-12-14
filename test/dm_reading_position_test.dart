@@ -102,7 +102,9 @@ Future<_History> _open(WidgetTester tester) async {
         connectionProvider.overrideWithValue(connection),
         sessionProvider.overrideWith(_Account.new),
         homeStateProvider.overrideWith(_History.new),
-        messageFeaturesProvider.overrideWith((_) async => {'message_reply_v'}),
+        messageFeaturesProvider.overrideWith(
+          (_) async => {'message_reply_v', 'message_quote_v'},
+        ),
       ],
       child: MaterialApp(
         theme: grchatDark,

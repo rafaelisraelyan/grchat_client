@@ -175,6 +175,16 @@ extension MessageOperations on ChatRepository {
       throw ArgumentError('Legacy compatibility is limited to plain messages');
     }
     final generation = _conn.socketGeneration;
+    if (quote != null) {
+      // Recheck on the actual socket, including after a pending send resumes.
+      final pong = await _conn.request('ping');
+      if (generation != _conn.socketGeneration ||
+          pong['type'] != 'pong' ||
+          pong['message_reply_v'] != 1 ||
+          pong['message_quote_v'] != 1) {
+        throw GrchatException('QUOTE_UNAVAILABLE');
+      }
+    }
     Future<Map<String, dynamic>> send(String id) {
       if (_conn.socketGeneration != generation) {
         throw GrchatException('OPERATION_PENDING');

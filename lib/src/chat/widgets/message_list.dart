@@ -570,6 +570,7 @@ class _MessageRowState extends ConsumerState<_MessageRow> {
                           child: _TextLine(
                             message: m,
                             onSelection: (text) => _selected = text,
+                            allowQuote: _enabled('message_quote_v'),
                             onReply: _enabled('message_reply_v')
                                 ? _reply
                                 : null,
@@ -830,11 +831,13 @@ class _MessageRowState extends ConsumerState<_MessageRow> {
 class _TextLine extends StatefulWidget {
   const _TextLine({
     required this.message,
+    required this.allowQuote,
     required this.onSelection,
     this.onReply,
   });
   final ValueChanged<String> onSelection;
   final ValueChanged<String?>? onReply;
+  final bool allowQuote;
   final Message message;
 
   @override
@@ -871,6 +874,7 @@ class _TextLineState extends State<_TextLine> {
   void didUpdateWidget(_TextLine oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.message.text != widget.message.text ||
+        (oldWidget.allowQuote && !widget.allowQuote) ||
         (oldWidget.onReply != null && widget.onReply == null)) {
       _selection = null;
       widget.onSelection('');
@@ -919,7 +923,10 @@ class _TextLineState extends State<_TextLine> {
     widget.onSelection(value);
     _selection = range;
     _hide();
-    if (widget.onReply == null || value.trim().isEmpty || value.length > 1024) {
+    if (!widget.allowQuote ||
+        widget.onReply == null ||
+        value.trim().isEmpty ||
+        value.length > 1024) {
       return;
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
