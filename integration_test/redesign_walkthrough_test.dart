@@ -1159,6 +1159,16 @@ class AtlasEvidence {
         if (button)
           'states': {
             'hit_testable': entry.value.hitTestable().evaluate().isNotEmpty,
+            if (entry.key == 'timeline.center')
+              'enabled': find
+                  .descendant(
+                    of: entry.value,
+                    matching: find.byWidgetPredicate(
+                      (w) => w is GestureDetector && w.onTap != null,
+                    ),
+                  )
+                  .evaluate()
+                  .isNotEmpty,
           },
         if (render is RenderParagraph)
           'text_overflow': render.didExceedMaxLines,
