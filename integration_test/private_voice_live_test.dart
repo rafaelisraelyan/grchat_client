@@ -4,6 +4,11 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter/foundation.dart' show kDebugMode;
+import 'package:camera_platform_interface/camera_platform_interface.dart';
+import 'package:camera_windows/camera_windows.dart';
+import 'package:grchat_client/src/call/camera_lock.dart';
+import 'package:grchat_client/src/call/call_state.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:livekit_client/livekit_client.dart' as lk;
@@ -17,6 +22,10 @@ import 'package:grchat_client/src/voice/voice_state.dart';
 import 'media_fixture.dart';
 
 const _fixtureRoot = String.fromEnvironment('GRCHAT_FEATURE_FIXTURE');
+const _localHardware =
+    kDebugMode &&
+    bool.fromEnvironment('GRCHAT_R3_LOOPBACK') &&
+    bool.fromEnvironment('GRCHAT_R32_LOCAL_HARDWARE');
 const _reconnectFixture = bool.fromEnvironment(
   'GRCHAT_VOICE_RECONNECT_FIXTURE',
 );
@@ -33,6 +42,59 @@ class _FixtureTrust extends HttpOverrides {
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+
+  test(
+    'R3.2 capture preview hands off to a call and back after peer hangup',
+    () async {
+      final fixture = jsonDecode(
+        await File('$_fixtureRoot/ready.json').readAsString(),
+      ) as Map<String, dynamic>;
+      final ports = fixture['ports'] as Map<String, dynamic>;
+      final suffix = Random.secure().nextInt(0xffffff).toRadixString(16);
+      final peer = 'camera_b_$suffix';
+      final a = await openMediaFixtureAccount(
+        fixture,
+        ports['A'] as int,
+        'camera_a_$suffix',
+      );
+      addTearDown(a.dispose);
+      final b = await openMediaFixtureAccount(fixture, ports['B'] as int, peer);
+      addTearDown(b.dispose);
+      final sender = a.read(callStateProvider.notifier)..ensureListening();
+      final receiver = b.read(callStateProvider.notifier)..ensureListening();
+      addTearDown(sender.hangup);
+      addTearDown(receiver.hangup);
+
+      // Exercise camera_windows with the note's preview settings only.
+      // Recording is intentionally never started, including temporary MP4s.
+      await _preview('before-call');
+      await sender.startCall(peerNick: peer, video: true);
+      await _waitUntil(
+        'incoming video',
+        () => b.read(callStateProvider)?.video == true,
+      );
+      receiver.toggleRingCamera();
+      await receiver.acceptIncoming();
+      await _waitUntil(
+        'active',
+        () => b.read(callStateProvider)?.phase == CallPhase.active,
+      );
+      await _inboundVideo(receiver, 'initial');
+      await sender.toggleCamera();
+      expect(a.read(callStateProvider)?.cameraOff, isTrue);
+      await sender.toggleCamera();
+      expect(a.read(callStateProvider)?.cameraOff, isFalse);
+      await _inboundVideo(receiver, 'after-off-on');
+      await receiver.hangup();
+      await _waitUntil(
+        'remote hangup',
+        () => a.read(callStateProvider) == null,
+      );
+      await _preview('after-hangup');
+    },
+    skip: !Platform.isWindows || _fixtureRoot.isEmpty || !_localHardware,
+    timeout: const Timeout(Duration(minutes: 2)),
+  );
 
   test(
     'R3.1 production coordinator rooms recover and leave after active revoke',
@@ -110,6 +172,23 @@ void main() {
         ),
       );
 
+      Future<void> publishMicrophone() async {
+        await memberState.toggleMute();
+        await _waitUntil(
+          'both production sessions observe the live microphone',
+          () =>
+              member.read(voiceSessionProvider)?.muted == false &&
+              owner
+                      .read(voiceSessionProvider)
+                      ?.peers
+                      .any((p) => p.id == userId && !p.muted) ==
+                  true,
+        );
+        // ignore: avoid_print
+        print('R32 LIVEKIT both production sessions observe microphone on');
+      }
+
+      if (_localHardware) await publishMicrophone();
       await ownerState.serverMute(
         channelId: channelId,
         userId: userId,
@@ -117,7 +196,9 @@ void main() {
       );
       await _waitUntil(
         'member observes moderator microphone lock',
-        () => member.read(voiceSessionProvider)?.serverMutedMe == true,
+        () =>
+            member.read(voiceSessionProvider)?.serverMutedMe == true &&
+            member.read(voiceSessionProvider)?.muted == true,
       );
       await expectLater(
         memberState.toggleMute(),
@@ -180,6 +261,7 @@ void main() {
         'VOICE-R31 signaling socket changed; room, roster and muted state recovered',
       );
 
+      if (_localHardware) await publishMicrophone();
       final changed = await _ok(owner, 'community_voice_acl_set', {
         'community_id': communityId,
         'channel_id': channelId,
@@ -297,6 +379,36 @@ void main() {
         'observer sees published microphone',
         () => participant()!.audioTrackPublications.any((p) => !p.muted),
       );
+      if (_localHardware) {
+        int previous = 0;
+        var increasing = false;
+        for (var i = 0; i < 30; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 200));
+          final track =
+              participant()?.audioTrackPublications.firstOrNull?.track;
+          final reports = await track?.receiver?.getStats();
+          final packets =
+              reports
+                  ?.where((r) => r.type == 'inbound-rtp')
+                  .fold<int>(
+                    0,
+                    (value, r) =>
+                        value +
+                        ((r.values['packetsReceived'] as num?)?.toInt() ?? 0),
+                  ) ??
+              0;
+          if (previous > 0 && packets > previous) {
+            increasing = true;
+            // ignore: avoid_print
+            print(
+              'R32 LIVEKIT microphone inbound packets $previous -> $packets',
+            );
+            break;
+          }
+          previous = packets;
+        }
+        expect(increasing, isTrue);
+      }
       await session.toggleMute();
       await _waitUntil(
         'observer sees microphone muted again',
@@ -401,6 +513,65 @@ void main() {
     skip: !Platform.isWindows || _fixtureRoot.isEmpty,
     timeout: const Timeout(Duration(minutes: 2)),
   );
+}
+
+Future<void> _preview(String phase) async {
+  final platform = CameraWindows();
+  final cameras = await platform.availableCameras();
+  expect(cameras, isNotEmpty);
+  expect(CameraLock.acquire(), isTrue);
+  int? handle;
+  try {
+    handle = await platform.createCameraWithSettings(
+      cameras.first,
+      const MediaSettings(
+        resolutionPreset: ResolutionPreset.medium,
+        enableAudio: false,
+        fps: 30,
+      ),
+    );
+    final size = platform.onCameraInitialized(handle).first;
+    final init = platform.initializeCamera(handle);
+    final (event, _) = await (
+      size,
+      init,
+    ).wait.timeout(const Duration(seconds: 15));
+    expect(event.previewWidth, greaterThan(0));
+    expect(event.previewHeight, greaterThan(0));
+    // ignore: avoid_print
+    print(
+      'R32 CAMERA $phase preview ${event.previewWidth}x${event.previewHeight} inputs=${cameras.length}',
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+  } finally {
+    if (handle != null) {
+      await platform.dispose(handle).timeout(const Duration(seconds: 15));
+    }
+    CameraLock.release();
+    // ignore: avoid_print
+    print('R32 CAMERA $phase disposed and unlocked');
+  }
+}
+
+Future<void> _inboundVideo(CallState receiver, String phase) async {
+  final inbound = RegExp(
+    r'^RTP in: audio=(\d+)B/\d+p video=(\d+)B/',
+    multiLine: true,
+  );
+  var previous = 0;
+  for (var i = 0; i < 30; i++) {
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+    final sample = inbound.firstMatch(await receiver.diagnosticsSummary());
+    if (sample == null) continue;
+    final video = int.parse(sample[2]!);
+    if (previous > 0 && video > previous) {
+      // ignore: avoid_print
+      print('R32 CAMERA $phase inbound video bytes $previous -> $video');
+      return;
+    }
+    previous = video;
+  }
+  fail('No increasing inbound video counter after $phase');
 }
 
 Future<void> _waitUntil(String reason, bool Function() condition) async {

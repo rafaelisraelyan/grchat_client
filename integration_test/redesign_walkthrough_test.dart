@@ -1,5 +1,6 @@
 import 'package:grchat_client/src/chat/workspace_folders.dart';
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
@@ -123,7 +124,14 @@ void main() {
     expect(find.text('Экспедиция'), findsWidgets);
     await capture.save('community', 'dark');
     if (const bool.fromEnvironment('GRCHAT_R32_INTERACTIONS')) {
-      await _r32Interactions(tester, capture, container);
+      if (const bool.fromEnvironment('GRCHAT_R32_RECORD')) {
+        await _recordWorkspace(
+          capture,
+          () => _r32Interactions(tester, capture, container),
+        );
+      } else {
+        await _r32Interactions(tester, capture, container);
+      }
       return;
     }
     if (const bool.fromEnvironment('GRCHAT_ATLAS34')) {
@@ -567,6 +575,55 @@ void main() {
     await _settle(tester);
     expect(tester.takeException(), isNull);
   });
+}
+
+// Capture the Flutter layer exclusively. PrintWindow can return blank frames
+// for the embedded Windows surface. Record elapsed times, with no interpolation.
+Future<void> _recordWorkspace(
+  AtlasEvidence capture,
+  Future<void> Function() run,
+) async {
+  final dir = Directory('${capture.output}/recording')..createSync();
+  final layer =
+      capture.boundary.currentContext!.findRenderObject()!
+          as RenderRepaintBoundary;
+  final clock = Stopwatch()..start();
+  final times = <int>[];
+  Future<void>? pending;
+  Future<void> frame() async {
+    final time = clock.elapsedMilliseconds;
+    final image = await layer.toImage();
+    try {
+      final data = await image.toByteData(format: ui.ImageByteFormat.png);
+      await File('${dir.path}/f${times.length}.png')
+          .writeAsBytes(data!.buffer.asUint8List());
+      times.add(time);
+    } finally {
+      image.dispose();
+    }
+  }
+
+  final timer = Timer.periodic(const Duration(milliseconds: 75), (_) {
+    if (pending == null && layer.attached && !layer.debugNeedsPaint) {
+      pending = frame().whenComplete(() => pending = null);
+    }
+  });
+  try {
+    await run();
+  } finally {
+    timer.cancel();
+    await pending;
+    final index = StringBuffer('ffconcat version 1.0\n');
+    for (var i = 0; i < times.length; i++) {
+      final next = i + 1 == times.length
+          ? clock.elapsedMilliseconds
+          : times[i + 1];
+      index.writeln('file f$i.png');
+      index.writeln('duration ${(next - times[i]) / 1000}');
+    }
+    await File('${dir.path}/timing.ffconcat').writeAsString(index.toString());
+  }
+  expect(times.length, greaterThan(20));
 }
 
 Future<void> _r32Interactions(
