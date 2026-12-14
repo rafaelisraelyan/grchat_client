@@ -11,6 +11,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart' as rtc;
 import 'package:grchat_client/src/secure/secure_call.dart';
 
 import 'r32_secure_transport_test.dart' show gather;
+import 'synthetic_rtp.dart';
 
 import 'package:integration_test/integration_test.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
@@ -18,6 +19,7 @@ import 'package:grchat_client/src/app/providers.dart';
 import 'package:grchat_client/src/app/theme.dart';
 import 'package:grchat_client/src/auth/auth_repository.dart';
 import 'package:grchat_client/src/chat/home_state.dart';
+import 'package:grchat_client/src/chat/chat_repository.dart';
 import 'package:grchat_client/src/chat/file_api.dart'
     show MediaTransferCancellation;
 import 'package:grchat_client/src/secure/secure_media.dart';
@@ -487,9 +489,11 @@ void main() {
         return signal!.sdp!;
       }
 
+      const withRtp = bool.fromEnvironment('GRCHAT_R32_SYNTHETIC_RTP');
+      final synthetic = withRtp ? SyntheticRtp() : null;
       try {
         final local = await peer();
-        final remote = await peer();
+        final remote = synthetic == null ? await peer() : null;
         for (final kind in [
           rtc.RTCRtpMediaType.RTCRtpMediaTypeAudio,
           rtc.RTCRtpMediaType.RTCRtpMediaTypeVideo,
@@ -497,7 +501,9 @@ void main() {
           await local.addTransceiver(
             kind: kind,
             init: rtc.RTCRtpTransceiverInit(
-              direction: rtc.TransceiverDirection.SendRecv,
+              direction: withRtp
+                  ? rtc.TransceiverDirection.RecvOnly
+                  : rtc.TransceiverDirection.SendRecv,
             ),
           );
         }
@@ -509,22 +515,31 @@ void main() {
           'offer',
           await gather(local, await local.createOffer({})),
         );
-        await remote.setRemoteDescription(
-          rtc.RTCSessionDescription(offer, 'offer'),
-        );
+        final String remoteAnswer;
+        if (remote != null) {
+          await remote.setRemoteDescription(
+            rtc.RTCSessionDescription(offer, 'offer'),
+          );
+          remoteAnswer = await gather(remote, await remote.createAnswer({}));
+        } else {
+          remoteAnswer = await synthetic!.answer(offer);
+          expect(SecureSignal.supportsSdp(remoteAnswer), isTrue);
+        }
         final answer = await pass(
           linkB,
           linkA,
           secondDir,
           firstDir,
           'answer',
-          await gather(remote, await remote.createAnswer({})),
+          remoteAnswer,
         );
         await local.setRemoteDescription(
           rtc.RTCSessionDescription(answer, 'answer'),
         );
         await Future.wait(connected).timeout(const Duration(seconds: 15));
+        await synthetic?.check(local);
       } finally {
+        await synthetic?.close();
         for (final pc in pcs) {
           await pc.close();
           await pc.dispose();
@@ -571,5 +586,29 @@ void main() {
       }
     });
     expect(cleartext, isFalse);
+    // The ordinary channel is empty through revocation. Exercise it separately
+    // with an unrelated fixture message, never a copy from the private archive.
+    final other = second.read(chatRepositoryProvider);
+    expect(await repo.historyDm(dmId), isEmpty);
+    await repo.sendDm(dmId, 'Тропа через мост 🗺 до станции');
+    final source = (await other.historyDm(dmId)).single;
+    await other.messageAction(
+      'message_send',
+      dmId: dmId,
+      requestId: newClientRequestId(),
+      text: 'Принято',
+      origin: source.id,
+      quote: 'мост 🗺',
+    );
+    final received = (await repo.historyDm(dmId)).last.action;
+    expect(received.selectedQuote, isTrue);
+    expect(received.quoteText, 'мост 🗺');
+    await repo.editMessage(source.id, 'Маршрут обновлён');
+    final edited = (await other.historyDm(dmId)).last.action;
+    expect(edited.selectedQuote, isFalse);
+    expect(edited.quoteText, 'Маршрут обновлён');
+    await repo.deleteMessage(source.id);
+    expect((await other.historyDm(dmId)).last.action.unavailable, isTrue);
+    debugPrint('A03 TLS two profiles: selected, edited, unavailable');
   }, timeout: const Timeout(Duration(minutes: 6)));
 }

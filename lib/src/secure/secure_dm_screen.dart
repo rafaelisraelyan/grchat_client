@@ -212,8 +212,9 @@ class _SessionState extends State<_Session> with WidgetsBindingObserver {
           _verify.clear();
         }
         setState(() => _busy = false);
-        if (succeeded && atEnd && dm.messages.lastOrNull?.id != before?.id)
+        if (succeeded && atEnd && dm.messages.lastOrNull?.id != before?.id) {
           _toEnd();
+        }
       }
     }
   }
