@@ -328,20 +328,28 @@ final messageFeaturesProvider = FutureProvider<Set<String>>((ref) async {
   }
 });
 
-final replyingMessageProvider = NotifierProvider<ReplyingMessage, Message?>(
+class ReplyDraft {
+  const ReplyDraft(this.message, this.quote);
+  final Message message;
+  final String? quote;
+  String get id => message.id;
+}
+
+final replyingMessageProvider = NotifierProvider<ReplyingMessage, ReplyDraft?>(
   ReplyingMessage.new,
 );
 
-class ReplyingMessage extends Notifier<Message?> {
+class ReplyingMessage extends Notifier<ReplyDraft?> {
   @override
-  Message? build() {
+  ReplyDraft? build() {
     ref.watch(sessionProvider);
     ref.watch(homeStateProvider.select((s) => s.scope?.key));
     ref.watch(editingMessageProvider);
     return null;
   }
 
-  void begin(Message message) => state = message;
+  void begin(Message message, {String? quote}) =>
+      state = ReplyDraft(message, quote);
   void clear() => state = null;
 }
 
@@ -1507,6 +1515,21 @@ class HomeState extends Notifier<HomeData> {
               )
               .toList(),
         );
+        final draft = ref.read(replyingMessageProvider);
+        if (draft != null && draft.id == ev['message_id']) {
+          final current = state.messages
+              .where((m) => m.id == draft.id)
+              .firstOrNull;
+          if (current != null) {
+            // Do not turn a selected quote into a full reply without consent.
+            final reply = ref.read(replyingMessageProvider.notifier);
+            if (draft.quote != null && !current.text.contains(draft.quote!)) {
+              reply.clear();
+            } else {
+              reply.begin(current, quote: draft.quote);
+            }
+          }
+        }
       case 'message_deleted':
         _syncAfterPush(ev);
         final deletedId = ev['message_id']?.toString();

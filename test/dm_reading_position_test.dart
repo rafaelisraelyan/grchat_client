@@ -1,4 +1,7 @@
 import 'dart:async';
+import 'dart:ui' show PointerDeviceKind;
+
+import 'package:flutter/services.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -35,6 +38,12 @@ class _History extends HomeState {
     );
   }
 
+  void unread(String id) {
+    final key = state.scope!.key;
+    firstUnread[key] = id;
+    state = state.copyWith(unread: {key: 5});
+  }
+
   void append(Message message) =>
       state = state.copyWith(messages: [...state.messages, message]);
 
@@ -50,7 +59,9 @@ class _History extends HomeState {
     olderPage = null;
     loads++;
     state = state.copyWith(loadingOlder: true);
+    final selected = state.scope;
     final messages = await page.future;
+    if (selected != state.scope) return 0;
     state = state.copyWith(
       messages: [...messages, ...state.messages],
       hasMore: false,
@@ -91,6 +102,7 @@ Future<_History> _open(WidgetTester tester) async {
         connectionProvider.overrideWithValue(connection),
         sessionProvider.overrideWith(_Account.new),
         homeStateProvider.overrideWith(_History.new),
+        messageFeaturesProvider.overrideWith((_) async => {'message_reply_v'}),
       ],
       child: MaterialApp(
         theme: grchatDark,
@@ -146,6 +158,159 @@ void _expectPosition(
 }
 
 void main() {
+  testWidgets(
+    'A01 seeks the first unread row, keeps geometry and waits for read evidence',
+    (tester) async {
+      final history = await _open(tester);
+      final viewport = tester.getRect(_list());
+      final page = Completer<List<Message>>();
+      history.setPaging(page);
+      history.unread('m--4');
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('history.navigator')));
+      await tester.pump();
+      expect(history.loads, 1);
+      page.complete(List.generate(24, (index) => _message(index - 24)));
+      await tester.pumpAndSettle();
+      expect(tester.getRect(_list()), viewport);
+      expect(find.byType(Dialog), findsNothing);
+      final row = find.byKey(const ValueKey('m--4'));
+      expect(viewport.contains(tester.getCenter(row)), isTrue);
+      expect(find.text('5'), findsOneWidget);
+      final highlight = find
+          .ancestor(of: row, matching: find.byType(AnimatedContainer))
+          .first;
+      double opacity() =>
+          (tester.widget<AnimatedContainer>(highlight).decoration!
+                  as BoxDecoration)
+              .color!
+              .a;
+      expect(opacity(), greaterThan(0));
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pumpAndSettle();
+      expect(opacity(), 0);
+    },
+  );
+
+  testWidgets('A01 ignores completion after switching conversations', (
+    tester,
+  ) async {
+    final history = await _open(tester);
+    final page = Completer<List<Message>>();
+    history.setPaging(page);
+    history.unread('m--4');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('history.navigator')));
+    await tester.pump();
+    history.select('other', _recent());
+    await tester.pumpAndSettle();
+    final offset = _position(tester).pixels;
+    page.complete([_message(-4)]);
+    await tester.pumpAndSettle();
+    expect(_position(tester).pixels, offset);
+    expect(find.byType(Dialog), findsNothing);
+  });
+
+  testWidgets(
+    'A02 mouse double-click on blank row space replies, not on a word',
+    (tester) async {
+      final history = await _open(tester);
+      final item = Message.fromJson({
+        'message_id': 'short',
+        'text': 'Короче',
+        'author_id': 'u',
+        'author_nick': 'Анна',
+        'dm_id': 'history',
+      });
+      history.select('history', [item]);
+      await tester.pumpAndSettle();
+      final box = tester.getRect(find.byType(SelectableText));
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: box.center);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('actions.reply')), findsOneWidget);
+      expect(find.byKey(const ValueKey('actions.forward')), findsNothing);
+      Future<void> doubleClick(Offset p) async {
+        await mouse.down(p);
+        await mouse.up();
+        await tester.pump(const Duration(milliseconds: 100));
+        await mouse.down(p);
+        await mouse.up();
+        await tester.pumpAndSettle();
+      }
+
+      await doubleClick(box.centerLeft + const Offset(5, 0));
+      expect(find.text('Ответ · Анна'), findsNothing);
+      expect(find.text('Цитировать'), findsOneWidget);
+      await doubleClick(box.centerRight - const Offset(24, 0));
+      expect(find.text('Ответ · Анна'), findsOneWidget);
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).focusNode!.hasFocus,
+        isTrue,
+      );
+      await mouse.removePointer();
+    },
+  );
+
+  testWidgets('A03 quote follows the selection, cancel retains typed draft', (
+    tester,
+  ) async {
+    await _open(tester);
+    final field = find.byType(TextField);
+    await tester.enterText(field, 'черновик');
+    final line = find.byType(SelectableText).last;
+    final start = tester.getTopLeft(line) + const Offset(1, 8);
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: start);
+    await mouse.down(start);
+    await mouse.moveBy(const Offset(85, 0));
+    await mouse.up();
+    await tester.pumpAndSettle();
+    final quote = find.byKey(const ValueKey('selection.quote'));
+    expect(quote, findsOneWidget);
+    expect((tester.getCenter(quote) - start).distance, lessThan(150));
+    await tester.tap(quote);
+    await tester.pumpAndSettle();
+    expect(find.text('Цитата · Собеседник'), findsOneWidget);
+    final c = ProviderScope.containerOf(tester.element(find.byType(ChatView)));
+    final draft = c.read(replyingMessageProvider)!;
+    expect(draft.quote, isNotEmpty);
+    expect(draft.message.text, startsWith(draft.quote!));
+    expect(draft.quote, isNot(draft.message.text));
+    expect(tester.widget<TextField>(field).focusNode!.hasFocus, isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(c.read(replyingMessageProvider), isNull);
+    expect(tester.widget<TextField>(field).controller!.text, 'черновик');
+    await mouse.removePointer();
+  });
+
+  testWidgets('A03 tapping a delivered quote restores original in place', (
+    tester,
+  ) async {
+    final history = await _open(tester);
+    history.append(
+      _message(36).withAction(
+        const MessageActionState(
+          replyTo: 'm-2',
+          quoteText: 'Сообщение',
+          quoteAuthor: 'Собеседник',
+          selectedQuote: true,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.format_quote_rounded));
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .getRect(_list())
+          .contains(tester.getCenter(find.byKey(const ValueKey('m-2')))),
+      isTrue,
+    );
+    expect(find.byType(Dialog), findsNothing);
+  });
+
   testWidgets('DM-01 stays on the visible message for remote appends', (
     tester,
   ) async {

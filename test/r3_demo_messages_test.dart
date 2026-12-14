@@ -38,6 +38,30 @@ void main() {
     }
   });
 
+  test('A03 selected quote round trips via push and history, edit and delete invalidate it', () async {
+    await chat.sendDm('lena', 'Начало строки 🗺 конец');
+    final original = (await chat.historyDm('lena')).last;
+    final event = demo.pushes.first;
+    await chat.messageAction(
+      'message_send',
+      origin: original.id,
+      dmId: 'lena',
+      text: 'Ответ',
+      quote: 'строки 🗺',
+      requestId: 'selected',
+    );
+    final incoming = Message.fromJson(await event);
+    expect(incoming.action.selectedQuote, isTrue);
+    expect(incoming.action.quoteText, 'строки 🗺');
+    expect((await chat.historyDm('lena')).last.action.quoteText, 'строки 🗺');
+    await chat.editMessage(original.id, 'Новое тело');
+    final updated = (await chat.historyDm('lena')).last.action;
+    expect(updated.selectedQuote, isFalse);
+    expect(updated.quoteText, 'Новое тело');
+    await chat.deleteMessage(original.id);
+    expect((await chat.historyDm('lena')).last.action.unavailable, isTrue);
+  });
+
   test('viewer context and forwards keep the demo attachment', () async {
     final files = FileApi(demo, session);
     final bytes = Uint8List.fromList([65, 66, 67]);

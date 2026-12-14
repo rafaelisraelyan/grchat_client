@@ -72,11 +72,21 @@ class PendingOperations {
     PendingScope scope,
     String action,
     String? origin,
-    String? text,
-  ) {
+    String? text, {
+    String? quote,
+  }) {
     final (endpoint, account, channel, dm) = scope;
     // Keep the R3 fingerprint to recover existing request IDs.
-    return _hash([endpoint, account, action, channel, dm, origin, text]);
+    return _hash([
+      endpoint,
+      account,
+      action,
+      channel,
+      dm,
+      origin,
+      text,
+      ?quote,
+    ]);
   }
 
   Future<List<PendingOperation>> entries(PendingScope scope) => _access((rows) {
@@ -110,6 +120,7 @@ class PendingOperations {
     required String action,
     required String? origin,
     required String? text,
+    String? quote,
     required String proposed,
     required Future<Map<String, dynamic>> Function(String id) send,
     String? expected,
@@ -119,7 +130,7 @@ class PendingOperations {
       if (expected != null) throw GrchatException('OPERATION_MISSING');
       return send(proposed);
     }
-    final key = intentKey(scope, action, origin, text);
+    final key = intentKey(scope, action, origin, text, quote: quote);
     return _withIntent(key, () async {
       final (id, created) = await _access((rows) {
         final hasPrevious = rows.containsKey(key);

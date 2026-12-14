@@ -243,7 +243,8 @@ Future<void> showMessageContext(
 }
 
 class ReplyPreview extends ConsumerWidget {
-  const ReplyPreview(this.message, {super.key});
+  const ReplyPreview(this.message, {super.key, this.onOpenOriginal});
+  final ValueChanged<String>? onOpenOriginal;
   final Message message;
 
   @override
@@ -262,6 +263,8 @@ class ReplyPreview extends ConsumerWidget {
         child: InkWell(
           onTap: id == null || target == null
               ? null
+              : onOpenOriginal != null
+              ? () => onOpenOriginal!(id)
               : () => showMessageContext(
                   context,
                   ref,
@@ -273,7 +276,13 @@ class ReplyPreview extends ConsumerWidget {
             padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 10),
             child: Row(
               children: [
-                Icon(Icons.reply_rounded, size: 17, color: colors.accent),
+                Icon(
+                  message.action.selectedQuote
+                      ? Icons.format_quote_rounded
+                      : Icons.reply_rounded,
+                  size: 17,
+                  color: colors.accent,
+                ),
                 const SizedBox(width: 8),
                 Flexible(
                   child: Text.rich(

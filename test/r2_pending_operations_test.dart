@@ -16,6 +16,7 @@ class _Peer extends GrchatConnection {
   String get cacheEndpoint => 'loopback.invalid:100';
   final calls = <String>[];
   String? requestId;
+  String? quote;
   String? fileId;
   bool lose = false;
   String? error;
@@ -38,6 +39,7 @@ class _Peer extends GrchatConnection {
       case 'message_send':
       case 'message_forward':
         requestId = fields['request_id'];
+        quote = fields['quote_text'];
       default:
         throw StateError('unexpected $type');
     }
@@ -54,6 +56,38 @@ void main() {
     nick: 'name',
     token: 'session-secret',
   );
+  test('A03 receipt tracks selected text without persisting it and reuses matching ID', () async {
+    final peer = _Peer()..lose = true;
+    final repo = ChatRepository(peer, session);
+    Future<void> send(String id, String? quote) async {
+      await repo.messageAction(
+        'message_send',
+        requestId: id,
+        text: 'answer',
+        origin: 'source',
+        dmId: 'dm',
+        quote: quote,
+      );
+    }
+
+    await expectLater(
+      send('first', 'selected part'),
+      throwsA(isA<TimeoutException>()),
+    );
+    final prefs = await SharedPreferences.getInstance();
+    for (final k in prefs.getKeys()) {
+      expect('$k ${prefs.get(k)}', isNot(contains('selected part')));
+    }
+    peer.lose = false;
+    await send('different', 'different part');
+    expect(peer.requestId, 'different');
+    await send('plain', null);
+    expect(peer.requestId, 'plain');
+    await send('retry', 'selected part');
+    expect(peer.requestId, 'first');
+    expect(peer.quote, 'selected part');
+  });
+
   test(
     'legacy negotiation cannot bypass a pending ordinary text receipt',
     () async {

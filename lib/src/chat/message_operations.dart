@@ -128,11 +128,18 @@ extension MessageOperations on ChatRepository {
     String? channelId,
     String? dmId,
     String? replyTo,
+    String? quote,
   }) {
     final scope = _pendingScope(channelId, dmId);
     return scope == null
         ? null
-        : _pending.intentKey(scope, 'message_send', replyTo, text);
+        : _pending.intentKey(
+            scope,
+            'message_send',
+            replyTo,
+            text,
+            quote: quote,
+          );
   }
 
   Future<void> forgetPendingMessage(
@@ -152,10 +159,18 @@ extension MessageOperations on ChatRepository {
     String? dmId,
     String? text,
     String? origin,
+    String? quote,
     String? reaction,
     bool legacyPlainText = false,
     String? expectedPendingId,
   }) async {
+    if (quote != null &&
+        (action != 'message_send' ||
+            origin == null ||
+            quote.trim().isEmpty ||
+            quote.length > 1024)) {
+      throw ArgumentError('Invalid reply selection');
+    }
     if (legacyPlainText && (action != 'message_send' || origin != null)) {
       throw ArgumentError('Legacy compatibility is limited to plain messages');
     }
@@ -173,6 +188,7 @@ extension MessageOperations on ChatRepository {
           if (!legacyPlainText) 'request_id': id,
           if (action == 'message_send') ...{
             'reply_to_id': ?origin,
+            'quote_text': ?quote,
             'text': text,
           },
           if (action == 'message_react') ...{
@@ -191,6 +207,7 @@ extension MessageOperations on ChatRepository {
             action: action,
             origin: origin,
             text: text,
+            quote: quote,
             proposed: requestId,
             legacy: legacyPlainText,
             send: send,

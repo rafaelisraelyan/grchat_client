@@ -247,6 +247,7 @@ class MessageActionState {
     this.replyTo,
     this.quoteAuthor,
     this.quoteText,
+    this.selectedQuote = false,
     this.unavailable = false,
     this.forwarded = false,
     this.origin,
@@ -256,7 +257,7 @@ class MessageActionState {
   });
 
   final String? replyTo, quoteAuthor, quoteText, mine;
-  final bool unavailable, forwarded;
+  final bool unavailable, forwarded, selectedQuote;
   final ForwardOrigin? origin;
   final int version;
   final Map<String, int> counts;
@@ -267,6 +268,7 @@ class MessageActionState {
       replyTo: j['reply_to_id'] as String?,
       quoteAuthor: quote?['author_nick'] as String?,
       quoteText: quote?['text'] as String?,
+      selectedQuote: quote?['selected'] == true,
       unavailable: j['reply_unavailable'] == true,
       forwarded: j['forwarded'] == true,
       origin: j['forwarded'] == true
@@ -284,6 +286,7 @@ class MessageActionState {
     replyTo: replyTo,
     quoteAuthor: quoteAuthor,
     quoteText: quoteText,
+    selectedQuote: selectedQuote,
     unavailable: unavailable,
     forwarded: forwarded,
     version: version,
@@ -310,6 +313,7 @@ class MessageActionState {
       replyTo: replyTo,
       quoteAuthor: quoteAuthor,
       quoteText: quoteText,
+      selectedQuote: selectedQuote,
       unavailable: unavailable,
       forwarded: forwarded,
       origin: origin,

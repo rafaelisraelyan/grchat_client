@@ -2,7 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/services.dart';
 import 'package:flutter/gestures.dart'
-    show kSecondaryMouseButton, PointerDeviceKind;
+    show kPrimaryMouseButton, kSecondaryMouseButton, PointerDeviceKind;
 
 import 'dialogs.dart';
 
@@ -150,8 +150,10 @@ class MessageList extends StatefulWidget {
     required this.messages,
     required this.myId,
     this.controller,
+    this.onOpenOriginal,
   });
 
+  final ValueChanged<String>? onOpenOriginal;
   final List<Message> messages;
   final String myId;
   final ScrollController? controller;
@@ -161,6 +163,25 @@ class MessageList extends StatefulWidget {
 }
 
 class MessageListState extends State<MessageList> {
+  final _highlight = ValueNotifier<String?>(null);
+  Timer? _timer;
+
+  void highlight(String id) {
+    _timer?.cancel();
+    _highlight.value = id;
+    _timer = Timer(
+      const Duration(milliseconds: 1300),
+      () => _highlight.value = null,
+    );
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    _highlight.dispose();
+    super.dispose();
+  }
+
   /// Reading is different from scroll restoration. Ignore clipped rows,
   /// except for a tall message whose end has actually been reached.
   Set<String> visibleForRead(ScrollPosition position) => {
@@ -279,6 +300,7 @@ class MessageGroup extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final list = context.findAncestorStateOfType<MessageListState>();
     final first = messages.first;
     final mine = first.authorId == myId;
     final c = GrchatColors.of(context);
@@ -324,14 +346,36 @@ class MessageGroup extends ConsumerWidget {
                 ),
                 const SizedBox(height: 1),
                 for (final m in messages)
-                  markMessageViewport(
-                    m.id,
-                    _MessageRow(key: ValueKey(m.id), message: m, mine: mine),
-                  ),
+                  markMessageViewport(m.id, _row(list, m, mine)),
               ],
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _row(MessageListState? list, Message m, bool mine) {
+    final row = _MessageRow(
+      key: ValueKey(m.id),
+      message: m,
+      mine: mine,
+      onOpenOriginal: list?.widget.onOpenOriginal,
+    );
+    if (list == null) return row;
+    return ValueListenableBuilder<String?>(
+      valueListenable: list._highlight,
+      child: row,
+      builder: (context, id, child) => AnimatedContainer(
+        duration: MediaQuery.disableAnimationsOf(context)
+            ? Duration.zero
+            : const Duration(milliseconds: 170),
+        decoration: BoxDecoration(
+          color: GrchatColors.of(context).accent
+              .withValues(alpha: id == m.id ? .15 : 0),
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: child,
       ),
     );
   }
@@ -403,7 +447,14 @@ class _ForwardLabel extends ConsumerWidget {
 }
 
 class _MessageRow extends ConsumerStatefulWidget {
-  const _MessageRow({super.key, required this.message, required this.mine});
+  const _MessageRow({
+    super.key,
+    required this.message,
+    required this.mine,
+    this.onOpenOriginal,
+  });
+
+  final ValueChanged<String>? onOpenOriginal;
 
   final Message message;
   final bool mine;
@@ -441,6 +492,15 @@ class _MessageRowState extends ConsumerState<_MessageRow> {
   Offset? _lastPoint;
   final _clickClock = Stopwatch();
   String _selected = '';
+
+  void _reply([String? quote]) {
+    if (!_enabled('message_reply_v')) return;
+    ref.read(editingMessageProvider.notifier).clear();
+    ref
+        .read(replyingMessageProvider.notifier)
+        .begin(widget.message, quote: quote);
+  }
+
   bool _focused = false;
 
   @override
@@ -499,7 +559,10 @@ class _MessageRowState extends ConsumerState<_MessageRow> {
                       if (m.action.replyTo != null || m.action.unavailable)
                         ConstrainedBox(
                           constraints: const BoxConstraints(maxWidth: 560),
-                          child: ReplyPreview(m),
+                          child: ReplyPreview(
+                            m,
+                            onOpenOriginal: widget.onOpenOriginal,
+                          ),
                         ),
                       if (m.text.isNotEmpty)
                         Padding(
@@ -507,6 +570,9 @@ class _MessageRowState extends ConsumerState<_MessageRow> {
                           child: _TextLine(
                             message: m,
                             onSelection: (text) => _selected = text,
+                            onReply: _enabled('message_reply_v')
+                                ? _reply
+                                : null,
                           ),
                         ),
                       for (final attachment in m.attachments)
@@ -582,12 +648,12 @@ class _MessageRowState extends ConsumerState<_MessageRow> {
                                 () => beginInlineEdit(context, m),
                                 key: 'actions.edit',
                               ),
-                            if (forward)
+                            if (_enabled('message_reply_v'))
                               _action(
-                                Icons.forward_rounded,
-                                'Переслать',
-                                () => showForwardCopy(context, m),
-                                key: 'actions.forward',
+                                Icons.reply_rounded,
+                                'Ответить',
+                                _reply,
+                                key: 'actions.reply',
                               ),
                             if (widget.mine)
                               _action(
@@ -717,8 +783,7 @@ class _MessageRowState extends ConsumerState<_MessageRow> {
           }
         }
       case 'reply':
-        ref.read(editingMessageProvider.notifier).clear();
-        ref.read(replyingMessageProvider.notifier).begin(m);
+        _reply();
       case 'pin':
         if (scopeKey != null) {
           await changeOrdinaryPin(context, ref, scopeKey, m.id, !pinned);
@@ -762,29 +827,220 @@ class _MessageRowState extends ConsumerState<_MessageRow> {
   }
 }
 
-class _TextLine extends ConsumerWidget {
-  const _TextLine({required this.message, required this.onSelection});
+class _TextLine extends StatefulWidget {
+  const _TextLine({
+    required this.message,
+    required this.onSelection,
+    this.onReply,
+  });
   final ValueChanged<String> onSelection;
-
+  final ValueChanged<String?>? onReply;
   final Message message;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final m = message;
+  State<_TextLine> createState() => _TextLineState();
+}
+
+class _TextLineState extends State<_TextLine> {
+  final _portal = OverlayPortalController();
+  final _focus = FocusNode();
+  ScrollPosition? _position;
+  Offset? _lastEmpty;
+  Duration? _lastUp;
+  Offset? _down;
+  TextSelection? _selection;
+  Rect _anchor = Rect.zero;
+
+  @override
+  void initState() {
+    super.initState();
+    _focus.addListener(_focusChanged);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_portal.isShowing) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _hide();
+      });
+    }
+  }
+
+  @override
+  void didUpdateWidget(_TextLine oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.message.text != widget.message.text ||
+        (oldWidget.onReply != null && widget.onReply == null)) {
+      _selection = null;
+      widget.onSelection('');
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _selection == null) _hide();
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _position?.removeListener(_hide);
+    _focus.dispose();
+    super.dispose();
+  }
+
+  void _focusChanged() {
+    if (!_focus.hasFocus) _hide();
+  }
+
+  void _hide() {
+    _position?.removeListener(_hide);
+    _position = null;
+    if (_portal.isShowing) _portal.hide();
+  }
+
+  RenderEditable? get _editable {
+    RenderEditable? result;
+    void visit(RenderObject child) {
+      if (child is RenderEditable) {
+        result = child;
+      } else if (result == null) {
+        child.visitChildren(visit);
+      }
+    }
+
+    context.findRenderObject()?.visitChildren(visit);
+    return result;
+  }
+
+  void _select(TextSelection range, SelectionChangedCause? cause) {
+    final text = widget.message.text;
+    final value = range.isValid && range.end <= text.length
+        ? range.textInside(text)
+        : '';
+    widget.onSelection(value);
+    _selection = range;
+    _hide();
+    if (widget.onReply == null || value.trim().isEmpty || value.length > 1024) {
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          !identical(_selection, range) ||
+          !_focus.hasFocus ||
+          ModalRoute.of(context)?.isCurrent != true) {
+        return;
+      }
+      final render = _editable;
+      if (render == null || !render.hasSize) return;
+      final boxes = render.getBoxesForSelection(range);
+      if (boxes.isEmpty) return;
+      final box = (range.extentOffset == range.end ? boxes.last : boxes.first)
+          .toRect();
+      _anchor = Rect.fromPoints(
+        render.localToGlobal(box.topLeft),
+        render.localToGlobal(box.bottomRight),
+      );
+      _position = Scrollable.maybeOf(context)?.position;
+      _position?.addListener(_hide);
+      _portal.show();
+    });
+  }
+
+  void _mouseDown(PointerDownEvent event) {
+    _down = null;
+    if (widget.onReply == null ||
+        event.kind != PointerDeviceKind.mouse ||
+        event.buttons != kPrimaryMouseButton) {
+      _hide();
+      _lastEmpty = null;
+      return;
+    }
+    final render = _editable;
+    if (render == null) return;
+    final local = render.globalToLocal(event.position);
+    final boxes = render.getBoxesForSelection(
+      TextSelection(baseOffset: 0, extentOffset: widget.message.text.length),
+    );
+    if (boxes.any((box) => box.toRect().inflate(2).contains(local))) {
+      _lastEmpty = null;
+      return;
+    }
+    _down = event.position;
+  }
+
+  void _mouseUp(PointerUpEvent event) {
+    if (_down == null || (event.position - _down!).distance > 4) return;
+    _down = null;
+    if (_lastEmpty != null &&
+        (event.position - _lastEmpty!).distance < 6 &&
+        event.timeStamp - _lastUp! <= const Duration(milliseconds: 350)) {
+      _lastEmpty = null;
+      _selection = null;
+      _hide();
+      widget.onReply?.call(null);
+    } else {
+      _lastEmpty = event.position;
+      _lastUp = event.timeStamp;
+    }
+  }
+
+  Widget _toolbar(BuildContext context) {
+    final range = _selection;
+    if (range == null || widget.onReply == null) return const SizedBox.shrink();
+    final colors = GrchatColors.of(context);
+    return TextSelectionToolbar(
+      anchorAbove: _anchor.topCenter,
+      anchorBelow: _anchor.bottomCenter,
+      toolbarBuilder: (_, child) => TextFieldTapRegion(
+        child: GrchatSurface(
+          color: colors.surfaceElevated,
+          depth: GrchatDepth.overlay,
+          radius: 12,
+          child: child,
+        ),
+      ),
+      children: [
+        TextButton.icon(
+          key: const ValueKey('selection.quote'),
+          style: TextButton.styleFrom(
+            foregroundColor: colors.accent,
+            minimumSize: const Size(0, 36),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          ),
+          onPressed: () {
+            if (_selection != range) return;
+            _hide();
+            widget.onReply?.call(range.textInside(widget.message.text));
+          },
+          icon: const Icon(Icons.format_quote_rounded, size: 18),
+          label: const Text('Цитировать'),
+        ),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final m = widget.message;
     final c = GrchatColors.of(context);
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Expanded(
-          child: SelectableText(
-            m.text,
-            contextMenuBuilder: (_, _) => const SizedBox.shrink(),
-            onSelectionChanged: (range, _) => onSelection(
-              range.isValid && range.end <= m.text.length
-                  ? range.textInside(m.text)
-                  : '',
+          child: OverlayPortal(
+            controller: _portal,
+            overlayChildBuilder: _toolbar,
+            child: Listener(
+              behavior: HitTestBehavior.opaque,
+              onPointerDown: _mouseDown,
+              onPointerUp: _mouseUp,
+              child: SelectableText(
+                m.text,
+                focusNode: _focus,
+                contextMenuBuilder: (_, _) => const SizedBox.shrink(),
+                onSelectionChanged: _select,
+                style: const TextStyle(fontSize: 15, height: 1.4),
+              ),
             ),
-            style: const TextStyle(fontSize: 15, height: 1.4),
           ),
         ),
         if (m.editedAt != null)

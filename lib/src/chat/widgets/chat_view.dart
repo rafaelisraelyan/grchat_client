@@ -43,7 +43,7 @@ import '../../app/theme.dart';
 import '../../call/call_state.dart';
 import '../../call/group_call.dart';
 import 'message_list.dart';
-import 'message_context.dart';
+
 import 'ordinary_pins.dart';
 import 'unread_navigator.dart';
 import '../../secure/secure_dm.dart';
@@ -174,13 +174,15 @@ class ChatViewState extends ConsumerState<ChatView>
   int _feedRelayout = 0;
   int _feedNavigation = 0;
   bool _typingSent = false;
+  Timer? _typingTimer;
   double? _uploading;
   bool _cancelUpload = false;
   final _sendingText = <String>{};
-  final _pendingText = <String, ({String text, String? reply})>{};
+  final _pendingText =
+      <String, ({String text, String? reply, String? quote})>{};
   bool _replySending = false;
   String? _pendingReplyId;
-  (String, String, String)? _pendingReply;
+  (String, String, String, String?)? _pendingReply;
 
   @override
   void initState() {
@@ -193,6 +195,7 @@ class ChatViewState extends ConsumerState<ChatView>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _readingTimer?.cancel();
+    _typingTimer?.cancel();
     _scroll.removeListener(_onScroll);
     _input.dispose();
     _inputFocus.dispose();
@@ -355,6 +358,105 @@ class ChatViewState extends ConsumerState<ChatView>
     });
   }
 
+  /// Seek inside the main list. Paging uses the same scoped history as
+  /// scrolling, so stale responses are rejected by HomeState as well.
+  Future<void> _navigateToMessage(String key, String id) async {
+    final generation = ++_scrollGeneration;
+    final session = ref.read(sessionProvider);
+    final home = ref.read(homeStateProvider.notifier);
+    final revision = home.selectionRevision;
+    bool current() =>
+        _isCurrentScroll(key, generation) &&
+        ref.read(sessionProvider) == session &&
+        ref.read(homeStateProvider.notifier) == home &&
+        home.selectionRevision == revision &&
+        _securePane == null;
+    _adjustingHistory = true;
+    _followsHistoryEnd = false;
+    _atHistoryEnd = false;
+    _seekGeneration = generation;
+    try {
+      while (current()) {
+        final data = ref.read(homeStateProvider);
+        if (data.messages.any((m) => m.id == id)) break;
+        if (!data.hasMore || data.messages.isEmpty) break;
+        if (data.loadingOlder) {
+          // A manual scroll may already have requested this older page.
+          await Future<void>.delayed(const Duration(milliseconds: 60));
+          continue;
+        }
+        if (await home.loadOlder() == 0) break;
+      }
+      if (!mounted || !current()) return;
+      final messages = ref.read(homeStateProvider).messages;
+      final index = messages.indexWhere((m) => m.id == id);
+      if (index < 0) {
+        Toast.show(context, 'Не удалось найти сообщение в переписке.');
+        return;
+      }
+      // Lazy groups can have very different heights. Estimate the first
+      // movement by index, then narrow the interval using laid-out rows.
+      var low = 0.0;
+      var high = double.infinity;
+      for (var step = 0; step < 24; step++) {
+        await WidgetsBinding.instance.endOfFrame;
+        if (!mounted || !current() || !_hasScrollMetrics) return;
+        final position = _scroll.position;
+        final list = _messageListKey.currentState;
+        if (list == null) return;
+        final exact = list.scrollOffsetFor((
+          messageId: id,
+          leading: position.viewportDimension * .18,
+        ));
+        final double offset;
+        if (exact != null) {
+          offset = exact.clamp(
+            position.minScrollExtent,
+            position.maxScrollExtent,
+          );
+          if ((offset - position.pixels).abs() <= 1) {
+            list.highlight(id);
+            return;
+          }
+        } else {
+          final first = list.visibleAnchor(position)?.messageId;
+          final visible = messages.indexWhere((m) => m.id == first);
+          if (visible >= 0) {
+            if (index < visible) {
+              high = position.pixels;
+            } else {
+              low = position.pixels;
+            }
+          }
+          final limit = high.isFinite ? high : position.maxScrollExtent;
+          final estimated = position.maxScrollExtent * index / messages.length;
+          offset =
+              (step == 0 && estimated > low && estimated < limit
+                      ? estimated
+                      : (low + limit) / 2)
+                  .clamp(position.minScrollExtent, position.maxScrollExtent);
+        }
+        if (step < 2 && !MediaQuery.disableAnimationsOf(context)) {
+          await _scroll.animateTo(
+            offset,
+            duration: Duration(milliseconds: step == 0 ? 240 : 130),
+            curve: Curves.easeOutCubic,
+          );
+        } else {
+          _scroll.jumpTo(offset);
+        }
+      }
+      if (mounted && current()) {
+        Toast.show(context, 'Не удалось перейти к сообщению.');
+      }
+    } finally {
+      if (_seekGeneration == generation) _seekGeneration = null;
+      _finishHistoryScroll(key, generation);
+    }
+  }
+
+  int? _seekGeneration;
+
   void _restoreLocation(
     String key,
     MessageViewportAnchor anchor,
@@ -436,7 +538,10 @@ class ChatViewState extends ConsumerState<ChatView>
       }
       return;
     }
-    if (identical(oldMessages, messages)) return;
+    if (identical(oldMessages, messages) ||
+        _seekGeneration == _scrollGeneration) {
+      return;
+    }
 
     final previousTail = oldMessages.last.id;
     if (messages.last.id != previousTail) {
@@ -525,6 +630,7 @@ class ChatViewState extends ConsumerState<ChatView>
                   child: MessageList(
                     key: _messageListKey,
                     controller: _scroll,
+                    onOpenOriginal: (id) => _navigateToMessage(key, id),
                     messages: data.messages,
                     myId: myId,
                   ),
@@ -557,18 +663,7 @@ class ChatViewState extends ConsumerState<ChatView>
                                 if (unread == null) {
                                   _moveToLatest(key, animate: true);
                                 } else {
-                                  showMessageContext(
-                                    context,
-                                    ref,
-                                    messageId: unread,
-                                    dmId: key.startsWith('d:')
-                                        ? key.substring(2)
-                                        : null,
-                                    channelId: key.startsWith('c:')
-                                        ? key.substring(2)
-                                        : null,
-                                    readScope: key,
-                                  );
+                                  unawaited(_navigateToMessage(key, unread));
                                 }
                               },
                             )
@@ -780,6 +875,7 @@ class ChatViewState extends ConsumerState<ChatView>
       }
       _draftBeforeEdit = null;
       _input.value = _draftsByScope.remove(next) ?? TextEditingValue.empty;
+      _typingTimer?.cancel();
       _typingSent = false;
       _focusBeforeDiscussion = null;
       _discussionPost = null;
@@ -802,8 +898,8 @@ class ChatViewState extends ConsumerState<ChatView>
         }
       },
     );
-    ref.listen<Message?>(replyingMessageProvider, (before, after) {
-      if (after != null && before?.id != after.id) _inputFocus.requestFocus();
+    ref.listen<ReplyDraft?>(replyingMessageProvider, (before, after) {
+      if (after != null) _inputFocus.requestFocus();
     });
     // Inline edit prefill: once per edit session, then focus the field.
     ref.listen<Message?>(editingMessageProvider, (prev, next) {
@@ -1137,6 +1233,7 @@ class ChatViewState extends ConsumerState<ChatView>
     Scope scope,
     String text,
     String? reply,
+    String? quote,
   ) async {
     final session = ref.read(sessionProvider);
     final (channel, dm) = _messageTarget(scope);
@@ -1145,6 +1242,7 @@ class ChatViewState extends ConsumerState<ChatView>
       channelId: channel,
       dmId: dm,
       replyTo: reply,
+      quote: quote,
     );
     if (key == null) return false;
     try {
@@ -1158,7 +1256,7 @@ class ChatViewState extends ConsumerState<ChatView>
       return false;
     }
     _pendingText.remove(key);
-    _pendingText[key] = (text: text, reply: reply);
+    _pendingText[key] = (text: text, reply: reply, quote: quote);
     if (_pendingText.length > 16) _pendingText.remove(_pendingText.keys.first);
     return true;
   }
@@ -1168,10 +1266,17 @@ class ChatViewState extends ConsumerState<ChatView>
     Scope scope,
     String text,
     String? reply,
-    Object error,
-  ) async {
+    Object error, {
+    String? quote,
+  }) async {
     final session = ref.read(sessionProvider);
-    final hasRecord = await _rememberPendingText(repo, scope, text, reply);
+    final hasRecord = await _rememberPendingText(
+      repo,
+      scope,
+      text,
+      reply,
+      quote,
+    );
     if (!mounted ||
         ref.read(sessionProvider) != session ||
         ref.read(homeStateProvider).scope?.key != scope.key) {
@@ -1220,7 +1325,9 @@ class ChatViewState extends ConsumerState<ChatView>
     }
     if (!mounted || !current() || items.isEmpty) return;
 
-    final reply = ref.read(replyingMessageProvider)?.id;
+    final inputReply = ref.read(replyingMessageProvider);
+    final reply = inputReply?.id;
+    final quote = inputReply?.quote;
     final entered = reply == null ? _input.text.trim() : _input.text;
     final fromInput =
         ref.read(editingMessageProvider) == null && entered.isNotEmpty
@@ -1229,11 +1336,12 @@ class ChatViewState extends ConsumerState<ChatView>
             channelId: channel,
             dmId: dm,
             replyTo: reply,
+            quote: quote,
           )
         : null;
     final choices = {
       ..._pendingText,
-      ?fromInput: (text: entered, reply: reply),
+      ?fromInput: (text: entered, reply: reply, quote: quote),
     };
     final action = await showPendingMessages(
       context,
@@ -1260,7 +1368,7 @@ class ChatViewState extends ConsumerState<ChatView>
         throw GrchatException('OPERATION_OFFLINE');
       }
       final before = _input.value;
-      final beforeReply = ref.read(replyingMessageProvider)?.id;
+      final beforeReply = ref.read(replyingMessageProvider);
       await repo.messageAction(
         'message_send',
         requestId: selected.id,
@@ -1268,18 +1376,21 @@ class ChatViewState extends ConsumerState<ChatView>
         channelId: channel,
         dmId: dm,
         origin: payload.reply,
+        quote: payload.quote,
         text: payload.text,
       );
       if (!mounted || !current()) return;
       _pendingText.remove(selected.key);
-      if (_pendingReply == (scope.key, payload.reply, payload.text)) {
+      if (_pendingReply ==
+          (scope.key, payload.reply, payload.text, payload.quote)) {
         _pendingReply = null;
         _pendingReplyId = null;
       }
       if (_input.value == before &&
           before.text.trim() == payload.text.trim() &&
-          beforeReply == payload.reply &&
-          ref.read(replyingMessageProvider)?.id == beforeReply &&
+          beforeReply?.id == payload.reply &&
+          beforeReply?.quote == payload.quote &&
+          ref.read(replyingMessageProvider) == beforeReply &&
           ref.read(editingMessageProvider) == null) {
         _input.clear();
         if (beforeReply != null) {
@@ -1308,7 +1419,8 @@ class ChatViewState extends ConsumerState<ChatView>
     if (_typingSent) return;
     _typingSent = true;
     ref.read(homeStateProvider.notifier).sendTyping(true);
-    Future.delayed(const Duration(seconds: 3), () {
+    _typingTimer?.cancel();
+    _typingTimer = Timer(const Duration(seconds: 3), () {
       if (!mounted) return;
       _typingSent = false;
       ref.read(homeStateProvider.notifier).sendTyping(false);
@@ -2325,13 +2437,13 @@ class ChatViewState extends ConsumerState<ChatView>
     }
   }
 
-  Future<void> _reply(Message original, String text) async {
+  Future<void> _reply(ReplyDraft original, String text) async {
     if (_replySending) return;
     final scope = ref.read(homeStateProvider).scope;
     final session = ref.read(sessionProvider);
     if (scope == null || session == null) return;
     final repo = ref.read(chatRepositoryProvider);
-    final key = (scope.key, original.id, text);
+    final key = (scope.key, original.id, text, original.quote);
     if (_pendingReply != key) {
       _pendingReply = key;
       _pendingReplyId = newClientRequestId();
@@ -2349,6 +2461,7 @@ class ChatViewState extends ConsumerState<ChatView>
         'message_send',
         requestId: _pendingReplyId!,
         origin: original.id,
+        quote: original.quote,
         text: text,
         dmId: scope is DmScope ? scope.thread.id : null,
         channelId: scope is ChannelScope ? scope.channel.id : null,
@@ -2357,7 +2470,7 @@ class ChatViewState extends ConsumerState<ChatView>
       if (!mounted ||
           ref.read(sessionProvider) != session ||
           ref.read(homeStateProvider).scope?.key != scope.key ||
-          ref.read(replyingMessageProvider)?.id != original.id) {
+          ref.read(replyingMessageProvider) != original) {
         return;
       }
       if (_input.text == text) _input.clear();
@@ -2365,7 +2478,14 @@ class ChatViewState extends ConsumerState<ChatView>
       ref.read(replyingMessageProvider.notifier).clear();
     } catch (error) {
       if (mounted && ref.read(sessionProvider) == session) {
-        await _showSendFailure(repo, scope, text, original.id, error);
+        await _showSendFailure(
+          repo,
+          scope,
+          text,
+          original.id,
+          error,
+          quote: original.quote,
+        );
       }
     } finally {
       _replySending = false;
@@ -2669,7 +2789,7 @@ class _EditBanner extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final reply = ref.watch(replyingMessageProvider);
-    final editing = ref.watch(editingMessageProvider) ?? reply;
+    final editing = ref.watch(editingMessageProvider) ?? reply?.message;
     if (editing == null) return const SizedBox.shrink();
     return Container(
       margin: const EdgeInsets.only(bottom: 6),
@@ -2683,7 +2803,11 @@ class _EditBanner extends ConsumerWidget {
           Padding(
             padding: const EdgeInsets.only(right: 8),
             child: Icon(
-              reply != null ? Icons.reply_rounded : Icons.edit,
+              reply?.quote != null
+                  ? Icons.format_quote_rounded
+                  : reply != null
+                  ? Icons.reply_rounded
+                  : Icons.edit,
               size: 18,
               color: GrchatColors.of(context).accent,
             ),
@@ -2696,7 +2820,9 @@ class _EditBanner extends ConsumerWidget {
                 Text(
                   reply == null
                       ? 'Редактирование'
-                      : 'Ответ · ${reply.authorNick}',
+                      : reply.quote == null
+                      ? 'Ответ · ${editing.authorNick}'
+                      : 'Цитата · ${editing.authorNick}',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
@@ -2705,7 +2831,8 @@ class _EditBanner extends ConsumerWidget {
                   ),
                 ),
                 Text(
-                  editing.text.isNotEmpty ? editing.text : 'Вложение',
+                  reply?.quote ??
+                      (editing.text.isNotEmpty ? editing.text : 'Вложение'),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(fontSize: 13),

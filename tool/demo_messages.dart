@@ -241,7 +241,20 @@ extension _DemoMessages on DemoConnection {
       });
     } else {
       message['reply_to_id'] = originId;
-      message['quote'] = _demoQuote(source['author_nick'], source['text']);
+      final selected = fields['quote_text'] as String?;
+      if (selected != null &&
+          (selected.trim().isEmpty ||
+              selected.length > 1024 ||
+              !(source['text'] as String).contains(selected))) {
+        return {'type': 'error', 'code': 'BAD_REQUEST'};
+      }
+      message['quote'] = selected == null
+          ? _demoQuote(source['author_nick'], source['text'])
+          : {
+              'author_nick': source['author_nick'],
+              'text': selected,
+              'selected': true,
+            };
     }
     (_messages[key] ??= []).add(message);
     _events.add({...message, 'type': 'message_new'});
