@@ -247,7 +247,10 @@ class CommunityRolesView extends ConsumerWidget {
             await controller.delete(role.id);
           } catch (error) {
             if (context.mounted) {
-              Toast.error(context, _roleError(error, 'Не удалось удалить роль'));
+              Toast.error(
+                context,
+                _roleError(error, 'Не удалось удалить роль'),
+              );
             }
           }
         }

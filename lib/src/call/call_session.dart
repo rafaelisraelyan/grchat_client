@@ -36,13 +36,15 @@ class _PreviewFlag extends Notifier<bool> {
   }
 }
 
-final miniPreviewVisibleProvider =
-    NotifierProvider<_PreviewFlag, bool>(() => _PreviewFlag(true));
+final miniPreviewVisibleProvider = NotifierProvider<_PreviewFlag, bool>(
+  () => _PreviewFlag(true),
+);
 
 /// Remembered mini mode for expand→minimize round trips (§31): the mode
 /// that was showing when the user last expanded.
-final lastMiniPreviewProvider =
-    NotifierProvider<_PreviewFlag, bool>(() => _PreviewFlag(true));
+final lastMiniPreviewProvider = NotifierProvider<_PreviewFlag, bool>(
+  () => _PreviewFlag(true),
+);
 
 /// Engine-agnostic participant for the ParticipantGrid.
 ///
@@ -50,14 +52,15 @@ final lastMiniPreviewProvider =
 /// ready widget builder instead of a track handle. Null video = avatar mode.
 /// The grid itself never branches on [CallKind]: it renders participants.
 class CallParticipant {
-  CallParticipant(
-      {required this.id,
-      required this.nick,
-      required this.self,
-      required this.speaking,
-      required this.muted,
-      this.video,
-      this.videoKey});
+  CallParticipant({
+    required this.id,
+    required this.nick,
+    required this.self,
+    required this.speaking,
+    required this.muted,
+    this.video,
+    this.videoKey,
+  });
   final String id;
   final String nick;
   final bool self;
@@ -79,35 +82,37 @@ class CallParticipant {
 /// Minimizing/closing the window never touches media — only explicit leave
 /// actions stop the owning engine.
 class UnifiedCall {
-  UnifiedCall(
-      {required this.kind,
-      required this.sessionId,
-      required this.title,
-      required this.subtitle,
-      required this.video,
-      required this.outgoing,
-      required this.phase,
-      required this.muted,
-      required this.cameraOff,
-      required this.sharingScreen,
-      required this.linkDown,
-      required this.minimized,
-      required this.participants,
-      required this.onAccept,
-      required this.onDecline,
-      this.onAcceptAsGroup,
-      required this.onHangup,
-      required this.onToggleMute,
-      required this.onToggleCamera,
-      this.ringCameraOn = false,
-      this.onToggleRingCamera,
-      required this.onToggleShare,      required this.onSetMinimized,
-      required this.friendlyError,
-      this.switchDetail,
-      this.protection,
-      this.spotlight,
-      this.remoteVideo = false,
-      required this.presentation});
+  UnifiedCall({
+    required this.kind,
+    required this.sessionId,
+    required this.title,
+    required this.subtitle,
+    required this.video,
+    required this.outgoing,
+    required this.phase,
+    required this.muted,
+    required this.cameraOff,
+    required this.sharingScreen,
+    required this.linkDown,
+    required this.minimized,
+    required this.participants,
+    required this.onAccept,
+    required this.onDecline,
+    this.onAcceptAsGroup,
+    required this.onHangup,
+    required this.onToggleMute,
+    required this.onToggleCamera,
+    this.ringCameraOn = false,
+    this.onToggleRingCamera,
+    required this.onToggleShare,
+    required this.onSetMinimized,
+    required this.friendlyError,
+    this.switchDetail,
+    this.protection,
+    this.spotlight,
+    this.remoteVideo = false,
+    required this.presentation,
+  });
   final CallKind kind;
   final String sessionId;
   final String title;
@@ -205,8 +210,7 @@ CallPresentationMode _presentationOf(Ref ref, bool minimized) {
 UnifiedCall _fromDirect(Ref ref, ActiveCall call) {
   final st = ref.read(callStateProvider.notifier);
   final coord = ref.read(mediaCoordinatorProvider.notifier);
-  final incoming =
-      !call.outgoing && call.phase == CallPhase.ringing;
+  final incoming = !call.outgoing && call.phase == CallPhase.ringing;
   // P2P pill preview (§8, §18): always the remote peer, never self-view.
   // Speaking/mute of the remote side are unknown to the P2P engine, so the
   // tile stays neutral. The renderer object keys the shared video: the same
@@ -215,22 +219,24 @@ UnifiedCall _fromDirect(Ref ref, ActiveCall call) {
   // The late peer camera lands even in a voice-started call, so the
   // preview keys on remoteVideo alone — own `video` stays out of it.
   final remoteRenderer = st.remoteRenderer;
-  final hasRemoteVideo =
-      call.remoteVideo && remoteRenderer != null;
+  final hasRemoteVideo = call.remoteVideo && remoteRenderer != null;
   final remote = CallParticipant(
-      id: 'peer',
-      nick: call.peerNick,
-      self: false,
-      speaking: false,
-      muted: false,
-      video: hasRemoteVideo
-          ? ((ctx) => KeyedSubtree(
-              key: GlobalObjectKey(remoteRenderer),
-              child: RTCVideoView(remoteRenderer,
-                  objectFit: RTCVideoViewObjectFit
-                      .RTCVideoViewObjectFitCover)))
-          : null,
-      videoKey: hasRemoteVideo ? remoteRenderer : null);
+    id: 'peer',
+    nick: call.peerNick,
+    self: false,
+    speaking: false,
+    muted: false,
+    video: hasRemoteVideo
+        ? ((ctx) => KeyedSubtree(
+            key: GlobalObjectKey(remoteRenderer),
+            child: RTCVideoView(
+              remoteRenderer,
+              objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+            ),
+          ))
+        : null,
+    videoKey: hasRemoteVideo ? remoteRenderer : null,
+  );
   return UnifiedCall(
     kind: CallKind.direct,
     sessionId: call.callId,
@@ -254,7 +260,9 @@ UnifiedCall _fromDirect(Ref ref, ActiveCall call) {
     // current session untouched.
     onAccept: incoming
         ? () => coord.acceptIncoming(
-            kind: MediaSessionKind.direct, pendingId: call.callId)
+            kind: MediaSessionKind.direct,
+            pendingId: call.callId,
+          )
         : null,
     onDecline: incoming ? () => st.decline() : null,
     // Escalate: live direct peer + ringing caller continue in a room.
@@ -262,15 +270,14 @@ UnifiedCall _fromDirect(Ref ref, ActiveCall call) {
     onAcceptAsGroup: incoming && call.protection == null
         ? () {
             final active = coord.activeMedia();
-            if (active == null ||
-                active.kind != MediaSessionKind.direct) {
-              ref
-                  .read(callNoticeProvider.notifier)
-                  .show('Звонок уже завершён');
+            if (active == null || active.kind != MediaSessionKind.direct) {
+              ref.read(callNoticeProvider.notifier).show('Звонок уже завершён');
               return Future.value(SwitchResult.aborted);
             }
             return coord.escalateToGroup(
-                nicks: [active.label, call.peerNick], video: call.video);
+              nicks: [active.label, call.peerNick],
+              video: call.video,
+            );
           }
         : null,
     // User-pressed hangup: audible end first, then the engine ends.
@@ -283,13 +290,13 @@ UnifiedCall _fromDirect(Ref ref, ActiveCall call) {
     onToggleCamera: () => st.toggleCamera(),
     ringCameraOn: call.video && call.ringCameraOn,
     // Camera control only on incoming VIDEO cards; audio rings get none.
-    onToggleRingCamera:
-        call.video ? st.toggleRingCamera : null,
+    onToggleRingCamera: call.video ? st.toggleRingCamera : null,
     onToggleShare: () => st.toggleScreenShare(),
     onSetMinimized: (m) => st.setMinimized(m),
     friendlyError: friendlyCallError,
-    switchDetail:
-        incoming ? coord.switchWarningFor(MediaSessionKind.direct) : null,
+    switchDetail: incoming
+        ? coord.switchWarningFor(MediaSessionKind.direct)
+        : null,
     // P2P spotlight is always the remote peer (§18), even mid-sentence.
     spotlight: remote,
     remoteVideo: call.remoteVideo,
@@ -306,8 +313,10 @@ String _plural(int n, String one, String few, String many) {
 
 /// Pill preview pick (§9, §18–§22): stabilized display wins, otherwise the
 /// first remote. Self never qualifies; empty remotes → null (avatar mode).
-CallParticipant? spotlightPeer(
-    {required List<CallParticipant> parts, String? displayedId}) {
+CallParticipant? spotlightPeer({
+  required List<CallParticipant> parts,
+  String? displayedId,
+}) {
   CallParticipant? first;
   for (final p in parts) {
     if (p.self) continue;
@@ -320,8 +329,12 @@ CallParticipant? spotlightPeer(
 /// Leave the server voice session; when its channel is still selected,
 /// return to the last text scope (§24). Shared by the window, the pill
 /// and the sidebar leave affordances.
-Future<void> leaveVoice(VoiceSessionState voice, HomeState home,
-    Scope? scope, String channelId) async {
+Future<void> leaveVoice(
+  VoiceSessionState voice,
+  HomeState home,
+  Scope? scope,
+  String channelId,
+) async {
   await voice.leave();
   if (scope is ChannelScope && scope.channel.id == channelId) {
     await home.reselectLastText();
@@ -333,7 +346,8 @@ UnifiedCall _fromVoice(Ref ref, VoiceSession session) {
   final parts = <CallParticipant>[];
   for (final p in session.peers) {
     final track = p.videoTrack;
-    parts.add(CallParticipant(
+    parts.add(
+      CallParticipant(
         id: p.id,
         nick: p.self ? '${p.nick} · Вы' : p.nick,
         self: p.self,
@@ -342,9 +356,12 @@ UnifiedCall _fromVoice(Ref ref, VoiceSession session) {
         video: track != null
             ? ((ctx) => KeyedSubtree(
                 key: GlobalObjectKey(track),
-                child: VideoTrackRenderer(track)))
+                child: VideoTrackRenderer(track),
+              ))
             : null,
-        videoKey: track));
+        videoKey: track,
+      ),
+    );
   }
   final others = parts.where((p) => !p.self).length;
   return UnifiedCall(
@@ -368,10 +385,11 @@ UnifiedCall _fromVoice(Ref ref, VoiceSession session) {
     // Leave ends media, then returns to the last text scope when the voice
     // channel is still selected (§24). Direct leave keeps its scope.
     onHangup: () => leaveVoice(
-        ref.read(voiceSessionProvider.notifier),
-        ref.read(homeStateProvider.notifier),
-        ref.read(homeStateProvider).scope,
-        session.channelId),
+      ref.read(voiceSessionProvider.notifier),
+      ref.read(homeStateProvider.notifier),
+      ref.read(homeStateProvider).scope,
+      session.channelId,
+    ),
     onToggleMute: () => st.toggleMute(),
     onToggleCamera: () => st.toggleCamera(),
     onToggleShare: () async {},
@@ -379,19 +397,21 @@ UnifiedCall _fromVoice(Ref ref, VoiceSession session) {
     friendlyError: friendlyCallError,
     // Stabilized remote speaker, first-remote fallback (§9, §22).
     spotlight: spotlightPeer(
-        parts: parts, displayedId: session.displayedSpeakerId),
+      parts: parts,
+      displayedId: session.displayedSpeakerId,
+    ),
   );
 }
 
 UnifiedCall _fromGroup(Ref ref, GroupCall call) {
   final st = ref.read(groupCallProvider.notifier);
   final coord = ref.read(mediaCoordinatorProvider.notifier);
-  final incoming =
-      !call.outgoing && call.phase == GroupPhase.ringing;
+  final incoming = !call.outgoing && call.phase == GroupPhase.ringing;
   final parts = <CallParticipant>[];
   for (final p in call.peers) {
     final track = p.videoTrack;
-    parts.add(CallParticipant(
+    parts.add(
+      CallParticipant(
         id: p.identity,
         nick: p.name,
         self: false,
@@ -400,14 +420,18 @@ UnifiedCall _fromGroup(Ref ref, GroupCall call) {
         video: track != null
             ? ((ctx) => KeyedSubtree(
                 key: GlobalObjectKey(track),
-                child: VideoTrackRenderer(track)))
+                child: VideoTrackRenderer(track),
+              ))
             : null,
-        videoKey: track));
+        videoKey: track,
+      ),
+    );
   }
   // Self tile last, like the old group grid.
   final myNick = ref.read(sessionProvider)?.nick ?? '?';
   final selfTrack = st.localVideoTrack;
-  parts.add(CallParticipant(
+  parts.add(
+    CallParticipant(
       id: 'self',
       nick: '$myNick · Вы',
       self: true,
@@ -416,9 +440,12 @@ UnifiedCall _fromGroup(Ref ref, GroupCall call) {
       video: call.video && !call.cameraOff && selfTrack != null
           ? ((ctx) => KeyedSubtree(
               key: GlobalObjectKey(selfTrack),
-              child: VideoTrackRenderer(selfTrack)))
+              child: VideoTrackRenderer(selfTrack),
+            ))
           : null,
-      videoKey: call.video && !call.cameraOff ? selfTrack : null));
+      videoKey: call.video && !call.cameraOff ? selfTrack : null,
+    ),
+  );
   final n = call.peers.length;
   return UnifiedCall(
     kind: CallKind.group,
@@ -426,10 +453,10 @@ UnifiedCall _fromGroup(Ref ref, GroupCall call) {
     title: call.title,
     subtitle: call.phase == GroupPhase.ringing
         ? (incoming
-            ? (call.video
-                ? 'Входящий групповой видеозвонок'
-                : 'Входящий групповой звонок')
-            : 'Вызов…')
+              ? (call.video
+                    ? 'Входящий групповой видеозвонок'
+                    : 'Входящий групповой звонок')
+              : 'Вызов…')
         : '$n ${_plural(n, 'участник', 'участника', 'участников')}',
     video: call.video,
     outgoing: call.outgoing,
@@ -445,7 +472,9 @@ UnifiedCall _fromGroup(Ref ref, GroupCall call) {
     presentation: _presentationOf(ref, call.minimized),
     onAccept: incoming
         ? () => coord.acceptIncoming(
-            kind: MediaSessionKind.group, pendingId: call.callId!)
+            kind: MediaSessionKind.group,
+            pendingId: call.callId!,
+          )
         : null,
     onDecline: incoming ? () => st.decline() : null,
     // User-pressed hangup: audible end first, then the engine ends.
@@ -459,10 +488,13 @@ UnifiedCall _fromGroup(Ref ref, GroupCall call) {
     onToggleShare: () async {},
     onSetMinimized: (m) => st.setMinimized(m),
     friendlyError: friendlyGroupError,
-    switchDetail:
-        incoming ? coord.switchWarningFor(MediaSessionKind.group) : null,
+    switchDetail: incoming
+        ? coord.switchWarningFor(MediaSessionKind.group)
+        : null,
     // Stabilized remote speaker, first-remote fallback (§9, §22).
     spotlight: spotlightPeer(
-        parts: parts, displayedId: call.displayedSpeakerId),
+      parts: parts,
+      displayedId: call.displayedSpeakerId,
+    ),
   );
 }

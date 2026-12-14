@@ -141,9 +141,8 @@ void main() {
         final selected = UpdateCenter.selectRelease(listing, channel)!;
         expect(selected.version, '1.5.11+65535');
         expect(
-          ReleaseVersion.parse(selected.version)!.compareTo(
-            ReleaseVersion.parse('1.5.11+3')!,
-          ),
+          ReleaseVersion.parse(selected.version)!
+              .compareTo(ReleaseVersion.parse('1.5.11+3')!),
           0,
         );
       }
