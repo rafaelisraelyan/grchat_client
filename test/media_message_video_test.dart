@@ -190,6 +190,11 @@ class _Playback extends MediaPlayback {
   void finish() =>
       state = state.withChanges(phase: MediaPlaybackPhase.complete);
 
+  void fail() => state = state.withChanges(
+    phase: MediaPlaybackPhase.failed,
+    clearVideo: true,
+  );
+
   @override
   Future<void> stopMessage(String id) async {
     stopped.add(id);
@@ -449,6 +454,171 @@ void main() {
       expect(playback.stopped, contains('dm'));
     },
   );
+
+  Future<_Playback> mountNote(
+    WidgetTester tester, {
+    bool reduced = false,
+  }) async {
+    final video = _Video('controls', []);
+    await video.initialize();
+    addTearDown(video.dispose);
+    final playback = _Playback(video);
+    final note = _note('controls');
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [mediaPlaybackProvider.overrideWith(() => playback)],
+        child: MaterialApp(
+          theme: grchatDark,
+          home: Scaffold(
+            body: MediaQuery(
+              data: MediaQueryData(
+                size: const Size(800, 600),
+                disableAnimations: reduced,
+              ),
+              child: Center(
+                child: VideoNoteMessageBubble(
+                  message: note,
+                  metadata: note.media!,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    return playback;
+  }
+
+  final ring = find.byKey(const ValueKey('timeline.ring'));
+  final surface = find.byKey(const ValueKey('timeline.center'));
+  void expectEdge(WidgetTester tester) {
+    final bounds = Offset.zero & tester.getSize(ring);
+    expect(
+      tester.renderObject(ring),
+      paints
+        ..arc(rect: bounds.deflate(2), strokeWidth: 4)
+        ..arc(rect: bounds.deflate(2), strokeWidth: 2),
+    );
+    expect(tester.renderObject(ring), isNot(paints..circle()));
+    expect(find.byIcon(Icons.pause), findsNothing);
+    expect(find.byIcon(Icons.play_arrow), findsNothing);
+  }
+
+  void expectDial(WidgetTester tester) {
+    final radius = tester.getSize(ring).width / 2 - 10;
+    expect(
+      tester.renderObject(ring),
+      paints
+        ..circle(radius: radius)
+        ..circle(radius: radius)
+        ..arc(strokeWidth: 6)
+        ..arc(strokeWidth: 4)
+        ..circle(radius: 7)
+        ..circle(radius: 5.2),
+    );
+  }
+
+  testWidgets(
+    'hover anywhere reveals dial, outside scrub keeps capture until release',
+    (tester) async {
+      final playback = await mountNote(tester);
+      await tester.tap(surface);
+      await tester.pumpAndSettle();
+      expectEdge(tester);
+      final original = tester.element(find.byType(CircularVideoViewport));
+      final bounds = tester.getRect(ring);
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: bounds.center);
+      await tester.pumpAndSettle();
+      expectDial(tester);
+      expect(playback.seeks, isEmpty);
+      await mouse.down(bounds.centerRight - const Offset(10, 0));
+      await mouse.moveTo(bounds.bottomCenter + const Offset(0, 40));
+      await tester.pumpAndSettle();
+      expectDial(tester);
+      expect(playback.seeks.last.position, const Duration(seconds: 4));
+      await mouse.up();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 60));
+      expect(tester.renderObject(ring), paints..circle());
+      await tester.pumpAndSettle();
+      expectEdge(tester);
+      expect(
+        tester.element(find.byType(CircularVideoViewport)),
+        same(original),
+      );
+      expect(playback.opened, ['controls']);
+      expect(playback.stopped, isEmpty);
+      await mouse.removePointer();
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'reduced motion, touch surface and cancelled seek stay independent',
+    (tester) async {
+      final playback = await mountNote(tester, reduced: true);
+      await tester.tap(surface);
+      await tester.pumpAndSettle();
+      expectEdge(tester);
+      final bounds = tester.getRect(ring);
+      final touch = await tester.startGesture(
+        bounds.bottomCenter - const Offset(0, 8),
+      );
+      await tester.pump();
+      expectDial(tester);
+      await touch.moveTo(bounds.centerLeft - const Offset(30, 0));
+      await tester.pump();
+      expect(playback.seeks.last.position, const Duration(seconds: 6));
+      await touch.cancel();
+      await tester.pump();
+      expectEdge(tester);
+      await tester.tapAt(bounds.center + const Offset(28, 12));
+      await tester.pump();
+      expect(find.byIcon(Icons.play_arrow), findsOneWidget);
+      expect(playback.seeks, hasLength(2));
+      await tester.tap(surface);
+      await tester.pump();
+      await tester.tapAt(bounds.centerRight - const Offset(8, 0));
+      await tester.pump();
+      expect(playback.seeks.last.position, const Duration(seconds: 2));
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets('keyboard toggles and retries without losing seek semantics', (
+    tester,
+  ) async {
+    final playback = await mountNote(tester);
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.space);
+    await tester.pumpAndSettle();
+    expectDial(tester);
+    expect(find.bySemanticsLabel('Перемотка видеосообщения'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.home);
+    await tester.pump();
+    expect(playback.seeks.last.position, Duration.zero);
+    await tester.sendKeyEvent(LogicalKeyboardKey.end);
+    await tester.pump();
+    expect(playback.seeks.last.position, _length);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.play_arrow), findsOneWidget);
+    playback.fail();
+    await tester.pumpAndSettle();
+    expect(ring, findsNothing);
+    expect(find.byIcon(Icons.refresh), findsOneWidget);
+    expect(
+      findActionHint('Повторить воспроизведение видеосообщения'),
+      findsOneWidget,
+    );
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(playback.opened, ['controls', 'controls']);
+    expectDial(tester);
+    await tester.pumpWidget(const SizedBox());
+  });
 
   testWidgets('active video keeps a seek control for pointer and keyboard', (
     tester,

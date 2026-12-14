@@ -226,7 +226,9 @@ class _VideoNoteMessageBubbleState
     final failed = phase == MediaPlaybackPhase.failed;
     final active = playing || phase == MediaPlaybackPhase.paused;
     final controller = active ? state?.videoController : null;
-    final duration = Duration(milliseconds: widget.metadata.durationMs);
+    final duration = state != null && state.duration > Duration.zero
+        ? state.duration
+        : Duration(milliseconds: widget.metadata.durationMs);
     final position = state?.position ?? Duration.zero;
     final colors = GrchatColors.of(context);
     final thumbnail = widget.metadata.thumbnail;
@@ -307,56 +309,20 @@ class _VideoNoteMessageBubbleState
                                     ),
                             ),
                           ),
-                        if (pending)
-                          const Positioned.fill(
-                            child: CircularProgressIndicator(
-                              semanticsLabel: 'Загрузка видеосообщения',
-                            ),
+                        Positioned.fill(
+                          child: _VideoNoteControls(
+                            key: ValueKey(id),
+                            duration: duration,
+                            progress: progress,
+                            phase: phase,
+                            label: tooltip,
+                            toggle: toggle,
+                            onSeek:
+                                controller == null || duration <= Duration.zero
+                                ? null
+                                : (position) => _playback.seek(id, position),
                           ),
-                        if (!pending) ...[
-                          Positioned.fill(
-                            child: MouseRegion(
-                              cursor: SystemMouseCursors.click,
-                              child: GestureDetector(
-                                excludeFromSemantics: true,
-                                onTap: toggle,
-                              ),
-                            ),
-                          ),
-                          if (controller != null && duration > Duration.zero)
-                            Positioned.fill(
-                              child: _VideoNoteSeek(
-                                key: ValueKey(id),
-                                duration: duration,
-                                progress: progress,
-                                playing: playing,
-                                onSeek: (position) =>
-                                    _playback.seek(id, position),
-                              ),
-                            ),
-                          IconButton.filled(
-                            key: const ValueKey('timeline.center'),
-                            style: IconButton.styleFrom(
-                              backgroundColor: Colors.black.withValues(
-                                alpha: .64,
-                              ),
-                              foregroundColor: Colors.white,
-                              fixedSize: const Size.square(38),
-                              padding: EdgeInsets.zero,
-                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                            ),
-                            onPressed: toggle,
-                            tooltip: tooltip,
-                            iconSize: 20,
-                            icon: Icon(
-                              failed
-                                  ? Icons.refresh
-                                  : playing
-                                  ? Icons.pause
-                                  : Icons.play_arrow,
-                            ),
-                          ).labelOnly,
-                        ],
+                        ),
                       ],
                     ),
                   ),
@@ -402,29 +368,45 @@ class _VideoNoteMessageBubbleState
   }
 }
 
-class _VideoNoteSeek extends StatefulWidget {
-  const _VideoNoteSeek({
+/// The focus target survives loading and pause. Hover, key and pointer
+/// updates only rebuild this overlay, never the sibling video viewport.
+class _VideoNoteControls extends StatefulWidget {
+  const _VideoNoteControls({
     super.key,
     required this.duration,
     required this.progress,
+    required this.phase,
+    required this.label,
+    required this.toggle,
     required this.onSeek,
-    required this.playing,
   });
 
   final Duration duration;
   final double progress;
-  final bool playing;
-  final Future<void> Function(Duration) onSeek;
+  final MediaPlaybackPhase phase;
+  final String label;
+  final VoidCallback toggle;
+  final Future<void> Function(Duration)? onSeek;
 
   @override
-  State<_VideoNoteSeek> createState() => _VideoNoteSeekState();
+  State<_VideoNoteControls> createState() => _VideoNoteControlsState();
 }
 
-class _VideoNoteSeekState extends State<_VideoNoteSeek> {
+class _VideoNoteControlsState extends State<_VideoNoteControls> {
   double? _scrub, _next;
   int? _pointer;
-  bool _busy = false, _hover = false, _focused = false;
+  bool _busy = false, _hover = false, _keyboard = false;
   final _focus = FocusNode();
+
+  @override
+  void didUpdateWidget(_VideoNoteControls oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.onSeek == null) {
+      _pointer = null;
+      _scrub = _next = null;
+    }
+  }
+
   @override
   void dispose() {
     _focus.dispose();
@@ -444,7 +426,7 @@ class _VideoNoteSeekState extends State<_VideoNoteSeek> {
       while (mounted && _next != null) {
         final goal = _next!;
         _next = null;
-        await widget.onSeek(_positionAt(goal));
+        await widget.onSeek?.call(_positionAt(goal));
       }
     } finally {
       _busy = false;
@@ -460,12 +442,125 @@ class _VideoNoteSeekState extends State<_VideoNoteSeek> {
     });
   }
 
+  bool _pointerFocus = false;
+
+  void _focusByPointer() {
+    _pointerFocus = true;
+    if (_keyboard) setState(() => _keyboard = false);
+    _focus.requestFocus();
+  }
+
+  double get _progress => _scrub ?? widget.progress;
+  double _step(int direction) =>
+      (_progress + direction * 1000 / widget.duration.inMilliseconds).clamp(
+        0,
+        1,
+      );
+
+  KeyEventResult _key(FocusNode _, KeyEvent event) {
+    if (event is KeyUpEvent) return KeyEventResult.ignored;
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.space ||
+        key == LogicalKeyboardKey.enter ||
+        key == LogicalKeyboardKey.numpadEnter) {
+      if (event is KeyDownEvent && widget.phase != MediaPlaybackPhase.loading) {
+        widget.toggle();
+      }
+    } else if (widget.onSeek != null && _pointer == null) {
+      if (key == LogicalKeyboardKey.arrowRight) {
+        _update(_step(1));
+      } else if (key == LogicalKeyboardKey.arrowLeft) {
+        _update(_step(-1));
+      } else if (key == LogicalKeyboardKey.home) {
+        _update(0);
+      } else if (key == LogicalKeyboardKey.end) {
+        _update(1);
+      } else {
+        return KeyEventResult.ignored;
+      }
+    } else {
+      return KeyEventResult.ignored;
+    }
+    if (!_keyboard) setState(() => _keyboard = true);
+    return KeyEventResult.handled;
+  }
+
   @override
   Widget build(BuildContext context) {
-    final f = _scrub ?? widget.progress;
-    final strong = _hover || _focused || !widget.playing || _pointer != null;
-    void step(int direction) =>
-        _update(f + direction * 1000 / widget.duration.inMilliseconds);
+    final pending = widget.phase == MediaPlaybackPhase.loading;
+    final playing = widget.phase == MediaPlaybackPhase.playing;
+    final failed = widget.phase == MediaPlaybackPhase.failed;
+    final accent = GrchatColors.of(context).accent;
+    return Focus(
+      focusNode: _focus,
+      onFocusChange: (focused) {
+        setState(() => _keyboard = focused && !_pointerFocus);
+        if (!focused) _pointerFocus = false;
+      },
+      onKeyEvent: _key,
+      child: ClipOval(
+        child: MouseRegion(
+          cursor: pending
+              ? SystemMouseCursors.progress
+              : SystemMouseCursors.click,
+          onEnter: (_) => setState(() => _hover = true),
+          onExit: (_) => setState(() => _hover = false),
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              if (pending)
+                const CircularProgressIndicator(
+                  semanticsLabel: 'Загрузка видеосообщения',
+                )
+              else
+                GrchatActionLabel(
+                  key: const ValueKey('timeline.center'),
+                  label: widget.label,
+                  mergeControl: true,
+                  child: Semantics(
+                    button: true,
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () {
+                        _focusByPointer();
+                        widget.toggle();
+                      },
+                      child: playing
+                          ? null
+                          : Center(
+                              child: DecoratedBox(
+                                decoration: BoxDecoration(
+                                  color: Colors.black.withValues(alpha: .64),
+                                  shape: BoxShape.circle,
+                                  border: _keyboard
+                                      ? Border.all(color: accent, width: 2)
+                                      : null,
+                                ),
+                                child: SizedBox.square(
+                                  dimension: 38,
+                                  child: Icon(
+                                    failed ? Icons.refresh : Icons.play_arrow,
+                                    size: 20,
+                                    color: Colors.white,
+                                  ),
+                                ),
+                              ),
+                            ),
+                    ),
+                  ),
+                ),
+              if (widget.onSeek != null) _ring(accent, playing),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _ring(Color accent, bool playing) {
+    final f = _progress;
+    final strong = _hover || _keyboard || _pointer != null;
+    final reduced = MediaQuery.disableAnimationsOf(context);
     return LayoutBuilder(
       builder: (context, box) {
         final center = box.biggest.center(Offset.zero);
@@ -477,86 +572,46 @@ class _VideoNoteSeekState extends State<_VideoNoteSeek> {
         }
 
         return Semantics(
+          container: true,
+          slider: true,
           label: 'Перемотка видеосообщения',
-          increasedValue: _clock(
-            _positionAt(
-              (f + 1000 / widget.duration.inMilliseconds).clamp(0, 1),
-            ),
-          ),
-          decreasedValue: _clock(
-            _positionAt(
-              (f - 1000 / widget.duration.inMilliseconds).clamp(0, 1),
-            ),
-          ),
+          increasedValue: _clock(_positionAt(_step(1))),
+          decreasedValue: _clock(_positionAt(_step(-1))),
           value: '${_clock(_positionAt(f))} из ${_clock(widget.duration)}',
-          onIncrease: () => step(1),
-          onDecrease: () => step(-1),
-          child: Focus(
-            focusNode: _focus,
-            onFocusChange: (v) => setState(() => _focused = v),
-            onKeyEvent: (_, e) {
-              if (e is KeyUpEvent) return KeyEventResult.ignored;
-              if (e.logicalKey == LogicalKeyboardKey.arrowRight) {
-                step(1);
-              } else if (e.logicalKey == LogicalKeyboardKey.arrowLeft) {
-                step(-1);
-              } else if (e.logicalKey == LogicalKeyboardKey.home) {
-                _update(0);
-              } else if (e.logicalKey == LogicalKeyboardKey.end) {
-                _update(1);
-              } else {
-                return KeyEventResult.ignored;
-              }
-              return KeyEventResult.handled;
+          onIncrease: () => _update(_step(1)),
+          onDecrease: () => _update(_step(-1)),
+          child: Listener(
+            onPointerDown: (e) {
+              if (_pointer != null || e.buttons != 1) return;
+              _pointer = e.pointer;
+              _focusByPointer();
+              move(e, initial: true);
             },
-            child: MouseRegion(
-              opaque: false,
-              hitTestBehavior: HitTestBehavior.deferToChild,
-              cursor: SystemMouseCursors.click,
-              onEnter: (_) => setState(() => _hover = true),
-              onExit: (_) => setState(() => _hover = false),
-              child: Listener(
-                onPointerDown: (e) {
-                  if (_pointer != null || e.buttons != 1) return;
-                  _pointer = e.pointer;
-                  _focus.requestFocus();
-                  move(e, initial: true);
-                },
-                onPointerMove: move,
-                onPointerCancel: _end,
-                onPointerUp: _end,
-                child: RawGestureDetector(
-                  behavior: HitTestBehavior.deferToChild,
-                  gestures: {
-                    EagerGestureRecognizer:
-                        GestureRecognizerFactoryWithHandlers<
-                          EagerGestureRecognizer
-                        >(EagerGestureRecognizer.new, (_) {}),
-                  },
-                  child: TweenAnimationBuilder<double>(
-                    tween: Tween(end: strong ? 1.0 : .66),
-                    duration: MediaQuery.disableAnimationsOf(context)
-                        ? Duration.zero
-                        : const Duration(milliseconds: 140),
-                    builder: (context, alpha, _) =>
-                        TweenAnimationBuilder<double>(
-                          tween: Tween(end: f),
-                          duration:
-                              _scrub != null ||
-                                  !widget.playing ||
-                                  MediaQuery.disableAnimationsOf(context)
-                              ? Duration.zero
-                              : const Duration(milliseconds: 95),
-                          builder: (context, value, _) => CustomPaint(
-                            key: const ValueKey('timeline.ring'),
-                            painter: _RingPainter(
-                              center,
-                              value,
-                              alpha,
-                              GrchatColors.of(context).accent,
-                            ),
-                          ),
-                        ),
+            onPointerMove: move,
+            onPointerCancel: _end,
+            onPointerUp: _end,
+            child: RawGestureDetector(
+              behavior: HitTestBehavior.deferToChild,
+              gestures: {
+                EagerGestureRecognizer:
+                    GestureRecognizerFactoryWithHandlers<
+                      EagerGestureRecognizer
+                    >(EagerGestureRecognizer.new, (_) {}),
+              },
+              child: TweenAnimationBuilder<double>(
+                tween: Tween(end: strong ? 1.0 : 0.0),
+                duration: reduced
+                    ? Duration.zero
+                    : const Duration(milliseconds: 140),
+                curve: Curves.easeOutCubic,
+                builder: (context, reveal, _) => TweenAnimationBuilder<double>(
+                  tween: Tween(end: f),
+                  duration: _scrub != null || !playing || reduced
+                      ? Duration.zero
+                      : const Duration(milliseconds: 95),
+                  builder: (context, value, _) => CustomPaint(
+                    key: const ValueKey('timeline.ring'),
+                    painter: _RingPainter(center, value, reveal, accent),
                   ),
                 ),
               ),
@@ -578,9 +633,9 @@ double circularSeekFraction(Offset d, double? previous) {
 }
 
 class _RingPainter extends CustomPainter {
-  const _RingPainter(this.center, this.value, this.alpha, this.accent);
+  const _RingPainter(this.center, this.value, this.reveal, this.accent);
   final Offset center;
-  final double value, alpha;
+  final double value, reveal;
   final Color accent;
   @override
   bool hitTest(Offset p) {
@@ -591,45 +646,59 @@ class _RingPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final radius = math.max(0.0, center.dx - 10);
+    final radius = math.max(0.0, center.dx - 2 - 8 * reveal);
     final bounds = Rect.fromCircle(center: center, radius: radius);
     final pen = Paint()
       ..style = PaintingStyle.stroke
       ..strokeCap = StrokeCap.round;
-    canvas.drawCircle(
-      center,
-      radius,
-      pen
-        ..color = Colors.black.withValues(alpha: .58 * alpha)
-        ..strokeWidth = 6,
-    );
-    canvas.drawCircle(
-      center,
-      radius,
-      pen
-        ..color = Colors.white.withValues(alpha: .46 * alpha)
-        ..strokeWidth = 3,
-    );
+    if (reveal > 0) {
+      canvas.drawCircle(
+        center,
+        radius,
+        pen
+          ..color = Colors.black.withValues(alpha: .58 * reveal)
+          ..strokeWidth = 6,
+      );
+      canvas.drawCircle(
+        center,
+        radius,
+        pen
+          ..color = Colors.white.withValues(alpha: .46 * reveal)
+          ..strokeWidth = 3,
+      );
+    }
     final angle = math.pi * 2 * value;
-    canvas.drawArc(
-      bounds,
-      -math.pi / 2,
-      angle,
-      false,
-      pen
-        ..color = accent.withValues(alpha: alpha)
-        ..strokeWidth = 4,
-    );
+    if (angle > 0) {
+      canvas.drawArc(
+        bounds,
+        -math.pi / 2,
+        angle,
+        false,
+        pen
+          ..color = Colors.black.withValues(alpha: .48)
+          ..strokeWidth = 4 + 2 * reveal,
+      );
+      canvas.drawArc(
+        bounds,
+        -math.pi / 2,
+        angle,
+        false,
+        pen
+          ..color = accent.withValues(alpha: .88 + .12 * reveal)
+          ..strokeWidth = 2 + 2 * reveal,
+      );
+    }
+    if (reveal == 0) return;
     final marker = center + Offset(math.sin(angle), -math.cos(angle)) * radius;
     canvas.drawCircle(
       marker,
-      7,
-      Paint()..color = Colors.black.withValues(alpha: .6 * alpha),
+      7 * reveal,
+      Paint()..color = Colors.black.withValues(alpha: .6 * reveal),
     );
     canvas.drawCircle(
       marker,
-      5.2,
-      Paint()..color = Colors.white.withValues(alpha: alpha),
+      5.2 * reveal,
+      Paint()..color = Colors.white.withValues(alpha: reveal),
     );
   }
 
@@ -637,7 +706,7 @@ class _RingPainter extends CustomPainter {
   bool shouldRepaint(_RingPainter old) =>
       old.center != center ||
       old.value != value ||
-      old.alpha != alpha ||
+      old.reveal != reveal ||
       old.accent != accent;
 }
 
