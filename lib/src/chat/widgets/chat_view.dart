@@ -928,8 +928,9 @@ class ChatViewState extends ConsumerState<ChatView>
         if (!mounted ||
             ref.read(secureDestinationProvider) != destination ||
             ref.read(homeStateProvider).scope?.key != scope.key ||
-            _securePane != null)
+            _securePane != null) {
           return;
+        }
         _openSecure(
           scope,
           exchangeEnabled:

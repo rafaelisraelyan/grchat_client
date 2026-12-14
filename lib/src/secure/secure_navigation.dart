@@ -50,8 +50,9 @@ final secureInboxProvider =
       final session = ref.watch(sessionProvider);
       final connection = ref.watch(connectionProvider);
       final flags = ref.watch(messageFeaturesProvider).asData?.value;
-      if (session == null || flags?.contains('secure_inbox_v') != true)
+      if (session == null || flags?.contains('secure_inbox_v') != true) {
         return const {};
+      }
       final generation = connection.socketGeneration;
       final items = <String, SecureEntry>{};
       String? after;
@@ -59,15 +60,13 @@ final secureInboxProvider =
         for (var page = 0; page < 10; page++) {
           final response = await connection.request(
             'secure_inbox',
-            fields: {
-              'session_token': session.token,
-              if (after != null) 'after_dm': after,
-            },
+            fields: {'session_token': session.token, 'after_dm': ?after},
           );
           if (!ref.mounted ||
               generation != connection.socketGeneration ||
-              response['type'] != 'secure_inbox')
+              response['type'] != 'secure_inbox') {
             return const {};
+          }
           final previous = after;
           for (final item
               in (response['items'] as List).cast<Map<String, dynamic>>()) {

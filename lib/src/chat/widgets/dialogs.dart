@@ -767,8 +767,9 @@ Future<void> showNewDmDialog(BuildContext context, WidgetRef ref) async {
   var secret = false;
   var opening = false;
   Future<void> open(BuildContext ctx, bool secure) async {
-    if (opening || !context.mounted || ref.read(sessionProvider) != account)
+    if (opening || !context.mounted || ref.read(sessionProvider) != account) {
       return;
+    }
     opening = true;
     try {
       final dmId = await ref
@@ -776,8 +777,9 @@ Future<void> showNewDmDialog(BuildContext context, WidgetRef ref) async {
           .openDm(nick.text.trim());
       if (!ctx.mounted ||
           !context.mounted ||
-          ref.read(sessionProvider) != account)
+          ref.read(sessionProvider) != account) {
         return;
+      }
       secret = secure;
       Navigator.pop(ctx, dmId);
     } catch (e) {

@@ -36,6 +36,7 @@ import 'package:grchat_client/src/media/media_cache_provider.dart';
 import 'package:grchat_client/src/media/media_disk_cache.dart';
 import 'package:grchat_client/src/media/media_playback.dart';
 import 'package:grchat_client/src/voice/voice_state.dart';
+import 'package:grchat_client/src/widgets/toast.dart';
 
 import '../tool/redesign_demo.dart' show DemoCalls, DemoVoice;
 import '../tool/redesign_demo_data.dart';
@@ -121,6 +122,10 @@ void main() {
     expect(home.communities, hasLength(2));
     expect(find.text('Экспедиция'), findsWidgets);
     await capture.save('community', 'dark');
+    if (const bool.fromEnvironment('GRCHAT_R32_INTERACTIONS')) {
+      await _r32Interactions(tester, capture, container);
+      return;
+    }
     if (const bool.fromEnvironment('GRCHAT_ATLAS34')) {
       await _atlas34(tester, capture, container, home);
       return;
@@ -564,6 +569,87 @@ void main() {
   });
 }
 
+Future<void> _r32Interactions(
+  WidgetTester tester,
+  AtlasEvidence capture,
+  ProviderContainer container,
+) async {
+  Finder key(String id) => find.byKey(ValueKey(id));
+  Future<void> save(String name) async {
+    await tester.pump(const Duration(milliseconds: 100));
+    await capture.save('r32-$name', 'dark');
+  }
+
+  final nav = key('history.navigator');
+  if (nav.hitTestable().evaluate().isNotEmpty) {
+    await tester.tap(nav);
+    await tester.pump(const Duration(milliseconds: 260));
+    await save('unread');
+  }
+  final content = find.descendant(
+    of: key('camp1'),
+    matching: find.byType(SelectableText),
+  );
+  expect(content, findsOneWidget);
+  final start = tester.getTopLeft(content) + const Offset(2, 8);
+  final mouse = await tester.createGesture(kind: ui.PointerDeviceKind.mouse);
+  await mouse.addPointer(location: Offset.zero);
+  await mouse.moveTo(start);
+  await _settle(tester);
+  await save('hover');
+  await mouse.down(start);
+  await mouse.moveBy(const Offset(170, 0));
+  await mouse.up();
+  await _settle(tester);
+  await save('selection');
+  await capture.tapAndSave('selection.quote', 'r32-quote');
+  await mouse.moveTo(Offset.zero);
+  await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+  await _settle(tester);
+  Toast.success(tester.element(content), 'Текст скопирован');
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 260));
+  expect(key('gr-toast'), findsOneWidget);
+  await save('toast');
+  await tester.pump(const Duration(seconds: 3));
+  final community = container.read(homeStateProvider).communities.first;
+  final materials = community.channels.firstWhere(
+    (channel) => channel.id == 'materials',
+  );
+  await container
+      .read(homeStateProvider.notifier)
+      .selectChannel(community, materials);
+  await _settle(tester);
+  final circle = key('video-note-circle');
+  expect(circle, findsOneWidget);
+  await save('video-idle');
+  final player = container.read(mediaPlaybackProvider.notifier);
+  final note = container
+      .read(homeStateProvider)
+      .messages
+      .firstWhere((message) => message.media?.kind == MediaMessageKind.video);
+  try {
+    await tester.runAsync(() => player.toggle(note));
+    await tester.pump();
+    expect(
+      container.read(mediaPlaybackProvider).phase,
+      MediaPlaybackPhase.playing,
+    );
+    await save('video-play');
+    await mouse.moveTo(tester.getCenter(circle));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 210));
+    await save('video-seek');
+    await mouse.moveTo(Offset.zero);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 230));
+    await save('video-return');
+  } finally {
+    await tester.runAsync(player.stop);
+    await mouse.removePointer();
+  }
+}
+
 Future<void> _settle(WidgetTester tester) async {
   for (var index = 0; index < 8; index++) {
     await tester.pump(const Duration(milliseconds: 100));
@@ -675,9 +761,14 @@ class AtlasEvidence {
       ),
     'more.open': find.byKey(const ValueKey('reaction.more')),
     'open.photo': find.byKey(const ValueKey('open.sketch')),
-    'forward.open': find.descendant(
+    'selection.quote': find.byKey(const ValueKey('selection.quote')),
+    'more.message': find.descendant(
       of: find.byKey(const ValueKey('dm1')),
-      matching: find.byKey(const ValueKey('actions.forward')),
+      matching: find.byKey(const ValueKey('actions.more')),
+    ),
+    'forward.open': find.ancestor(
+      of: find.text('Переслать'),
+      matching: find.byWidgetPredicate((w) => w is PopupMenuItem),
     ),
     'reply.choose': find.ancestor(
       of: find.text('Ответить'),
@@ -869,6 +960,10 @@ class AtlasEvidence {
         'folder.filter',
         'timeline.ring',
         'timeline.center',
+        'gr-toast',
+        'history.navigator',
+        'video-note-circle',
+        'actions.reply',
 
         'forward.search',
         'forward.confirm',
@@ -1236,6 +1331,7 @@ Future<void> _atlas34(
   await mouse.moveTo(t.getCenter(field('dm1')));
   await save('actions');
   if (!before) {
+    await cap.tapAndSave('more.message', 'message-menu');
     await cap.tapAndSave('forward.open', 'destinations');
     await t.tap(field('dest.d:team'));
     await save('forward');
