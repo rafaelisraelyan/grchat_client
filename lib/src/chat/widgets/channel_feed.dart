@@ -216,11 +216,11 @@ class _PostCardState extends ConsumerState<PostCard> {
               .read(postEngagementProvider(channelId).notifier)
               .togglePin(m.id);
         } catch (_) {
-          if (mounted) Toast.show(context, 'Не удалось изменить закрепление');
+          if (mounted) Toast.error(context, 'Не удалось изменить закрепление');
         }
       case 'copy':
         await Clipboard.setData(ClipboardData(text: m.text));
-        if (mounted) Toast.show(context, 'Текст скопирован');
+        if (mounted) Toast.success(context, 'Текст скопирован');
       case 'edit':
         if (!_canEdit) return;
         final tc = TextEditingController(text: m.text);
@@ -253,7 +253,7 @@ class _PostCardState extends ConsumerState<PostCard> {
                 .read(homeStateProvider.notifier)
                 .editMessage(m.id, tc.text);
           } catch (e) {
-            if (mounted) Toast.show(context, '$e');
+            if (mounted) Toast.error(context, '$e');
           }
         }
       case 'delete':
@@ -284,7 +284,7 @@ class _PostCardState extends ConsumerState<PostCard> {
           try {
             await ref.read(homeStateProvider.notifier).deleteMessage(m.id);
           } catch (e) {
-            if (mounted) Toast.show(context, '$e');
+            if (mounted) Toast.error(context, '$e');
           }
         }
     }

@@ -561,9 +561,9 @@ class _CommunityGeneralView extends StatelessWidget {
   Future<void> _copyAddress(BuildContext context, String address) async {
     try {
       await Clipboard.setData(ClipboardData(text: address));
-      if (context.mounted) Toast.show(context, 'Адрес скопирован');
+      if (context.mounted) Toast.success(context, 'Адрес скопирован');
     } catch (_) {
-      if (context.mounted) Toast.show(context, 'Не удалось скопировать адрес');
+      if (context.mounted) Toast.error(context, 'Не удалось скопировать адрес');
     }
   }
 }

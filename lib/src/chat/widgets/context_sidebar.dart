@@ -452,7 +452,7 @@ class _VoiceTileState extends ConsumerState<VoiceTile> {
                                 );
                               } catch (e) {
                                 if (context.mounted) {
-                                  Toast.show(context, friendlyVoiceError(e));
+                                  Toast.error(context, friendlyVoiceError(e));
                                 }
                               }
                             },
@@ -644,7 +644,7 @@ Future<void> _peerMenu(
   if (action == null || !context.mounted) return;
   if (action == 'local' && !inChannel) {
     // Local mute only affects what I hear in my current room.
-    Toast.show(context, 'Зайди в войс, чтобы заглушить');
+    Toast.warning(context, 'Зайди в войс, чтобы заглушить');
     return;
   }
   try {
@@ -660,7 +660,7 @@ Future<void> _peerMenu(
       if (context.mounted && r != null) Toast.show(context, r);
     }
   } catch (e) {
-    if (context.mounted) Toast.show(context, friendlyVoiceError(e));
+    if (context.mounted) Toast.error(context, friendlyVoiceError(e));
   }
 }
 
@@ -701,10 +701,10 @@ Future<void> _limitDialog(
   try {
     await st.setLimit(channelId: channel.id, limit: value);
     if (context.mounted) {
-      Toast.show(context, value == 0 ? 'Лимит снят' : 'Лимит: $value уч.');
+      Toast.success(context, value == 0 ? 'Лимит снят' : 'Лимит: $value уч.');
     }
   } catch (e) {
-    if (context.mounted) Toast.show(context, friendlyVoiceError(e));
+    if (context.mounted) Toast.error(context, friendlyVoiceError(e));
   }
 }
 

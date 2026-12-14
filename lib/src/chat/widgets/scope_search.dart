@@ -244,7 +244,7 @@ class ScopeSearchState extends ConsumerState<ScopeSearch> {
     } catch (_) {
       if (mounted) {
         setState(() => hits.remove(hit.id));
-        Toast.show(context, 'Публикация недоступна');
+        Toast.warning(context, 'Публикация недоступна');
       }
     }
   }

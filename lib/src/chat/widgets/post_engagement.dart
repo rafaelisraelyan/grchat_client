@@ -156,14 +156,14 @@ class PostEngagementFooter extends ConsumerWidget {
       await action();
     } on GrchatException catch (error) {
       if (!context.mounted) return;
-      Toast.show(context, switch (error.code) {
+      Toast.error(context, switch (error.code) {
         'FORBIDDEN' || 'NOT_MEMBER' => 'Действие недоступно для вашей роли',
         'POST_NOT_FOUND' => 'Публикация недоступна',
         _ => 'Не удалось сохранить изменение',
       });
     } catch (_) {
       if (context.mounted) {
-        Toast.show(context, 'Не удалось сохранить изменение');
+        Toast.error(context, 'Не удалось сохранить изменение');
       }
     }
   }

@@ -175,7 +175,7 @@ Future<void> _openCommunity(
       }
     }
   } catch (e) {
-    if (context.mounted) Toast.show(context, '$e');
+    if (context.mounted) Toast.error(context, '$e');
   }
 }
 
@@ -601,7 +601,7 @@ Future<void> _applyNavigationAnswer(
           account ?? '',
         ).where((place) => place.key == answer.value).firstOrNull;
         if (place == null) {
-          Toast.show(context, 'Это место больше недоступно.');
+          Toast.warning(context, 'Это место больше недоступно.');
           return;
         }
         if (place.community case final community?) {
@@ -624,7 +624,7 @@ Future<void> _applyNavigationAnswer(
         }
     }
   } catch (error) {
-    if (context.mounted && isCurrentAccount()) Toast.show(context, '$error');
+    if (context.mounted && isCurrentAccount()) Toast.error(context, '$error');
   }
 }
 
@@ -745,7 +745,7 @@ Future<void> showInviteDialog(BuildContext context, WidgetRef ref) async {
             onPressed: () {
               Clipboard.setData(ClipboardData(text: code));
               Navigator.pop(ctx);
-              Toast.show(context, 'Код скопирован');
+              Toast.success(context, 'Код скопирован');
             },
             child: const Text('Копировать'),
           ),
@@ -753,7 +753,7 @@ Future<void> showInviteDialog(BuildContext context, WidgetRef ref) async {
       ),
     );
   } catch (e) {
-    if (context.mounted) Toast.show(context, '$e');
+    if (context.mounted) Toast.error(context, '$e');
   }
 }
 
@@ -781,7 +781,7 @@ Future<void> showNewDmDialog(BuildContext context, WidgetRef ref) async {
       secret = secure;
       Navigator.pop(ctx, dmId);
     } catch (e) {
-      if (ctx.mounted && context.mounted) Toast.show(context, '$e');
+      if (ctx.mounted && context.mounted) Toast.error(context, '$e');
     } finally {
       opening = false;
     }

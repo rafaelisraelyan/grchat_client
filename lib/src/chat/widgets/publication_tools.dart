@@ -38,7 +38,7 @@ Future<DateTime?> choosePostTime(
     time.minute,
   );
   if (!local.isAfter(DateTime.now())) {
-    Toast.show(context, 'Выберите время в будущем');
+    Toast.warning(context, 'Выберите время в будущем');
     return null;
   }
   return local.toUtc();
@@ -199,7 +199,7 @@ class _PublicationQueueDialogState
       await action();
       if (mounted) setState(() => _posts = _load());
     } catch (_) {
-      if (mounted) Toast.show(context, 'Не удалось изменить очередь');
+      if (mounted) Toast.error(context, 'Не удалось изменить очередь');
     } finally {
       if (mounted) setState(() => _busy = false);
     }

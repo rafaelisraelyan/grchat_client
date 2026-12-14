@@ -198,14 +198,14 @@ class _SaveAttachmentButtonState extends ConsumerState<SaveAttachmentButton>
         onProgress: (v) => report(original == null ? .9 + v * .1 : v),
       );
       if (mounted && current()) {
-        Toast.show(context, 'Сохранено · ${saved.uri.pathSegments.last}');
+        Toast.success(context, 'Сохранено · ${saved.uri.pathSegments.last}');
       }
     } on MediaTransferCancelled {
       // Deliberate cancellation also runs private-file cleanup.
     } catch (_) {
       if (mounted && current()) {
         setState(() => _failed = true);
-        Toast.show(context, 'Файл не сохранён. Повторите загрузку.');
+        Toast.error(context, 'Файл не сохранён. Повторите загрузку.');
       }
     } finally {
       await removeMediaTemporaryDirectory(temporary);

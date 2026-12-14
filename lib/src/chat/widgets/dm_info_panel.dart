@@ -129,7 +129,7 @@ class DmInfoPanel extends ConsumerWidget {
                             text: addressOf(SearchTargetType.user, peer.nick),
                           ),
                         );
-                        Toast.show(context, 'Адрес скопирован');
+                        Toast.success(context, 'Адрес скопирован');
                       },
                       child: Padding(
                         padding: const EdgeInsets.symmetric(vertical: 4),

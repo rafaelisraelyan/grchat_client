@@ -653,7 +653,7 @@ class _CommunityChannelLayoutViewState
       await task();
     } on GrchatException catch (error) {
       if (!mounted) return;
-      Toast.show(context, switch (error.code) {
+      Toast.error(context, switch (error.code) {
         'FORBIDDEN' ||
         'NOT_MEMBER' ||
         'NO_PERMISSION' => 'Нет прав для изменения структуры',
@@ -665,7 +665,7 @@ class _CommunityChannelLayoutViewState
       });
     } catch (_) {
       if (mounted) {
-        Toast.show(context, 'Не удалось сохранить структуру каналов');
+        Toast.error(context, 'Не удалось сохранить структуру каналов');
       }
     }
   }

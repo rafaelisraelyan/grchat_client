@@ -81,11 +81,11 @@ class _VoiceAccessDialogState extends ConsumerState<_VoiceAccessDialog> {
       final result = await _request(set: selected);
       if (!mounted) return;
       if (result['eviction_pending'] == true) {
-        Toast.show(context, 'Права обновлены. Отключение ещё выполняется');
+        Toast.warning(context, 'Права обновлены. Отключение ещё выполняется');
       }
       Navigator.pop(context);
     } catch (_) {
-      if (mounted) Toast.show(context, 'Не удалось изменить доступ к комнате');
+      if (mounted) Toast.error(context, 'Не удалось изменить доступ к комнате');
     } finally {
       if (mounted) setState(() => _saving = false);
     }

@@ -262,7 +262,7 @@ class FindDialogState extends State<FindDialog> {
                 ),
                 onCopy: () {
                   Clipboard.setData(ClipboardData(text: server.address));
-                  Toast.show(context, 'Адрес скопирован');
+                  Toast.success(context, 'Адрес скопирован');
                 },
               ),
             ],
@@ -288,7 +288,7 @@ class FindDialogState extends State<FindDialog> {
                 ),
                 onCopy: () {
                   Clipboard.setData(ClipboardData(text: channel.address));
-                  Toast.show(context, 'Адрес скопирован');
+                  Toast.success(context, 'Адрес скопирован');
                 },
               ),
             ],
@@ -311,7 +311,7 @@ class FindDialogState extends State<FindDialog> {
                       text: addressOf(SearchTargetType.user, userNick),
                     ),
                   );
-                  Toast.show(context, 'Адрес скопирован');
+                  Toast.success(context, 'Адрес скопирован');
                 },
               ),
             ],

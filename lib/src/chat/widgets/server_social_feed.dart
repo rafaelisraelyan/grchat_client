@@ -238,13 +238,13 @@ class _ServerSocialFeedState extends ConsumerState<_ServerSocialFeed> {
       } else {
         final status = await repo.decide(item.id, action);
         if (!mounted) return;
-        if (status == 'expired') Toast.show(context, 'Приглашение истекло');
+        if (status == 'expired') Toast.warning(context, 'Приглашение истекло');
         if (status == 'accepted' && item.kind != 'friend') {
           await ref.read(homeStateProvider.notifier).refresh();
         }
       }
     } catch (e) {
-      if (mounted) Toast.show(context, discoveryError(e));
+      if (mounted) Toast.error(context, discoveryError(e));
     } finally {
       if (mounted) {
         setState(() => changing = false);
@@ -278,7 +278,7 @@ class _ServerSocialFeedState extends ConsumerState<_ServerSocialFeed> {
       open(ChannelScope(null, channel), item.id);
     } catch (_) {
       if (mounted) {
-        Toast.show(context, 'Материал недоступен');
+        Toast.warning(context, 'Материал недоступен');
         _load();
       }
     }
@@ -291,7 +291,7 @@ class _ServerSocialFeedState extends ConsumerState<_ServerSocialFeed> {
           _AddressedRequest(account: ref.read(sessionProvider)!.userId),
     );
     if (mounted && accepted == true) {
-      Toast.show(context, 'Запрос отправлен');
+      Toast.success(context, 'Запрос отправлен');
       final reset = filter != null;
       filter = null;
       _load(reset: reset);

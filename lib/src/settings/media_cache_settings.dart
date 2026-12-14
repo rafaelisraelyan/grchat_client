@@ -25,7 +25,7 @@ class _MediaCacheSettingsState extends ConsumerState<MediaCacheSettings> {
       if (mounted) ref.invalidate(mediaCacheLimitProvider);
       await cache.resize(limit * 1024 * 1024);
     } catch (_) {
-      if (mounted) Toast.show(context, 'Не удалось изменить размер кэша');
+      if (mounted) Toast.error(context, 'Не удалось изменить размер кэша');
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -37,9 +37,9 @@ class _MediaCacheSettingsState extends ConsumerState<MediaCacheSettings> {
     setState(() => _clearing = true);
     try {
       await cache.clearAccount(account);
-      if (mounted) Toast.show(context, 'Кэш медиа очищен');
+      if (mounted) Toast.success(context, 'Кэш медиа очищен');
     } catch (_) {
-      if (mounted) Toast.show(context, 'Не удалось очистить кэш медиа');
+      if (mounted) Toast.error(context, 'Не удалось очистить кэш медиа');
     } finally {
       if (mounted) setState(() => _clearing = false);
     }

@@ -57,7 +57,7 @@ class ChannelInfoPanel extends ConsumerWidget {
                           text: addressOf(SearchTargetType.channel, ch.alias),
                         ),
                       );
-                      Toast.show(context, 'Адрес скопирован');
+                      Toast.success(context, 'Адрес скопирован');
                     },
                     child: Padding(
                       padding: const EdgeInsets.symmetric(vertical: 4),
@@ -112,7 +112,7 @@ class ChannelInfoPanel extends ConsumerWidget {
             await ref.read(chatRepositoryProvider).unsubscribeChannel(ch.alias);
             await ref.read(homeStateProvider.notifier).refresh();
           } catch (e) {
-            if (context.mounted) Toast.show(context, '$e');
+            if (context.mounted) Toast.error(context, '$e');
           }
         },
         child: const Text('Отписаться'),
@@ -133,7 +133,7 @@ class ChannelInfoPanel extends ConsumerWidget {
               await st.selectStandaloneChannel(mine.first);
             }
           } catch (e) {
-            if (context.mounted) Toast.show(context, '$e');
+            if (context.mounted) Toast.error(context, '$e');
           }
         },
         child: const Text('Подписаться'),

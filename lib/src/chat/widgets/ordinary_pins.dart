@@ -112,7 +112,7 @@ Future<void> changeOrdinaryPin(
   } catch (error) {
     if (!context.mounted || !current()) return;
     ref.invalidate(ordinaryPinsProvider(key));
-    Toast.show(context, switch (error) {
+    Toast.error(context, switch (error) {
       GrchatException(code: 'PIN_LIMIT') =>
         'Уже закреплено 20 сообщений. Снимите одно закрепление.',
       GrchatException(code: 'NOT_FOUND') => 'Сообщение удалено или недоступно.',

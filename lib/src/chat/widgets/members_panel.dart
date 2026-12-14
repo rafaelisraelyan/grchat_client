@@ -209,7 +209,7 @@ class _MemberRowState extends ConsumerState<_MemberRow> {
       await Clipboard.setData(
         ClipboardData(text: addressOf(SearchTargetType.user, target.nick)),
       );
-      if (context.mounted) Toast.show(context, 'Адрес скопирован');
+      if (context.mounted) Toast.success(context, 'Адрес скопирован');
       return;
     }
     final id = cid;
@@ -239,7 +239,7 @@ class _MemberRowState extends ConsumerState<_MemberRow> {
           }
       }
     } catch (e) {
-      if (context.mounted) Toast.show(context, '$e');
+      if (context.mounted) Toast.error(context, '$e');
     }
   }
 

@@ -21,6 +21,7 @@ import '../notify/notify.dart';
 import '../update/update_service.dart';
 import '../voice/voice_state.dart';
 import '../widgets/esc_pop.dart';
+import '../widgets/toast.dart';
 import 'account_panel.dart';
 import 'media_cache_settings.dart';
 import 'theme_picker.dart';
@@ -607,12 +608,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       await ref.read(authRepositoryProvider).logout();
     } catch (_) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Локальный выход. Сервер не подтвердил завершение сеанса.',
-            ),
-          ),
+        Toast.error(
+          context,
+          'Локальный выход. Сервер не подтвердил завершение сеанса.',
+          critical: true,
         );
       }
     }

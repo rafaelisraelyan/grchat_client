@@ -115,13 +115,13 @@ class CommunityInvitationsView extends ConsumerWidget {
         unawaited(
           ref.read(homeStateProvider.notifier).refresh().catchError((_) {}),
         );
-        Toast.show(context, 'Доступ к приглашениям закрыт');
+        Toast.warning(context, 'Доступ к приглашениям закрыт');
         return;
       }
       await Clipboard.setData(ClipboardData(text: code));
-      if (context.mounted) Toast.show(context, 'Код приглашения скопирован');
+      if (context.mounted) Toast.success(context, 'Код приглашения скопирован');
     } catch (_) {
-      if (context.mounted) Toast.show(context, 'Не удалось скопировать код');
+      if (context.mounted) Toast.error(context, 'Не удалось скопировать код');
     }
   }
 

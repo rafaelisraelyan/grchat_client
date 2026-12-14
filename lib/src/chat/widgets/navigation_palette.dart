@@ -956,7 +956,7 @@ Future<void> showForwardCopy(
     },
   );
   if (ok == true && context.mounted) {
-    Toast.show(
+    Toast.success(
       context,
       serverForward ? 'Сообщение переслано' : 'Копия отправлена',
     );
