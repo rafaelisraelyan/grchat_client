@@ -20,6 +20,7 @@ import '../../media/video_thumbnail.dart';
 import '../../media/video_thumbnail_capture.dart';
 import '../../transport/grchat_connection.dart';
 import '../../widgets/esc_pop.dart';
+import '../../widgets/toast.dart';
 import '../home_state.dart';
 import '../models.dart';
 import '../chat_repository.dart';
@@ -876,9 +877,7 @@ class _AttachmentPreview extends StatelessWidget {
             onPressed: () async {
               if (!await openDocumentPreview(path!, file.extension) &&
                   context.mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('Не удалось открыть документ.')),
-                );
+                Toast.error(context, 'Не удалось открыть документ.');
               }
             },
           ).labelOnly

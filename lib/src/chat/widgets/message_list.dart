@@ -477,7 +477,7 @@ class _MessageRowState extends ConsumerState<_MessageRow> {
         ref.read(recentPostReactionsProvider.notifier).record(choice);
       }
     } catch (_) {
-      if (mounted) Toast.show(context, 'Не удалось изменить реакцию.');
+      if (mounted) Toast.error(context, 'Не удалось изменить реакцию.');
     } finally {
       if (mounted) setState(() => _reacting = false);
     }
@@ -772,14 +772,14 @@ class _MessageRowState extends ConsumerState<_MessageRow> {
         await Clipboard.setData(
           ClipboardData(text: choice == 'part' ? selected : m.text),
         );
-        if (context.mounted) Toast.show(context, 'Текст скопирован');
+        if (context.mounted) Toast.success(context, 'Текст скопирован');
       case 'read':
         try {
           await ref.read(homeStateProvider.notifier).markRead(m);
-          if (context.mounted) Toast.show(context, 'Отмечено прочитанным');
+          if (context.mounted) Toast.success(context, 'Отмечено прочитанным');
         } catch (_) {
           if (context.mounted) {
-            Toast.show(context, 'Не удалось отметить прочитанным.');
+            Toast.error(context, 'Не удалось отметить прочитанным.');
           }
         }
       case 'reply':
@@ -821,7 +821,7 @@ class _MessageRowState extends ConsumerState<_MessageRow> {
             .read(homeStateProvider.notifier)
             .deleteMessage(widget.message.id);
       } catch (e) {
-        if (context.mounted) Toast.show(context, '$e');
+        if (context.mounted) Toast.error(context, '$e');
       }
     }
   }

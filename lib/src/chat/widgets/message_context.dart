@@ -212,7 +212,7 @@ Future<void> showMessageContext(
                               if (ctx.mounted) Navigator.pop(ctx);
                             } catch (_) {
                               if (ctx.mounted) {
-                                Toast.show(
+                                Toast.error(
                                   ctx,
                                   'Не удалось отметить прочитанным',
                                 );
@@ -237,7 +237,7 @@ Future<void> showMessageContext(
     }
   } catch (_) {
     if (context.mounted && ref.read(sessionProvider) == session) {
-      Toast.show(context, 'Сообщение удалено или недоступно.');
+      Toast.warning(context, 'Сообщение удалено или недоступно.');
     }
   }
 }

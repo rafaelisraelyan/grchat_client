@@ -1015,7 +1015,7 @@ class ChatViewState extends ConsumerState<ChatView>
                           ),
                         ),
                       );
-                      Toast.show(context, 'Адрес скопирован');
+                      Toast.success(context, 'Адрес скопирован');
                     },
                   ).labelOnly,
                 IconButton(
@@ -1061,16 +1061,18 @@ class ChatViewState extends ConsumerState<ChatView>
           OrdinaryPinBar(scope: scope),
         Expanded(
           key: _readingArea,
-          child: data.loading
-              ? const Center(child: CircularProgressIndicator())
-              : data.scope == null
-              ? const Center(child: Text('Выберите диалог или канал'))
-              : data.messages.isEmpty
-              ? EmptyChat(
-                  scope: data.scope!,
-                  myId: ref.watch(sessionProvider)?.userId ?? '',
-                )
-              : _messageHistory(context, data),
+          child: ToastViewport(
+            child: data.loading
+                ? const Center(child: CircularProgressIndicator())
+                : data.scope == null
+                ? const Center(child: Text('Выберите диалог или канал'))
+                : data.messages.isEmpty
+                ? EmptyChat(
+                    scope: data.scope!,
+                    myId: ref.watch(sessionProvider)?.userId ?? '',
+                  )
+                : _messageHistory(context, data),
+          ),
         ),
         if (scope != null && !canWrite)
           const Padding(
@@ -1297,7 +1299,7 @@ class ChatViewState extends ConsumerState<ChatView>
       _ when hasRecord => null,
       _ => 'Нет подтверждения. Проверьте историю перед повтором.',
     };
-    if (notice != null) Toast.show(context, notice);
+    if (notice != null) Toast.error(context, notice, critical: true);
   }
 
   Future<void> _openPending(Scope scope) async {
@@ -1319,7 +1321,7 @@ class ChatViewState extends ConsumerState<ChatView>
       items = await ref.refresh(pendingMessagesProvider(target).future);
     } on GrchatException {
       if (mounted && current()) {
-        Toast.show(context, 'Не удалось прочитать квитанции.');
+        Toast.error(context, 'Не удалось прочитать квитанции.');
       }
       return;
     }
@@ -1399,7 +1401,7 @@ class ChatViewState extends ConsumerState<ChatView>
       }
     } catch (error) {
       if (!mounted || !current()) return;
-      Toast.show(context, switch (error is GrchatException
+      Toast.error(context, switch (error is GrchatException
           ? error.code
           : null) {
         'REQUEST_EXPIRED' => 'Срок подтверждения истёк. Проверьте историю.',
@@ -1621,13 +1623,20 @@ class ChatViewState extends ConsumerState<ChatView>
                                   ),
                                   Expanded(
                                     key: _readingArea,
-                                    child: data.loading
-                                        ? const Center(
-                                            child: CircularProgressIndicator(),
-                                          )
-                                        : posts.isEmpty
-                                        ? _broadcastEmpty(channel)
-                                        : _feedList(posts, scope, current?.id),
+                                    child: ToastViewport(
+                                      child: data.loading
+                                          ? const Center(
+                                              child:
+                                                  CircularProgressIndicator(),
+                                            )
+                                          : posts.isEmpty
+                                          ? _broadcastEmpty(channel)
+                                          : _feedList(
+                                              posts,
+                                              scope,
+                                              current?.id,
+                                            ),
+                                    ),
                                   ),
                                   _broadcastFooter(context, scope),
                                 ],
@@ -1868,7 +1877,7 @@ class ChatViewState extends ConsumerState<ChatView>
         try {
           await home.setMuted(key, !home.muted(key));
         } catch (_) {
-          if (mounted) Toast.show(context, 'Не удалось изменить уведомления');
+          if (mounted) Toast.error(context, 'Не удалось изменить уведомления');
         }
       },
       itemBuilder: (_) => [
@@ -1894,14 +1903,14 @@ class ChatViewState extends ConsumerState<ChatView>
               .setMuted(scope.key, !muted);
           if (mounted) ref.invalidate(broadcastNotificationsMutedProvider(key));
         } catch (_) {
-          if (mounted) Toast.show(context, 'Не удалось изменить уведомления');
+          if (mounted) Toast.error(context, 'Не удалось изменить уведомления');
         }
       case 'copy':
         if (ch.alias.isNotEmpty) {
           await Clipboard.setData(
             ClipboardData(text: addressOf(SearchTargetType.channel, ch.alias)),
           );
-          if (mounted) Toast.show(context, 'Адрес скопирован');
+          if (mounted) Toast.success(context, 'Адрес скопирован');
         }
       case 'grant-role':
         if (mounted) {
@@ -1925,7 +1934,7 @@ class ChatViewState extends ConsumerState<ChatView>
           await repo.unsubscribeChannel(ch.alias);
           await _reselectBroadcast(ch.alias);
         } catch (e) {
-          if (mounted) Toast.show(context, '$e');
+          if (mounted) Toast.error(context, '$e');
         }
     }
   }
@@ -2100,7 +2109,7 @@ class ChatViewState extends ConsumerState<ChatView>
     }
     if (!mounted || !current()) return;
     if (!loaded()) {
-      Toast.show(
+      Toast.error(
         context,
         'Не удалось найти закреплённую публикацию в истории.',
       );
@@ -2134,7 +2143,7 @@ class ChatViewState extends ConsumerState<ChatView>
         await _showPost(scope, post);
       }
     } catch (_) {
-      if (mounted) Toast.show(context, 'Публикация недоступна');
+      if (mounted) Toast.warning(context, 'Публикация недоступна');
     }
   }
 
@@ -2332,7 +2341,7 @@ class ChatViewState extends ConsumerState<ChatView>
       await ref.read(chatRepositoryProvider).subscribeChannel(channel.alias);
       await _reselectBroadcast(channel.alias);
     } catch (e) {
-      if (mounted) Toast.show(context, '$e');
+      if (mounted) Toast.error(context, '$e');
     }
   }
 
@@ -2502,7 +2511,7 @@ class ChatViewState extends ConsumerState<ChatView>
         ref.read(editingMessageProvider.notifier).clear();
       }
     } catch (e) {
-      if (mounted) Toast.show(context, '$e');
+      if (mounted) Toast.error(context, '$e');
     }
   }
 
@@ -2661,7 +2670,7 @@ class ChatViewState extends ConsumerState<ChatView>
       picked = await FilePicker.pickFiles();
     } catch (e) {
       DesktopLog.write('picker: open failed $e');
-      if (mounted) Toast.show(context, 'Не удалось открыть выбор файла.');
+      if (mounted) Toast.error(context, 'Не удалось открыть выбор файла.');
       return false;
     }
     if (picked.isEmpty) {
@@ -2676,7 +2685,7 @@ class ChatViewState extends ConsumerState<ChatView>
                     .value
                     ?.contains('multi_attachment_v') !=
                 true) {
-      Toast.show(
+      Toast.error(
         context,
         picked.length > 5
             ? 'Выберите не более пяти файлов.'
@@ -2724,7 +2733,7 @@ class ChatViewState extends ConsumerState<ChatView>
     } on MediaTransferCancelled {
       return false;
     } catch (e) {
-      if (mounted) Toast.show(context, friendlyUploadError(e));
+      if (mounted) Toast.error(context, friendlyUploadError(e));
       return false;
     } finally {
       if (mounted) setState(() => _uploading = null);

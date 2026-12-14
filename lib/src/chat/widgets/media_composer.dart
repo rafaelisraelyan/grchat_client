@@ -179,7 +179,7 @@ class _UnifiedMediaComposerState extends ConsumerState<UnifiedMediaComposer> {
     }
     if (!mounted || !_isCurrent(scopeKey, account)) return;
     if (devices.isEmpty) {
-      Toast.show(context, 'Камера недоступна');
+      Toast.warning(context, 'Камера недоступна');
       return;
     }
     final choice = await showEscDialog<String>(
