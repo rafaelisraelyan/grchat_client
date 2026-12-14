@@ -880,6 +880,9 @@ void main() {
         overrides: [
           sessionProvider.overrideWith(_FakeSession.new),
           homeStateProvider.overrideWith(_FakeHomeHover.new),
+          messageFeaturesProvider.overrideWith(
+            (_) async => {'message_reply_v', 'message_quote_v'},
+          ),
         ],
         child: MaterialApp(
           theme: grchatLight,
@@ -895,6 +898,11 @@ void main() {
     await g.moveTo(t.getCenter(find.text('Моё сообщение')));
     // Settle, not a single pump: the hover fade-in needs ticker frames.
     await t.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('actions.reply')).hitTestable(),
+      findsOneWidget,
+    );
+    expect(findActionHint('Переслать'), findsNothing);
     await expectLater(
       find.byType(HomeScreen),
       matchesGoldenFile('goldens/hover.png'),

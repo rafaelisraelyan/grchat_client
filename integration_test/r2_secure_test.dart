@@ -592,13 +592,16 @@ void main() {
     expect(await repo.historyDm(dmId), isEmpty);
     await repo.sendDm(dmId, 'Тропа через мост 🗺 до станции');
     final source = (await other.historyDm(dmId)).single;
-    await other.messageAction(
-      'message_send',
-      dmId: dmId,
-      requestId: newClientRequestId(),
-      text: 'Принято',
-      origin: source.id,
-      quote: 'мост 🗺',
+    await profiles.on(
+      secondDir,
+      () => other.messageAction(
+        'message_send',
+        dmId: dmId,
+        requestId: newClientRequestId(),
+        text: 'Принято',
+        origin: source.id,
+        quote: 'мост 🗺',
+      ),
     );
     final received = (await repo.historyDm(dmId)).last.action;
     expect(received.selectedQuote, isTrue);
