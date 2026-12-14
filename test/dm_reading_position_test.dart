@@ -116,14 +116,15 @@ class _History extends HomeState {
   }
 }
 
-Message _message(int sequence, {String? author}) => Message(
+Message _message(int sequence, {String? author, String? body}) => Message(
   id: 'm-$sequence',
   dmId: 'history',
   authorId: author ?? 'person-${sequence % 2}',
   authorNick: author == _mine ? 'Я' : 'Собеседник',
   text:
+      body ??
       'Сообщение $sequence — Когда длинная строка меняет высоту, история должна оставаться рядом с тем же сообщением. '
-      'Следующая строка проверяет ширину рабочей области.',
+          'Следующая строка проверяет ширину рабочей области.',
   createdAt: DateTime.utc(
     2026,
     12,
@@ -205,6 +206,27 @@ void _expectPosition(
 }
 
 void main() {
+  test('A03 live edits preserve only valid fragments and deletion clears the reply', () {
+    final app = ProviderContainer.test(
+      overrides: [
+        homeStateProvider.overrideWith(_History.new),
+        sessionProvider.overrideWith(_Account.new),
+      ],
+    );
+    final home = app.read(homeStateProvider.notifier) as _History;
+    final source = _message(1, body: 'через мост');
+    home.select('history', [source]);
+    final reply = app.read(replyingMessageProvider.notifier);
+    reply.begin(source, quote: 'мост');
+    home.select('history', [_message(1, body: 'через новый мост')]);
+    expect(app.read(replyingMessageProvider)?.message.text, 'через новый мост');
+    expect(app.read(replyingMessageProvider)?.quote, 'мост');
+    home.select('history', [_message(1, body: 'по дороге')]);
+    expect(app.read(replyingMessageProvider), isNull);
+    reply.begin(_message(1, body: 'по дороге'));
+    home.select('history', []);
+    expect(app.read(replyingMessageProvider), isNull);
+  });
   for (final enabled in [true, false]) {
     testWidgets(
       'QA B01 open new DM dialog and profile visibility, build=$experimentalMlsBuild server=$enabled',

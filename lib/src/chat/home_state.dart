@@ -345,6 +345,24 @@ class ReplyingMessage extends Notifier<ReplyDraft?> {
     ref.watch(sessionProvider);
     ref.watch(homeStateProvider.select((s) => s.scope?.key));
     ref.watch(editingMessageProvider);
+    // Keep ownership one-way. HomeState must never read a provider that
+    // watches HomeState, including on an asynchronous edit or delete push.
+    ref.listen(homeStateProvider.select((s) => s.messages), (before, after) {
+      final draft = state;
+      if (draft == null) return;
+      final current = after.where((m) => m.id == draft.id).firstOrNull;
+      if (current == null) {
+        if (before?.any((m) => m.id == draft.id) == true) clear();
+        return;
+      }
+      if (current.text == draft.message.text) return;
+      final quote = draft.quote;
+      if (quote != null && !current.text.contains(quote)) {
+        clear();
+      } else {
+        begin(current, quote: quote);
+      }
+    });
     return null;
   }
 
@@ -1515,21 +1533,6 @@ class HomeState extends Notifier<HomeData> {
               )
               .toList(),
         );
-        final draft = ref.read(replyingMessageProvider);
-        if (draft != null && draft.id == ev['message_id']) {
-          final current = state.messages
-              .where((m) => m.id == draft.id)
-              .firstOrNull;
-          if (current != null) {
-            // Do not turn a selected quote into a full reply without consent.
-            final reply = ref.read(replyingMessageProvider.notifier);
-            if (draft.quote != null && !current.text.contains(draft.quote!)) {
-              reply.clear();
-            } else {
-              reply.begin(current, quote: draft.quote);
-            }
-          }
-        }
       case 'message_deleted':
         _syncAfterPush(ev);
         final deletedId = ev['message_id']?.toString();
@@ -1547,10 +1550,6 @@ class HomeState extends Notifier<HomeData> {
                     : m,
           ],
         );
-        if (deletedId != null &&
-            ref.read(replyingMessageProvider)?.id == deletedId) {
-          ref.read(replyingMessageProvider.notifier).clear();
-        }
       case 'presence':
         // Online transition or offline stamp for one user. Keyed by
         // user id, so the 1-1 header/panel pick it up without a refetch.
