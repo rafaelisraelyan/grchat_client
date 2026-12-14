@@ -63,7 +63,10 @@ class SecureRoomLease {
     if (_closed) return;
     _closed = true;
     try {
-      await room.disconnect();
+      // An unjoined SDK room never emits EngineDisconnectedEvent.
+      if (room.connectionState != ConnectionState.disconnected) {
+        await room.disconnect();
+      }
     } finally {
       try {
         await room.dispose();

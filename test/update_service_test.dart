@@ -126,6 +126,28 @@ void main() {
       UpdateCenter.selectRelease(releases, UpdateChannel.beta)?.version,
       '1.5.11+3',
     );
+    // Aliases of the same SemVer version can be split across GitHub pages.
+    // Prefer the highest valid PE build, without making it an upgrade.
+    final aliases = [
+      release('v1.5.11'),
+      release('v1.5.11+3'),
+      release('v1.5.11+65535'),
+      release('v1.5.11+65536'),
+      release('v65536.0.0+1'),
+      release('v1.5.12+001'),
+    ];
+    for (final listing in [aliases, aliases.reversed]) {
+      for (final channel in UpdateChannel.values) {
+        final selected = UpdateCenter.selectRelease(listing, channel)!;
+        expect(selected.version, '1.5.11+65535');
+        expect(
+          ReleaseVersion.parse(selected.version)!.compareTo(
+            ReleaseVersion.parse('1.5.11+3')!,
+          ),
+          0,
+        );
+      }
+    }
   });
 
   /// The trust gate: an update installs only with a valid Ed25519 signature
