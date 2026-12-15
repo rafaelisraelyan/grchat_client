@@ -18,14 +18,16 @@ import 'call_state_ringing_test.dart' show FakeTones;
 
 class _Inbox extends GrchatConnection {
   int polls = 0;
+  bool emptyFirst = false;
   @override
   Future<Map<String, dynamic>> request(
     String type, {
     String? reqId,
     Map<String, dynamic> fields = const {},
   }) async {
-    expect(type, 'secure_inbox');
+    if (type != 'secure_inbox') throw StateError('Unexpected $type');
     polls++;
+    if (emptyFirst && polls == 1) return {'type': type, 'items': []};
     return {
       'type': type,
       'items': [
@@ -143,6 +145,36 @@ void main() {
     hub.dispose();
     await _drain();
     container.dispose();
+  });
+
+  testWidgets('A first offer does not wait for an idle 20-second poll', (
+    tester,
+  ) async {
+    final connection = _Inbox()..emptyFirst = true;
+    final work = ProviderContainer(
+      overrides: [
+        connectionProvider.overrideWithValue(connection),
+        messageFeaturesProvider.overrideWith(
+          (_) async => {'secure_dm_v', 'secure_inbox_v'},
+        ),
+      ],
+    );
+    work
+        .read(sessionProvider.notifier)
+        .set(Session(userId: 'user', nick: 'Me', token: 'fixture'));
+    try {
+      await work.read(messageFeaturesProvider.future);
+      final listener = work.listen(secureInboxProvider, (_, _) {});
+      await tester.pump();
+      expect(connection.polls, experimentalMlsBuild ? 1 : 0);
+      await tester.pump(const Duration(seconds: 4));
+      await work.read(secureInboxProvider.future);
+      expect(connection.polls, experimentalMlsBuild ? 2 : 0);
+      listener.close();
+    } finally {
+      work.dispose();
+      connection.dispose();
+    }
   });
 
   test('Workspace inbox only wakes a registered pair in Research', () async {

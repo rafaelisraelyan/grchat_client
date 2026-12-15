@@ -11,6 +11,7 @@ import 'package:flutter/services.dart';
 
 import '../chat/widgets/dialogs.dart' show UniversalSearchField;
 import 'device_trust.dart';
+import 'device_management.dart';
 import 'secure_dm.dart';
 import 'secure_call_actions.dart';
 import 'secure_media_widgets.dart';
@@ -572,6 +573,32 @@ class _SessionState extends State<_Session> with WidgetsBindingObserver {
                                     ),
                                   ),
                                 if (dm != null) ...[
+                                  if (experimentalMlsBuild &&
+                                      widget.screen.exchangeEnabled &&
+                                      !disabled &&
+                                      (verification ||
+                                          phase == SecurePhase.newDevice))
+                                    Align(
+                                      alignment: Alignment.centerLeft,
+                                      child: TextButton.icon(
+                                        onPressed: _busy
+                                            ? null
+                                            : () => showDeviceManagement(
+                                                context,
+                                                serverId:
+                                                    widget.screen.serverId,
+                                                accountId:
+                                                    widget.screen.accountId,
+                                              ),
+                                        icon: const Icon(
+                                          Icons.devices_other_rounded,
+                                          size: 18,
+                                        ),
+                                        label: const Text(
+                                          'Устройства для групп',
+                                        ),
+                                      ),
+                                    ),
                                   if (phase == SecurePhase.newDevice)
                                     Align(
                                       alignment: Alignment.centerLeft,

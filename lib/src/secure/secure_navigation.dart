@@ -107,10 +107,9 @@ final secureInboxProvider =
         return items;
       } finally {
         if (ref.mounted) {
-          final timer = Timer(
-            Duration(seconds: revisions.isEmpty ? 20 : 4),
-            ref.invalidateSelf,
-          );
+          // A first offer can follow registration on either side while the
+          // last snapshot is still empty. Keep the same cadence in Research.
+          final timer = Timer(const Duration(seconds: 4), ref.invalidateSelf);
           ref.onDispose(timer.cancel);
         }
       }
