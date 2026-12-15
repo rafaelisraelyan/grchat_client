@@ -109,7 +109,7 @@ class _History extends HomeState {
     if (selected != state.scope) return 0;
     state = state.copyWith(
       messages: [...messages, ...state.messages],
-      hasMore: false,
+      hasMore: olderPage != null,
       loadingOlder: false,
     );
     return messages.length;
@@ -456,6 +456,41 @@ void main() {
       await tester.pump(const Duration(seconds: 2));
       await tester.pumpAndSettle();
       expect(opacity(), 0);
+    },
+  );
+
+  testWidgets(
+    'A01 loads 28 older pages of mixed heights and reaches the target in place',
+    (tester) async {
+      final history = await _open(tester);
+      final viewport = tester.getRect(_list());
+      const target = 'm--1377';
+      const count = 28;
+      const size = 50;
+      final pages = List.generate(count, (_) => Completer<List<Message>>());
+      history.setPaging(pages.first);
+      history.unread(target);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('history.navigator')));
+      for (var i = 0; i < count; i++) {
+        await tester.pump();
+        expect(history.loads, i + 1);
+        if (i + 1 < count) history.setPaging(pages[i + 1]);
+        pages[i].complete(
+          List.generate(size, (j) {
+            final index = j - size * (i + 1);
+            return _message(index, body: 'Строка $index ' * (1 + j % 19));
+          }),
+        );
+      }
+      await tester.pumpAndSettle();
+      expect(history.loads, count);
+      expect(tester.getRect(_list()), viewport);
+      expect(find.byType(Dialog), findsNothing);
+      final item = find.byKey(const ValueKey(target));
+      expect(item, findsOneWidget);
+      expect(viewport.contains(tester.getCenter(item)), isTrue);
+      expect(find.text('Не удалось перейти к сообщению.'), findsNothing);
     },
   );
 

@@ -90,6 +90,7 @@ class _DeviceManagementState extends State<DeviceManagementDialog> {
       await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
+          constraints: const BoxConstraints(maxWidth: 478),
           scrollable: true,
           title: Text(title),
           content: Text(detail),
@@ -173,7 +174,9 @@ class _DeviceManagementState extends State<DeviceManagementDialog> {
                   const Text(
                     'Этот компьютер отозван. Вход в группы недоступен.',
                   ),
-                Text('Версия ${dir.revision} · ${dir.active.length} устройств'),
+                Text(
+                  'Устройства (${dir.active.length}) · Версия ${dir.revision}',
+                ),
                 for (final entry in dir.active.values)
                   ExpansionTile(
                     tilePadding: EdgeInsets.zero,
@@ -274,23 +277,40 @@ class _DeviceManagementState extends State<DeviceManagementDialog> {
               ),
               if (!first) _field('Контрольная сумма версии', _head, 160),
               const SizedBox(height: 10),
-              FilledButton(
-                onPressed: () => _run(() async {
-                  if (first) {
-                    await store.approve(
-                      _wire.text.trim(),
-                      expectedHead: dir.head,
-                      checkedFingerprint: _fingerprint.text,
-                    );
-                  } else {
-                    await store.importDirectory(
-                      _wire.text.trim(),
-                      expectedHead: dir?.head,
-                      checkedFingerprint: _fingerprint.text,
-                      checkedHead: _head.text,
-                    );
-                  }
-                }),
+              ListenableBuilder(
+                listenable: Listenable.merge([
+                  _wire,
+                  _fingerprint,
+                  if (!first) _head,
+                ]),
+                builder: (context, child) {
+                  final ready =
+                      !_busy &&
+                      _wire.text.trim().isNotEmpty &&
+                      _fingerprint.text.trim().isNotEmpty &&
+                      (first || _head.text.trim().isNotEmpty);
+                  return FilledButton(
+                    onPressed: !ready
+                        ? null
+                        : () => _run(() async {
+                            if (first) {
+                              await store.approve(
+                                _wire.text.trim(),
+                                expectedHead: dir.head,
+                                checkedFingerprint: _fingerprint.text,
+                              );
+                            } else {
+                              await store.importDirectory(
+                                _wire.text.trim(),
+                                expectedHead: dir?.head,
+                                checkedFingerprint: _fingerprint.text,
+                                checkedHead: _head.text,
+                              );
+                            }
+                          }),
+                    child: child,
+                  );
+                },
                 child: Text(
                   first ? 'Сверить и добавить' : 'Сверить и загрузить',
                 ),
