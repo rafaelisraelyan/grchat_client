@@ -9,11 +9,13 @@ import '../app/theme.dart';
 import '../auth/auth_repository.dart';
 import '../chat/file_api.dart';
 import '../chat/models.dart';
+import '../chat/widgets/attachment_save.dart' show attachmentBasename;
 import '../chat/widgets/media_viewer.dart';
 import '../widgets/attachment_index_views.dart' show formatAttachmentSize;
 import '../widgets/toast.dart';
 import 'secure_dm.dart';
 import 'secure_media.dart';
+import 'secure_voice.dart';
 
 class SecureMediaButton extends StatefulWidget {
   const SecureMediaButton({
@@ -40,31 +42,48 @@ class _SecureMediaButtonState extends State<SecureMediaButton> {
     super.dispose();
   }
 
-  Future<void> _pick() async {
+  Future<void> _pick({bool voice = false}) async {
     if (_choosing || widget.busy) return;
     final dm = widget.dm;
     final group = dm.groupId;
     final sender = dm.deviceId;
     if (group == null || sender == null || !dm.supportsMedia) return;
     bool current() =>
-        dm.supportsMedia && dm.groupId == group && dm.deviceId == sender;
+        mounted &&
+        identical(widget.dm, dm) &&
+        dm.supportsMedia &&
+        dm.groupId == group &&
+        dm.deviceId == sender;
     setState(() => _choosing = true);
+    Uint8List? recording;
     try {
-      final picked = await FilePicker.pickFiles(
-        dialogTitle: 'Защищённые вложения',
-      );
-      if (!mounted || picked.isEmpty || !current()) return;
       final files = <SecureUpload>[];
-      if (picked.length <= secureAlbumLimit) {
-        for (final entry in picked) {
-          final path = entry.path;
-          if (path == null) break;
-          final file = File(path);
-          files.add(SecureUpload(file, entry.name, await file.length()));
+      var expected = 1;
+      if (voice) {
+        recording = await showDialog<Uint8List>(
+          context: context,
+          barrierDismissible: false,
+          builder: (_) => SecureVoiceDialog(current: current),
+        );
+        if (recording == null || !current()) return;
+        files.add(SecureUpload.memory(recording, 'Голосовое сообщение.wav'));
+      } else {
+        final picked = await FilePicker.pickFiles(
+          dialogTitle: 'Защищённые вложения',
+        );
+        if (!mounted || picked.isEmpty || !current()) return;
+        expected = picked.length;
+        if (expected <= secureAlbumLimit) {
+          for (final entry in picked) {
+            final path = entry.path;
+            if (path == null) break;
+            final file = File(path);
+            files.add(SecureUpload(file, entry.name, await file.length()));
+          }
         }
       }
       if (!mounted || !current()) return;
-      if (picked.length != files.length ||
+      if (expected != files.length ||
           files.any((f) => f.size < 1 || f.size > secureFileLimit) ||
           files.fold<int>(0, (a, f) => a + f.size) > 4 * secureFileLimit) {
         Toast.show(
@@ -118,6 +137,7 @@ class _SecureMediaButtonState extends State<SecureMediaButton> {
     } catch (_) {
       if (mounted) Toast.show(context, 'Не удалось выбрать вложения.');
     } finally {
+      recording?.fillRange(0, recording.length, 0);
       _cancel?.cancel();
       _cancel = null;
       if (mounted) setState(() => _choosing = false);
@@ -125,12 +145,19 @@ class _SecureMediaButtonState extends State<SecureMediaButton> {
   }
 
   @override
-  Widget build(BuildContext context) => IconButton(
+  Widget build(BuildContext context) => PopupMenuButton<bool>(
     tooltip: 'Прикрепить зашифрованные файлы',
     icon: const Icon(Icons.attach_file_rounded),
-    onPressed: _choosing || widget.busy || !widget.dm.supportsMedia
-        ? null
-        : _pick,
+    enabled: !_choosing && !widget.busy && widget.dm.supportsMedia,
+    onSelected: (voice) => _pick(voice: voice),
+    itemBuilder: (_) => [
+      const PopupMenuItem(value: false, child: Text('Выбрать файлы')),
+      if (Platform.isWindows)
+        const PopupMenuItem(
+          value: true,
+          child: Text('Записать голосовое сообщение'),
+        ),
+    ],
   );
 }
 
@@ -286,6 +313,35 @@ class _ReviewState extends State<_Review> {
   }
 }
 
+/// Called only after explicit confirmation and a destination choice.
+Future<void> exportSecureCopy(
+  Directory folder,
+  String filename,
+  Uint8List bytes,
+  bool Function() current,
+) async {
+  if (!current()) throw const MediaTransferCancelled();
+  final target = File(
+    folder.path + Platform.pathSeparator + attachmentBasename(filename),
+  );
+  await target.create(exclusive: true);
+  var complete = false;
+  try {
+    if (!current()) throw const MediaTransferCancelled();
+    await target.writeAsBytes(bytes, flush: true);
+    if (!current()) throw const MediaTransferCancelled();
+    complete = true;
+  } finally {
+    if (!complete) {
+      try {
+        await target.delete();
+      } on PathNotFoundException {
+        // Already removed.
+      }
+    }
+  }
+}
+
 class SecureMediaGallery extends StatefulWidget {
   const SecureMediaGallery({
     super.key,
@@ -320,7 +376,7 @@ class _SecureMediaGalleryState extends State<SecureMediaGallery> {
     }
   }
 
-  Future<void> _open(SecureAttachment item) async {
+  Future<void> _open(SecureAttachment item, {bool save = false}) async {
     final dm = widget.dm;
     final group = dm?.groupId;
     final sender = widget.message.senderDeviceId;
@@ -339,8 +395,9 @@ class _SecureMediaGalleryState extends State<SecureMediaGallery> {
       _progress = 0;
     });
     Uint8List? bytes;
+    String? folder;
     try {
-      if (item.kind == SecureMediaKind.document) {
+      if (save || item.kind == SecureMediaKind.document) {
         final approved = await showDialog<bool>(
           context: context,
           builder: (ctx) => AlertDialog(
@@ -361,6 +418,10 @@ class _SecureMediaGalleryState extends State<SecureMediaGallery> {
           ),
         );
         if (approved != true || !current()) return;
+        folder = await FilePicker.getDirectoryPath(
+          dialogTitle: 'Сохранить незашифрованную копию',
+        );
+        if (folder == null || !current()) return;
       }
       bytes = await SecureMediaTransfer(
         request: dm.mediaRequest,
@@ -375,12 +436,11 @@ class _SecureMediaGalleryState extends State<SecureMediaGallery> {
         },
       ).download(item);
       if (!mounted || !current()) return;
-      if (item.kind == SecureMediaKind.document) {
-        await FilePicker.saveFile(
-          fileName: item.name,
-          bytes: bytes,
-          dialogTitle: 'Сохранить незашифрованную копию',
-        );
+      if (folder != null) {
+        await exportSecureCopy(Directory(folder), item.name, bytes, current);
+        if (mounted && current()) {
+          Toast.show(context, 'Копия сохранена без шифрования.');
+        }
       } else {
         final attachment = Attachment(
           fileId: item.id,
@@ -400,17 +460,31 @@ class _SecureMediaGalleryState extends State<SecureMediaGallery> {
           current: current,
           renew: () async {
             if (!current()) throw const MediaTransferCancelled();
-            await dm.mediaRequest('secure_blob_get', {
+            final response = await dm.mediaRequest('secure_blob_get', {
               'blob_id': item.id,
               'sender_device_id': sender,
               'part': 0,
             });
+            if (!current() || response['type'] != 'secure_blob_get') {
+              throw const MediaTransferCancelled();
+            }
           },
           circle: item.kind == SecureMediaKind.circle,
         );
       }
     } on MediaTransferCancelled {
       return;
+    } on PathExistsException {
+      if (mounted) {
+        Toast.show(context, 'Файл уже существует. Выберите другую папку.');
+      }
+    } on FileSystemException {
+      if (mounted) {
+        Toast.show(
+          context,
+          'Не удалось сохранить копию. Проверьте доступ и место на диске.',
+        );
+      }
     } catch (_) {
       if (mounted) {
         Toast.show(context, 'Не удалось проверить и открыть вложение.');
@@ -471,6 +545,14 @@ class _SecureMediaGalleryState extends State<SecureMediaGallery> {
                     tooltip: 'Отменить загрузку',
                     icon: const Icon(Icons.close),
                     onPressed: () => _cancel?.cancel(),
+                  )
+                : available && item.kind != SecureMediaKind.document
+                ? IconButton(
+                    tooltip: 'Сохранить незашифрованную копию',
+                    icon: const Icon(Icons.download_outlined),
+                    onPressed: _active == null
+                        ? () => _open(item, save: true)
+                        : null,
                   )
                 : null,
           ),

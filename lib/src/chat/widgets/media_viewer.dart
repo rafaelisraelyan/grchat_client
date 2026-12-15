@@ -190,6 +190,7 @@ class _ViewerState extends ConsumerState<_Viewer> {
   File? _source;
   ui.Image? _privateImage;
   bool _privateReady = false;
+  bool _originalFrame = false;
   bool get _hasSource => _source != null || _privateReady;
   bool get _voice =>
       widget.privateBytes != null && _item.file.mime.startsWith('audio/');
@@ -381,6 +382,7 @@ class _ViewerState extends ConsumerState<_Viewer> {
               playback.phase == MediaPlaybackPhase.failed) {
             throw StateError('decoder');
           }
+          await _player.setAttachmentVolume(id, _volume);
         } else {
           // RawImage avoids registering decrypted thumbnails in ImageCache.
           final codec = await ui.instantiateImageCodec(
@@ -390,8 +392,9 @@ class _ViewerState extends ConsumerState<_Viewer> {
           );
           try {
             final image = (await codec.getNextFrame()).image;
-            if (!current()) {
+            if (!current() || widget.current?.call() != true) {
               image.dispose();
+              if (current()) _close();
               return;
             }
             _privateImage = image;
@@ -399,7 +402,11 @@ class _ViewerState extends ConsumerState<_Viewer> {
             codec.dispose();
           }
         }
-        if (current()) setState(() => _privateReady = true);
+        if (current() && widget.current?.call() != true) {
+          _close();
+        } else if (current()) {
+          setState(() => _privateReady = true);
+        }
         return;
       }
       final scope = widget.scope;
@@ -539,6 +546,10 @@ class _ViewerState extends ConsumerState<_Viewer> {
     );
     void stopIfBusy() {
       if ((_item.file.mime.startsWith('video/') || _voice) && _blocked) {
+        if (widget.privateBytes != null) {
+          _close();
+          return;
+        }
         _epoch++;
         _cancellation?.cancel();
         if (_id case final id?) unawaited(_player.stopMessage(id));
@@ -575,6 +586,10 @@ class _ViewerState extends ConsumerState<_Viewer> {
             true;
     final colors = GrchatColors.of(context);
     final compact = MediaQuery.sizeOf(context).width < 740;
+    final showTimes =
+        widget.privateBytes == null ||
+        MediaQuery.sizeOf(context).width >=
+            240 * MediaQuery.textScalerOf(context).scale(1);
     final total = state.duration.inMilliseconds;
     final playing = state.phase == MediaPlaybackPhase.playing;
     final zoom = MediaQuery.sizeOf(context).width;
@@ -588,10 +603,18 @@ class _ViewerState extends ConsumerState<_Viewer> {
     final error = Center(
       child: TextButton.icon(
         onPressed: widget.privateBytes == null ? () => _load(_index) : _close,
-        icon: const Icon(Icons.refresh),
+        icon: Icon(widget.privateBytes == null ? Icons.refresh : Icons.close),
         label: Text(
           widget.privateBytes != null
-              ? 'Просмотр недоступен. Закрыть'
+              ? video && _blocked
+                    ? 'Завершите звонок или запись и откройте файл снова'
+                    : !Platform.isWindows && video
+                    ? 'Защищённое воспроизведение доступно в Windows'
+                    : _voice
+                    ? 'Не удалось воспроизвести звук. Проверьте формат и аудиоустройство'
+                    : video
+                    ? 'Видео повреждено или кодек недоступен. Попробуйте MP4 с H.264'
+                    : 'Не удалось открыть изображение. Проверьте файл и его формат'
               : video && _blocked
               ? 'Завершите звонок или запись'
               : 'Не удалось открыть. Повторить',
@@ -642,7 +665,11 @@ class _ViewerState extends ConsumerState<_Viewer> {
                             children: [
                               Text(
                                 !_hasSource
-                                    ? (video ? 'Видео' : 'Фото')
+                                    ? (_voice
+                                          ? 'Аудио'
+                                          : video
+                                          ? 'Видео'
+                                          : 'Фото')
                                     : owner?.authorNick ??
                                           _item.entry?.authorNick ??
                                           _item.file.filename,
@@ -654,19 +681,43 @@ class _ViewerState extends ConsumerState<_Viewer> {
                                   fontWeight: FontWeight.w600,
                                 ),
                               ),
-                              Text(
-                                [
-                                  if (date != null)
-                                    '${date.day}.${date.month}.${date.year}',
-                                  '${_index + 1} из ${widget.items.length}',
-                                ].join('   ·   '),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  color: Colors.white70,
-                                  fontSize: 13,
+                              if (widget.privateBytes != null)
+                                const Row(
+                                  key: ValueKey('viewer.private'),
+                                  children: [
+                                    Icon(
+                                      Icons.lock_outline_rounded,
+                                      size: 15,
+                                      color: Colors.white70,
+                                    ),
+                                    SizedBox(width: 4),
+                                    Flexible(
+                                      child: Text(
+                                        'Секретный чат',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          color: Colors.white70,
+                                          fontSize: 13,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                )
+                              else
+                                Text(
+                                  [
+                                    if (date != null)
+                                      '${date.day}.${date.month}.${date.year}',
+                                    '${_index + 1} из ${widget.items.length}',
+                                  ].join('   ·   '),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: Colors.white70,
+                                    fontSize: 13,
+                                  ),
                                 ),
-                              ),
                             ],
                           ),
                         ),
@@ -675,6 +726,19 @@ class _ViewerState extends ConsumerState<_Viewer> {
                             Icons.center_focus_strong,
                             'Исходный масштаб',
                             () => _transform.value = Matrix4.identity(),
+                          ),
+                        if (widget.circle && controller != null)
+                          _button(
+                            _originalFrame
+                                ? Icons.circle_outlined
+                                : Icons.fit_screen_outlined,
+                            _originalFrame
+                                ? 'Показать кружок'
+                                : 'Показать весь кадр',
+                            () => setState(
+                              () => _originalFrame = !_originalFrame,
+                            ),
+                            key: 'viewer.frameMode',
                           ),
                         if (video && !_voice)
                           _button(
@@ -744,7 +808,9 @@ class _ViewerState extends ConsumerState<_Viewer> {
                                         size: 72,
                                       ),
                                     )
-                                  : widget.circle && controller != null
+                                  : widget.circle &&
+                                        !_originalFrame &&
+                                        controller != null
                                   ? Center(
                                       child: LayoutBuilder(
                                         builder: (_, bounds) =>
@@ -823,7 +889,7 @@ class _ViewerState extends ConsumerState<_Viewer> {
                                           : Icons.play_arrow_rounded,
                                     ),
                                   ),
-                                  Text(_time(state.position)),
+                                  if (showTimes) Text(_time(state.position)),
                                   Expanded(
                                     child: Slider(
                                       key: const ValueKey('viewer.seek'),
@@ -837,7 +903,7 @@ class _ViewerState extends ConsumerState<_Viewer> {
                                       ),
                                     ),
                                   ),
-                                  Text(_time(state.duration)),
+                                  if (showTimes) Text(_time(state.duration)),
                                   IconButton(
                                     tooltip: 'Звук',
                                     onPressed: () {
@@ -856,7 +922,12 @@ class _ViewerState extends ConsumerState<_Viewer> {
                                     ),
                                   ),
                                   if (widget.privateBytes == null ||
-                                      MediaQuery.sizeOf(context).width > 460)
+                                      showTimes &&
+                                          MediaQuery.sizeOf(context).width >
+                                              460 *
+                                                  MediaQuery.textScalerOf(
+                                                    context,
+                                                  ).scale(1))
                                     SizedBox(
                                       width: compact ? 84 : 132,
                                       child: Slider(
