@@ -144,6 +144,7 @@ extension SecureActions on SecureDm {
         fields.keys.any(
           (key) => !const {
             'blob_id',
+            'upload_id',
             'payload',
             'part',
             'sender_device_id',

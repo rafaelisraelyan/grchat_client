@@ -53,20 +53,32 @@ String secureDisplayName(String name) {
 }
 
 class SecureUpload {
-  SecureUpload(this.file, String filename, this.size, {SecureMediaKind? kind})
-    : name = secureDisplayName(filename),
+  SecureUpload(File file, String filename, this.size, {SecureMediaKind? kind})
+    : _file = file,
+      _bytes = null,
+      name = secureDisplayName(filename),
       kind = kind ?? SecureMediaKind.detect(filename);
-  final File file;
+
+  /// The caller owns the buffer until transfer or staging has finished.
+  SecureUpload.memory(Uint8List bytes, String filename, {SecureMediaKind? kind})
+    : _file = null,
+      _bytes = bytes,
+      size = bytes.length,
+      name = secureDisplayName(filename),
+      kind = kind ?? SecureMediaKind.detect(filename);
+  final File? _file;
+  final Uint8List? _bytes;
+  File get file => _file ?? (throw StateError('In-memory upload'));
   final String name;
   final int size;
   final SecureMediaKind kind;
 
-  SecureUpload asCircle(bool value) => SecureUpload(
-    file,
-    name,
-    size,
-    kind: value ? SecureMediaKind.circle : SecureMediaKind.video,
-  );
+  SecureUpload asCircle(bool value) {
+    final type = value ? SecureMediaKind.circle : SecureMediaKind.video;
+    return _bytes == null
+        ? SecureUpload(file, name, size, kind: type)
+        : SecureUpload.memory(_bytes, name, kind: type);
+  }
 }
 
 class SecureAttachment {
@@ -199,11 +211,10 @@ class SecureMediaTransfer {
     }
   }
 
-  /// Only publish the manifest through the protected MLS application channel.
-  /// A pending or echoed operation owns its blobs even if the final sync failed.
-  Future<void> upload(
+  Future<void> _encrypt(
     List<SecureUpload> files,
-    Future<void> Function(MediaRecord media, void Function() queued) publish,
+    List<MediaRecord> manifest,
+    Future<void> Function(SecureAttachment, int, Uint8List, int) write,
   ) async {
     _validate(
       files.isNotEmpty &&
@@ -212,57 +223,144 @@ class SecureMediaTransfer {
     );
     final total = files.fold<int>(0, (amount, f) => amount + f.size);
     _validate(total <= 4096 * _partSize);
-    var sent = 0;
-    var queued = false;
-    final manifest = <MediaRecord>[];
-    try {
-      for (final source in files) {
-        _check();
-        final key = await _cipher.newSecretKey();
+    for (final source in files) {
+      _check();
+      final key = await _cipher.newSecretKey();
+      try {
+        final item = SecureAttachment._(
+          newClientRequestId(),
+          source.name,
+          source.size,
+          source.kind,
+          base64Encode(await key.extractBytes()),
+        );
+        manifest.add(item._record());
+        final file = await source._file?.open();
         try {
-          final item = SecureAttachment._(
-            newClientRequestId(),
-            source.name,
-            source.size,
-            source.kind,
-            base64Encode(await key.extractBytes()),
-          );
-          manifest.add(item._record());
-          final file = await source.file.open();
-          try {
-            _validate(await file.length() == item.size);
-            for (var index = 0; index * _partSize < item.size; index++) {
-              _check();
-              final count = (item.size - index * _partSize).clamp(1, _partSize);
-              final plain = await file.read(count);
-              final SecretBox encrypted;
-              try {
-                _validate(plain.length == count);
-                encrypted = await _cipher.encrypt(
-                  plain,
-                  secretKey: key,
-                  aad: _aad(item, index),
-                );
-              } finally {
-                plain.fillRange(0, plain.length, 0);
-              }
-              final result = await _part('secure_blob_put', {
-                'blob_id': item.id,
-                'part': index,
-                'payload': base64Encode(encrypted.concatenation()),
-              });
-              _validate(result['part'] == index);
-              sent += count;
-              progress?.call(sent / total);
+          if (file != null) _validate(await file.length() == item.size);
+          for (var index = 0; index * _partSize < item.size; index++) {
+            _check();
+            final count = (item.size - index * _partSize).clamp(1, _partSize);
+            final offset = index * _partSize;
+            final plain = file == null
+                ? source._bytes!.sublist(offset, offset + count)
+                : await file.read(count);
+            final SecretBox encrypted;
+            try {
+              _validate(plain.length == count);
+              encrypted = await _cipher.encrypt(
+                plain,
+                secretKey: key,
+                aad: _aad(item, index),
+              );
+            } finally {
+              plain.fillRange(0, plain.length, 0);
             }
-            _validate(await file.length() == item.size);
-          } finally {
-            await file.close();
+            await write(item, index, encrypted.concatenation(), count);
+          }
+          if (file != null) _validate(await file.length() == item.size);
+        } finally {
+          await file?.close();
+        }
+      } finally {
+        key.destroy();
+      }
+    }
+  }
+
+  /// Persist only framed ciphertext before making the first network request.
+  /// The returned resume record belongs exclusively in the protected vault.
+  Future<MediaRecord> stage(List<SecureUpload> files, File spool) async {
+    _check();
+    final manifest = <MediaRecord>[];
+    final handle = await spool.open(mode: FileMode.writeOnly);
+    try {
+      await _encrypt(files, manifest, (_, _, bytes, _) async {
+        await handle.writeFrom(bytes);
+      });
+      _check();
+      await handle.flush();
+      return {'v': 1, 'files': manifest};
+    } finally {
+      await handle.close();
+    }
+  }
+
+  /// Replaying every part handles both lost acknowledgements and server expiry.
+  /// Authenticate the local chunk before handing it back to the transport.
+  Future<int> replay(File spool, MediaRecord manifest, String uploadId) async {
+    _check();
+    final items = SecureAttachment.parse(manifest);
+    final total = items.fold<int>(0, (n, item) => n + item.size);
+    final parts = items.fold<int>(
+      0,
+      (n, item) => n + (item.size + _partSize - 1) ~/ _partSize,
+    );
+    _validate(parts <= 4096);
+    final input = await spool.open();
+    var sent = 0;
+    try {
+      _validate(await input.length() == total + parts * 28);
+      for (final item in items) {
+        final key = SecretKey(base64Decode(item._key));
+        try {
+          for (var index = 0; index * _partSize < item.size; index++) {
+            _check();
+            final count = (item.size - index * _partSize).clamp(1, _partSize);
+            final bytes = await input.read(count + 28);
+            _validate(bytes.length == count + 28);
+            final plain = await _cipher.decrypt(
+              SecretBox.fromConcatenation(
+                bytes,
+                nonceLength: 12,
+                macLength: 16,
+              ),
+              secretKey: key,
+              aad: _aad(item, index),
+            );
+            if (plain is Uint8List) plain.fillRange(0, plain.length, 0);
+            final result = await _part('secure_blob_put', {
+              'upload_id': uploadId,
+              'blob_id': item.id,
+              'part': index,
+              'payload': base64Encode(bytes),
+            });
+            _validate(result['part'] == index);
+            sent += count;
+            progress?.call(sent / total);
           }
         } finally {
           key.destroy();
         }
       }
+      _check();
+      return parts;
+    } finally {
+      await input.close();
+    }
+  }
+
+  /// Only publish the manifest through the protected MLS application channel.
+  /// A pending or echoed operation owns its blobs even if the final sync failed.
+  Future<void> upload(
+    List<SecureUpload> files,
+    Future<void> Function(MediaRecord media, void Function() queued) publish,
+  ) async {
+    final total = files.fold<int>(0, (amount, f) => amount + f.size);
+    var sent = 0;
+    var queued = false;
+    final manifest = <MediaRecord>[];
+    try {
+      await _encrypt(files, manifest, (item, index, bytes, count) async {
+        final result = await _part('secure_blob_put', {
+          'blob_id': item.id,
+          'part': index,
+          'payload': base64Encode(bytes),
+        });
+        _validate(result['part'] == index);
+        sent += count;
+        progress?.call(sent / total);
+      });
       _check();
       await publish({'v': 1, 'files': manifest}, () => queued = true);
       queued = true;

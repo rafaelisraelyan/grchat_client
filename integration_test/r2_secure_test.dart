@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -96,6 +97,7 @@ void main() {
     const reply = 'Да, я буду у входа в парк.';
     const rotated = 'Увидимся через десять минут!';
     var count = 0;
+    var interrupt = false;
     var cleartext = false;
     SecureRequest relay(ProviderContainer app) {
       final session = app.read(sessionProvider)!;
@@ -121,6 +123,11 @@ void main() {
             .request(type, fields: {...fields, 'session_token': session.token});
         if (result['type'] == 'error') {
           throw GrchatException(result['code'] as String? ?? 'UNKNOWN');
+        }
+        if (interrupt && type == 'secure_blob_put' &&
+            fields['upload_id'] != null) {
+          interrupt = false;
+          throw const HttpException('synthetic interruption after receipt');
         }
         return result;
       };
@@ -395,7 +402,7 @@ void main() {
     });
     await pace();
     if (experimentalMlsBuild) {
-      final sender = await open(first, firstDir);
+      var sender = await open(first, firstDir);
       expect(sender.supportsMedia && resumed.supportsMedia, isTrue);
       final senderId = sender.deviceId!;
       SecureMediaTransfer transfer(SecureDm dm) => SecureMediaTransfer(
@@ -445,6 +452,36 @@ void main() {
       );
       await profiles.on(firstDir, sender.sync);
       expect(sender.messages.last.peerReaction, '👍');
+      await pace();
+      expect(sender.supportsStaging, isTrue);
+      interrupt = true;
+      final buffer = Uint8List.fromList(bytes);
+      await profiles.on(firstDir, () async {
+        await expectLater(
+          sender.sendAlbum(
+            files: [SecureUpload.memory(buffer, 'r32-synthetic.bin')],
+            caption: 'Повтор после остановки',
+            cancel: MediaTransferCancellation(),
+          ),
+          throwsA(isA<HttpException>()),
+        );
+      });
+      expect(sender.hasStagedUpload, isTrue);
+      buffer.fillRange(0, buffer.length, 0);
+      await close(sender);
+      sender = await open(first, firstDir);
+      expect(sender.stagedFiles.single.size, bytes.length);
+      await profiles.on(firstDir, () => sender.sendAlbum(
+        cancel: MediaTransferCancellation(),
+      ));
+      expect(sender.hasStagedUpload, isFalse);
+      await profiles.on(secondDir, resumed.sync);
+      expect(resumed.messages.last.text, 'Повтор после остановки');
+      final retried = SecureAttachment.parse(resumed.messages.last.media!).single;
+      final recovered = await profiles.on(secondDir, () => transfer(resumed).download(retried));
+      expect(recovered, orderedEquals(bytes));
+      recovered.fillRange(0, recovered.length, 0);
+      debugPrint('R321 staged upload: interrupted PUT, vault reopen, single delivery, 35000 bytes verified');
       await pace();
       final pcs = <rtc.RTCPeerConnection>[];
       final connected = <Future<void>>[];
@@ -545,7 +582,7 @@ void main() {
           await pc.dispose();
         }
       }
-      expect(resumed.messages.length, 4);
+      expect(resumed.messages.length, 5);
       await pace();
       await profiles.on(firstDir, () => sender.delete(sender.messages.last));
       await profiles.on(secondDir, resumed.sync);
@@ -558,7 +595,7 @@ void main() {
     await profiles.on(secondDir, resumed.revoke);
     final former = await open(first, firstDir);
     expect(former.phase, SecurePhase.archive);
-    expect(former.messages.length, experimentalMlsBuild ? 4 : 3);
+    expect(former.messages.length, experimentalMlsBuild ? 5 : 3);
     expect(
       (await former.searchLocal('десять')).items.single.text == rotated,
       isTrue,

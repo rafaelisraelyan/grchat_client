@@ -13,12 +13,15 @@ import 'package:openmls/openmls.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../auth/auth_repository.dart';
+import '../chat/file_api.dart' show MediaTransferCancellation, MediaTransferCancelled;
 import '../transport/client_request_id.dart';
+import 'secure_media.dart';
 
 part 'secure_vault.dart';
 part 'secure_archive.dart';
 part 'secure_mls.dart';
 part 'secure_actions.dart';
+part 'secure_upload_journal.dart';
 
 typedef _Map = Map<String, dynamic>;
 typedef SecureRequest = Future<Map<String, dynamic>> Function(
@@ -137,6 +140,7 @@ class SecureDm {
   final _incoming = <(int, _Map)>[];
   final _obsoletePages = <String>[];
   bool _mediaEnabled = false;
+  bool _stageEnabled = false;
   bool get supportsMedia => _mediaEnabled && _phase == SecurePhase.protected;
   String? get groupId => _data['group_id'] as String?;
   Stream<Map<String, dynamic>> get callSignals => _signals.stream;
@@ -201,6 +205,7 @@ class SecureDm {
         exchangeEnabled,
       );
       await dm.sync();
+      if (!dm.hasStagedUpload) await dm._dropSpool();
       return dm;
     } catch (_) {
       await vault.close();
@@ -334,6 +339,7 @@ class SecureDm {
     _peer = null;
     _serverDevice = null;
     await _vault.erase();
+    await _dropSpool();
     _failed = false;
     _phase = SecurePhase.newDevice;
     await _removeLocalFiles(id!);
@@ -376,6 +382,7 @@ class SecureDm {
     });
     _supportsRetirement = state['retire_v'] == 1;
     _mediaEnabled = state['secure_media_v'] == 1;
+    _stageEnabled = state['secure_stage_v'] == 1;
     final sealed = _supportsRetirement && state['sealed'] == true;
     final devices = (state['devices'] as List).cast<_Map>();
     _require(devices.length <= 2);
@@ -532,7 +539,17 @@ class SecureDm {
     SecureText? target,
     void Function()? onQueued,
     required _Map extra,
-  }) => _run(() async {
+  }) => _run(() => _publishApp(text, reply: reply, target: target,
+      onQueued: onQueued, extra: extra));
+
+  Future<void> _publishApp(
+    String text, {
+    SecureText? reply,
+    SecureText? target,
+    void Function()? onQueued,
+    required _Map extra,
+    String? upload,
+  }) async {
     _require(text.trim().isNotEmpty && utf8.encode(text).length <= 4096);
     await _sync();
     _require(_phase == SecurePhase.protected && !pending);
@@ -551,7 +568,10 @@ class SecureDm {
     if (extra['media'] != null && !supportsMedia) throw const _ObsoleteAction();
     final extension = jsonDecode(jsonEncode(extra)) as _Map;
     _validateExtra(extension, reply?.id);
-    final id = newClientRequestId();
+    if (upload != null && (!_stageEnabled || !_matchesUpload(upload))) {
+      throw const _ObsoleteAction();
+    }
+    final id = upload ?? newClientRequestId();
     final body = utf8.encode(
       jsonEncode({
         'dm_id': dmId,
@@ -584,7 +604,7 @@ class SecureDm {
       }
     }
     await _sync();
-  });
+  }
 
   Future<void> rotate() => _run(() async {
     await _sync();
@@ -638,7 +658,7 @@ class SecureDm {
     );
     late final _Map ack;
     try {
-      ack = await _call('secure_send', out);
+      ack = await _sendQueued(out);
     } on GrchatException catch (error) {
       if (error.code == 'EPOCH_CONFLICT' && out['kind'] != 'welcome') {
         // The ordered relay definitively rejected this operation. Catch up
@@ -657,7 +677,10 @@ class SecureDm {
     _require((ack['seq'] as int) > _cursor);
     _data['echo'] = {...out, 'seq': ack['seq']};
     _data.remove('out');
+    final completed = _staged?['id'] == out['op_id'];
+    if (completed) _data.remove('staged_upload');
     await _save();
+    if (completed) await _dropSpool();
   }
 
   Future<void> _receive(_Map event, _Map peer) async {
