@@ -13,7 +13,8 @@ import 'package:openmls/openmls.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../auth/auth_repository.dart';
-import '../chat/file_api.dart' show MediaTransferCancellation, MediaTransferCancelled;
+import '../chat/file_api.dart'
+    show MediaTransferCancellation, MediaTransferCancelled;
 import '../transport/client_request_id.dart';
 import 'secure_media.dart';
 
@@ -542,8 +543,15 @@ class SecureDm {
     SecureText? target,
     void Function()? onQueued,
     required _Map extra,
-  }) => _run(() => _publishApp(text, reply: reply, target: target,
-      onQueued: onQueued, extra: extra));
+  }) => _run(
+    () => _publishApp(
+      text,
+      reply: reply,
+      target: target,
+      onQueued: onQueued,
+      extra: extra,
+    ),
+  );
 
   Future<void> _publishApp(
     String text, {

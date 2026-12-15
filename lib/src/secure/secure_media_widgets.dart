@@ -42,7 +42,7 @@ class _SecureMediaButtonState extends State<SecureMediaButton> {
     super.dispose();
   }
 
-  Future<void> _pick({bool voice = false}) async {
+  Future<void> _pick({bool voice = false, bool resume = false}) async {
     if (_choosing || widget.busy) return;
     final dm = widget.dm;
     final group = dm.groupId;
@@ -59,7 +59,10 @@ class _SecureMediaButtonState extends State<SecureMediaButton> {
     try {
       final files = <SecureUpload>[];
       var expected = 1;
-      if (voice) {
+      if (resume) {
+        if (!dm.hasStagedUpload || !dm.supportsStaging) return;
+        expected = 0;
+      } else if (voice) {
         recording = await showDialog<Uint8List>(
           context: context,
           barrierDismissible: false,
@@ -98,6 +101,7 @@ class _SecureMediaButtonState extends State<SecureMediaButton> {
         barrierDismissible: false,
         builder: (context) => _Review(
           files: files,
+          dm: dm,
           cancellation: cancellation,
           publish: (caption, progress) async {
             if (!mounted || !current()) throw const MediaTransferCancelled();
@@ -105,6 +109,17 @@ class _SecureMediaButtonState extends State<SecureMediaButton> {
             Object? failure;
             await widget.run(() async {
               try {
+                if (dm.supportsStaging || dm.hasStagedUpload) {
+                  await dm.sendAlbum(
+                    files: dm.hasStagedUpload ? null : files,
+                    caption: caption,
+                    cancel: cancellation,
+                    progress: progress,
+                    onQueued: () => sent = true,
+                  );
+                  sent = true;
+                  return;
+                }
                 await SecureMediaTransfer(
                   request: dm.mediaRequest,
                   group: group,
@@ -145,29 +160,77 @@ class _SecureMediaButtonState extends State<SecureMediaButton> {
   }
 
   @override
-  Widget build(BuildContext context) => PopupMenuButton<bool>(
-    tooltip: 'Прикрепить зашифрованные файлы',
-    icon: const Icon(Icons.attach_file_rounded),
-    enabled: !_choosing && !widget.busy && widget.dm.supportsMedia,
-    onSelected: (voice) => _pick(voice: voice),
-    itemBuilder: (_) => [
-      const PopupMenuItem(value: false, child: Text('Выбрать файлы')),
-      if (Platform.isWindows)
-        const PopupMenuItem(
-          value: true,
-          child: Text('Записать голосовое сообщение'),
-        ),
-    ],
-  );
+  Widget build(BuildContext context) {
+    final dm = widget.dm;
+    if (dm.hasStagedUpload && !dm.pending) {
+      return PopupMenuButton<bool>(
+        tooltip: 'Незавершённая передача вложений',
+        icon: const Icon(Icons.cloud_upload_outlined),
+        enabled: !_choosing && !widget.busy,
+        onSelected: (resume) async {
+          if (resume) {
+            await _pick(resume: true);
+          } else {
+            final discard = await showDialog<bool>(
+              context: context,
+              builder: (context) => AlertDialog(
+                title: const Text('Отменить передачу?'),
+                content: const Text(
+                  'Зашифрованная копия для повтора будет удалена.',
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(context, false),
+                    child: const Text('Оставить'),
+                  ),
+                  FilledButton(
+                    onPressed: () => Navigator.pop(context, true),
+                    child: const Text('Удалить'),
+                  ),
+                ],
+              ),
+            );
+            if (discard == true && mounted && identical(widget.dm, dm)) {
+              await widget.run(dm.discardUpload);
+            }
+          }
+        },
+        itemBuilder: (_) => [
+          PopupMenuItem(
+            value: true,
+            enabled: dm.supportsStaging,
+            child: const Text('Продолжить передачу'),
+          ),
+          const PopupMenuItem(value: false, child: Text('Отменить передачу')),
+        ],
+      );
+    }
+    return PopupMenuButton<bool>(
+      tooltip: 'Прикрепить зашифрованные файлы',
+      icon: const Icon(Icons.attach_file_rounded),
+      enabled: !_choosing && !widget.busy && widget.dm.supportsMedia,
+      onSelected: (voice) => _pick(voice: voice),
+      itemBuilder: (_) => [
+        const PopupMenuItem(value: false, child: Text('Выбрать файлы')),
+        if (Platform.isWindows)
+          const PopupMenuItem(
+            value: true,
+            child: Text('Записать голосовое сообщение'),
+          ),
+      ],
+    );
+  }
 }
 
 class _Review extends StatefulWidget {
   const _Review({
     required this.files,
+    required this.dm,
     required this.cancellation,
     required this.publish,
   });
   final List<SecureUpload> files;
+  final SecureDm dm;
   final MediaTransferCancellation cancellation;
   final Future<void> Function(String caption, SecureProgress progress) publish;
   @override
@@ -177,7 +240,7 @@ class _Review extends StatefulWidget {
 class _ReviewState extends State<_Review> {
   double? _progress;
   String? _error;
-  final _caption = TextEditingController();
+  late final _caption = TextEditingController(text: widget.dm.stagedCaption);
   @override
   void dispose() {
     _caption.dispose();
@@ -220,6 +283,7 @@ class _ReviewState extends State<_Review> {
   @override
   Widget build(BuildContext context) {
     final busy = _progress != null;
+    final saved = widget.dm.hasStagedUpload;
     final c = GrchatColors.of(context);
     return PopScope(
       canPop: !busy,
@@ -232,45 +296,59 @@ class _ReviewState extends State<_Review> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                for (final (index, file) in widget.files.indexed)
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: Text(
-                      file.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+                if (saved)
+                  for (final file in widget.dm.stagedFiles)
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(
+                        file.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      subtitle: Text(
+                        '${file.kind.label} · ${formatAttachmentSize(file.size)}',
+                      ),
                     ),
-                    subtitle: Text(
-                      [
-                        file.kind.label,
-                        formatAttachmentSize(file.size),
-                      ].join(' · '),
-                    ),
-                    trailing:
-                        file.kind == SecureMediaKind.video ||
-                            file.kind == SecureMediaKind.circle
-                        ? IconButton(
-                            tooltip: file.kind == SecureMediaKind.circle
-                                ? 'Отправить как видео'
-                                : 'Отправить как видеокружок',
-                            icon: Icon(
+                if (!saved)
+                  for (final (index, file) in widget.files.indexed)
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(
+                        file.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      subtitle: Text(
+                        [
+                          file.kind.label,
+                          formatAttachmentSize(file.size),
+                        ].join(' · '),
+                      ),
+                      trailing:
+                          file.kind == SecureMediaKind.video ||
                               file.kind == SecureMediaKind.circle
-                                  ? Icons.radio_button_checked
-                                  : Icons.circle_outlined,
-                            ),
-                            onPressed: busy
-                                ? null
-                                : () => setState(
-                                    () => widget.files[index] = file.asCircle(
-                                      file.kind != SecureMediaKind.circle,
+                          ? IconButton(
+                              tooltip: file.kind == SecureMediaKind.circle
+                                  ? 'Отправить как видео'
+                                  : 'Отправить как видеокружок',
+                              icon: Icon(
+                                file.kind == SecureMediaKind.circle
+                                    ? Icons.radio_button_checked
+                                    : Icons.circle_outlined,
+                              ),
+                              onPressed: busy
+                                  ? null
+                                  : () => setState(
+                                      () => widget.files[index] = file.asCircle(
+                                        file.kind != SecureMediaKind.circle,
+                                      ),
                                     ),
-                                  ),
-                          )
-                        : null,
-                  ),
+                            )
+                          : null,
+                    ),
                 TextField(
                   controller: _caption,
-                  enabled: !busy,
+                  enabled: !busy && !saved,
                   maxLength: 512,
                   enableSuggestions: false,
                   autocorrect: false,
@@ -301,11 +379,11 @@ class _ReviewState extends State<_Review> {
                       Navigator.pop(context);
                     }
                   },
-            child: const Text('Отмена'),
+            child: Text(saved && !busy ? 'Позже' : 'Отмена'),
           ),
           FilledButton(
             onPressed: busy ? null : _send,
-            child: const Text('Отправить'),
+            child: Text(saved ? 'Продолжить' : 'Отправить'),
           ),
         ],
       ),

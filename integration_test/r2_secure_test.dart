@@ -124,7 +124,8 @@ void main() {
         if (result['type'] == 'error') {
           throw GrchatException(result['code'] as String? ?? 'UNKNOWN');
         }
-        if (interrupt && type == 'secure_blob_put' &&
+        if (interrupt &&
+            type == 'secure_blob_put' &&
             fields['upload_id'] != null) {
           interrupt = false;
           throw const HttpException('synthetic interruption after receipt');
@@ -471,17 +472,24 @@ void main() {
       await close(sender);
       sender = await open(first, firstDir);
       expect(sender.stagedFiles.single.size, bytes.length);
-      await profiles.on(firstDir, () => sender.sendAlbum(
-        cancel: MediaTransferCancellation(),
-      ));
+      await profiles.on(
+        firstDir,
+        () => sender.sendAlbum(cancel: MediaTransferCancellation()),
+      );
       expect(sender.hasStagedUpload, isFalse);
       await profiles.on(secondDir, resumed.sync);
       expect(resumed.messages.last.text, 'Повтор после остановки');
-      final retried = SecureAttachment.parse(resumed.messages.last.media!).single;
-      final recovered = await profiles.on(secondDir, () => transfer(resumed).download(retried));
+      final retried = SecureAttachment.parse(resumed.messages.last.media!)
+          .single;
+      final recovered = await profiles.on(
+        secondDir,
+        () => transfer(resumed).download(retried),
+      );
       expect(recovered, orderedEquals(bytes));
       recovered.fillRange(0, recovered.length, 0);
-      debugPrint('R321 staged upload: interrupted PUT, vault reopen, single delivery, 35000 bytes verified');
+      debugPrint(
+        'R321 staged upload: interrupted PUT, vault reopen, single delivery, 35000 bytes verified',
+      );
       await pace();
       final pcs = <rtc.RTCPeerConnection>[];
       final connected = <Future<void>>[];
