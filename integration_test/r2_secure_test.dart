@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:async';
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -10,6 +11,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart' as rtc;
 import 'package:grchat_client/src/secure/secure_call.dart';
+import 'package:grchat_client/src/secure/device_directory_store.dart';
+import 'package:grchat_client/src/secure/group_channel.dart';
+import 'package:openmls/openmls.dart' show MlsEngine;
 
 import 'r32_secure_transport_test.dart' show gather;
 import 'synthetic_rtp.dart';
@@ -658,5 +662,94 @@ void main() {
     await repo.deleteMessage(source.id);
     expect((await other.historyDm(dmId)).last.action.unavailable, isTrue);
     debugPrint('A03 TLS two profiles: selected, edited, unavailable');
+    if (experimentalMlsBuild) {
+      final group = await repo.openGroupDm(['Two_$id']);
+      final groupHome = await Directory('${home.path}/group').create();
+      await profiles.on(groupHome, () async {
+        final owner = first.read(sessionProvider)!.userId;
+        final participant = second.read(sessionProvider)!.userId;
+        final a = await DeviceDirectoryStore.open(
+          serverId: endpoint,
+          accountId: owner,
+        );
+        final b = await DeviceDirectoryStore.open(
+          serverId: endpoint,
+          accountId: participant,
+        );
+        // Fixture passes checked public snapshots independently of the relay.
+        final roster = GroupRoster([
+          await a.makePrimary(await a.request()),
+          await b.makePrimary(await b.request()),
+        ]);
+        final engines = <MlsEngine>[];
+        Future<GroupChannel> peer(
+          DeviceDirectoryStore store,
+          ProviderContainer client,
+        ) async {
+          final random = Random.secure();
+          final key = Uint8List.fromList(
+            List.generate(32, (_) => random.nextInt(256)),
+          );
+          try {
+            final engine = await MlsEngine.create(
+              dbPath: '${groupHome.path}/${store.localDeviceId}.db',
+              encryptionKey: key,
+            );
+            engines.add(engine);
+            return GroupChannel(
+              engine: engine,
+              store: store,
+              dmId: group.id,
+              owner: owner,
+              approved: () => roster,
+              request: relay(client),
+            );
+          } finally {
+            key.fillRange(0, key.length, 0);
+          }
+        }
+
+        Future<String?> latest(GroupChannel client) async =>
+            client.receive((await client.page()).single);
+        try {
+          final left = await peer(a, first);
+          final right = await peer(b, second);
+          await left.change(
+            expectedEpoch: 0,
+            packages: [await right.keyPackage()],
+          );
+          await left.retry();
+          await latest(left);
+          await right.join(
+            (await right.page(invitation: left.groupId)).single,
+            expectedGroup: left.groupId!,
+            expectedFingerprint: await left.fingerprint(),
+            expectedEpoch: 1,
+          );
+          await right.sendText(marker);
+          await right.retry();
+          await latest(right);
+          expect(await latest(left), marker);
+          await left.change(expectedEpoch: 1);
+          await latest(left);
+          await latest(right);
+          expect(right.epoch, 2);
+          expect(await right.fingerprint(), await left.fingerprint());
+          await left.sendText(reply);
+          await latest(left);
+          expect(await latest(right), reply);
+          expect(await right.page(), isEmpty);
+          expect(cleartext, isFalse);
+          expect(await repo.historyDm(group.id), isEmpty);
+          debugPrint(
+            'R321 TLS group: two accounts, duplicate receipt, epochs 1-2, both directions',
+          );
+        } finally {
+          for (final engine in engines) {
+            await engine.close();
+          }
+        }
+      });
+    }
   }, timeout: const Timeout(Duration(minutes: 6)));
 }
