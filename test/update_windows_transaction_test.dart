@@ -179,6 +179,21 @@ Compress-Archive -Path (Join-Path $new '*') -DestinationPath (Join-Path $Root 's
       expect(previous.existsSync(), isTrue);
 
       final cancel = await updater('cancel', installPath: aliasedInstall);
+      // Simulate a full destination volume without filling a developer's disk.
+      // Keep all production checks intact, including the archive digest.
+      final limited = File(path('cancel\\limited.ps1'));
+      final body = await File(cancel).readAsString();
+      expect(body, contains(r'$available = Get-UpdateFreeBytes $parent'));
+      await limited.writeAsString(
+        '\uFEFF${body.replaceFirst(r'$available = Get-UpdateFreeBytes $parent', r'$available = 1')}',
+      );
+      final refused = await runCheck(limited.path, ['-StageOnly'], 112);
+      expect(refused, contains('INSUFFICIENT SPACE'));
+      expect(previous.existsSync(), isTrue);
+      expect(
+        Directory(path('$install.grchat-stage-cancel')).existsSync(),
+        isFalse,
+      );
       await runCheck(cancel, ['-StageOnly'], 0);
       final digests = jsonDecode(
         await File(path('cancel\\stage-digests.json')).readAsString(),

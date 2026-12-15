@@ -197,11 +197,15 @@ class UpdateCenter extends Notifier<UpdateUiState> {
       final active = _committing || generation == _generation;
       _committing = false;
       if (!active) return;
-      dlog('update download failed: $e');
+      dlog('update failed: ${e.runtimeType}');
       state = UpdateUiState(
         status: UpdateStatus.error,
         info: info,
-        message: 'Не вышло скачать обновление',
+        message:
+            e is _InsufficientUpdateSpace ||
+                (e is FileSystemException && e.osError?.errorCode == 112)
+            ? 'Недостаточно места для обновления. Освободите место и повторите.'
+            : 'Не удалось подготовить обновление',
       );
     } finally {
       // Staging keeps its diagnosis and recovery script; downloads can go.
@@ -547,6 +551,26 @@ function Write-UpdateLog([string]$message) {
   catch { [Console]::Error.WriteLine('Could not write updater log') }
 }
 
+# The installation may be a mounted volume, and the archive can live on
+# another drive. Query the actual staging parent, respecting the user's quota.
+function Get-UpdateFreeBytes([string]$parent) {
+  Add-Type -TypeDefinition @"
+using System.Runtime.InteropServices;
+public static class GrchatVolume {
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  public static extern bool GetDiskFreeSpaceEx(string path, out ulong available,
+      out ulong total, out ulong free);
+}
+"@
+  [uint64]$available = 0
+  [uint64]$total = 0
+  [uint64]$free = 0
+  if (![GrchatVolume]::GetDiskFreeSpaceEx($parent, [ref]$available, [ref]$total, [ref]$free)) {
+    throw 'Could not query the installation volume'
+  }
+  return $available
+}
+
 function Test-CandidateVersion([string]$path) {
   $pe = [Diagnostics.FileVersionInfo]::GetVersionInfo($path)
   if ($version -match '^([0-9]+)\.([0-9]+)\.([0-9]+)(?:-[0-9A-Za-z.-]+)?\+([0-9]+)$') {
@@ -671,6 +695,12 @@ try {
         throw 'Bundle exceeds staging limits'
       }
     } finally { $inputZip.Dispose() }
+    $parent = (Get-Item -LiteralPath ([IO.Path]::GetDirectoryName($install)) -Force).FullName
+    $available = Get-UpdateFreeBytes $parent
+    if ($available -lt $unpackedBytes) {
+      Write-UpdateLog "INSUFFICIENT SPACE required=$unpackedBytes available=$available"
+      exit 112
+    }
     [IO.Directory]::CreateDirectory($stage) | Out-Null
     $ownsStage = $true
     [IO.Compression.ZipFile]::ExtractToDirectory($archive, $stage)
@@ -727,6 +757,9 @@ try {
   if ($ownsStage) {
     try { Remove-OwnedStage }
     catch { Write-UpdateLog ('Could not remove incomplete staging directory: ' + $_.Exception.Message) }
+  }
+  if ($StageOnly -and ($_.Exception.GetBaseException().HResult -band 0xffff) -eq 112) {
+    exit 112
   }
   if ($exclusive -and !$StageOnly -and !$Recover -and !$DiscardStage -and !$moved -and
       (Test-Path -LiteralPath $entry -PathType Leaf)) {
@@ -810,6 +843,7 @@ try {
         ], workingDirectory: tmpDir);
     requireCurrent();
     final stage = await runScript('-StageOnly');
+    if (stage.exitCode == 112) throw const _InsufficientUpdateSpace();
     if (stage.exitCode != 0) {
       throw StateError('Update staging failed. Details in $log');
     }
@@ -834,6 +868,10 @@ try {
     }
     exit(0);
   }
+}
+
+final class _InsufficientUpdateSpace implements Exception {
+  const _InsufficientUpdateSpace();
 }
 
 final updateCenterProvider = NotifierProvider<UpdateCenter, UpdateUiState>(
