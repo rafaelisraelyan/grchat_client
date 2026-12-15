@@ -12,6 +12,7 @@ import 'package:flutter/services.dart';
 import '../chat/widgets/dialogs.dart' show UniversalSearchField;
 import 'device_trust.dart';
 import 'device_management.dart';
+import 'history_transfer_dialog.dart';
 import 'secure_dm.dart';
 import 'secure_call_actions.dart';
 import 'secure_media_widgets.dart';
@@ -597,6 +598,28 @@ class _SessionState extends State<_Session> with WidgetsBindingObserver {
                                         label: const Text(
                                           'Устройства для групп',
                                         ),
+                                      ),
+                                    ),
+                                  if (experimentalMlsBuild &&
+                                      widget.screen.exchangeEnabled &&
+                                      !disabled &&
+                                      (verification ||
+                                          phase == SecurePhase.newDevice))
+                                    Align(
+                                      alignment: Alignment.centerLeft,
+                                      child: TextButton.icon(
+                                        onPressed: _busy
+                                            ? null
+                                            : () => showHistoryTransfer(
+                                                context,
+                                                widget.screen.serverId,
+                                                dm,
+                                              ),
+                                        icon: const Icon(
+                                          Icons.swap_horiz_rounded,
+                                          size: 18,
+                                        ),
+                                        label: const Text('Перенос текста'),
                                       ),
                                     ),
                                   if (phase == SecurePhase.newDevice)
