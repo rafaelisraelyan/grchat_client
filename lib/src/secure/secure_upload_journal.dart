@@ -89,7 +89,11 @@ extension SecureUploadJournal on SecureDm {
       } catch (error) {
         // Closing the window or losing connectivity leaves a resumable job.
         // Only a deliberate cancellation while live retires the snapshot.
-        if (cancel.isCancelled && _matchesUpload(id)) await _discardUpload();
+        if (cancel is AlbumCancellation &&
+            cancel.discardRequested &&
+            _matchesUpload(id)) {
+          await _discardUpload();
+        }
         if (error is GrchatException &&
             const {
               'DEVICE_CHANGED',

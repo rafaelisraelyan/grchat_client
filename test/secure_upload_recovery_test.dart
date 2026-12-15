@@ -8,6 +8,25 @@ import 'package:grchat_client/src/chat/file_api.dart';
 import 'package:grchat_client/src/secure/secure_media.dart';
 
 void main() {
+  test('Album quota rounds up each file before staging', () {
+    const p = 32740;
+    final sizes = [1024 * p, 1024 * p, 1024 * p, 1023 * p, 1];
+    expect(secureAlbumParts(sizes), 4096);
+    sizes[3]++;
+    expect(secureAlbumParts(sizes), 4097);
+  });
+
+  test('Leaving the page pauses, only user cancellation discards', () {
+    final leave = AlbumCancellation()..cancel();
+    expect(leave.isCancelled, isTrue);
+    expect(leave.discardRequested, isFalse);
+    final stop = AlbumCancellation()
+      ..discard()
+      ..cancel();
+    expect(stop.isCancelled, isTrue);
+    expect(stop.discardRequested, isTrue);
+  });
+
   late Directory root;
   late File spool;
   late Uint8List sample;

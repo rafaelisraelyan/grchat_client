@@ -88,14 +88,15 @@ class _SecureMediaButtonState extends State<SecureMediaButton> {
       if (!mounted || !current()) return;
       if (expected != files.length ||
           files.any((f) => f.size < 1 || f.size > secureFileLimit) ||
-          files.fold<int>(0, (a, f) => a + f.size) > 4 * secureFileLimit) {
+          secureAlbumParts(files.map((item) => item.size)) > 4096) {
         Toast.show(
           context,
           'До 5 файлов, каждый до 31 МиБ. На альбом доступно 127 МиБ.',
         );
         return;
       }
-      final cancellation = _cancel = MediaTransferCancellation();
+      final cancellation = AlbumCancellation();
+      _cancel = cancellation;
       await showDialog<void>(
         context: context,
         barrierDismissible: false,
@@ -231,7 +232,7 @@ class _Review extends StatefulWidget {
   });
   final List<SecureUpload> files;
   final SecureDm dm;
-  final MediaTransferCancellation cancellation;
+  final AlbumCancellation cancellation;
   final Future<void> Function(String caption, SecureProgress progress) publish;
   @override
   State<_Review> createState() => _ReviewState();
@@ -374,7 +375,7 @@ class _ReviewState extends State<_Review> {
                 ? null
                 : () {
                     if (busy) {
-                      widget.cancellation.cancel();
+                      widget.cancellation.discard();
                     } else {
                       Navigator.pop(context);
                     }

@@ -36,6 +36,20 @@ const int _partSize = 32768 - 12 - 16;
 const int secureFileLimit = 1024 * _partSize;
 const int secureAlbumLimit = 5;
 
+int secureAlbumParts(Iterable<int> lengths) =>
+    lengths.fold<int>(0, (n, size) => n + (size + _partSize - 1) ~/ _partSize);
+
+/// Disposing the view interrupts I/O. Only a deliberate user action may
+/// discard a committed resume snapshot.
+final class AlbumCancellation extends MediaTransferCancellation {
+  bool _discard = false;
+  bool get discardRequested => _discard;
+  void discard() {
+    _discard = true;
+    cancel();
+  }
+}
+
 void _validate(bool valid) {
   // Do not include an untrusted filename, ciphertext or key in exceptions.
   if (!valid) throw const FormatException('Invalid secure attachment');
@@ -221,8 +235,7 @@ class SecureMediaTransfer {
           files.length <= secureAlbumLimit &&
           files.every((f) => f.size > 0 && f.size <= secureFileLimit),
     );
-    final total = files.fold<int>(0, (amount, f) => amount + f.size);
-    _validate(total <= 4096 * _partSize);
+    _validate(secureAlbumParts(files.map((item) => item.size)) <= 4096);
     for (final source in files) {
       _check();
       final key = await _cipher.newSecretKey();
@@ -292,10 +305,7 @@ class SecureMediaTransfer {
     _check();
     final items = SecureAttachment.parse(manifest);
     final total = items.fold<int>(0, (n, item) => n + item.size);
-    final parts = items.fold<int>(
-      0,
-      (n, item) => n + (item.size + _partSize - 1) ~/ _partSize,
-    );
+    final parts = secureAlbumParts(items.map((item) => item.size));
     _validate(parts <= 4096);
     final input = await spool.open();
     var sent = 0;

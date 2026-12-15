@@ -101,6 +101,7 @@ void main() {
     const reply = 'Да, я буду у входа в парк.';
     const rotated = 'Увидимся через десять минут!';
     var count = 0;
+    final requestKinds = <String>[];
     var interrupt = false;
     var cleartext = false;
     SecureRequest relay(ProviderContainer app) {
@@ -110,6 +111,7 @@ void main() {
           throw GrchatException('NOT_AUTHENTICATED');
         }
         count++;
+        requestKinds.add(type);
         cleartext |=
             [
               marker,
@@ -328,7 +330,7 @@ void main() {
         final before = count;
         await t.enterText(query, 'десять');
         await t.pump();
-        expect(count, before);
+        expect(count, before, reason: requestKinds.skip(before).join(','));
         await snap('search', ['secure.status', 'secure.search']);
         expect(find.text(rotated).evaluate().length, 1);
         expect(find.text(marker).evaluate().isEmpty, isTrue);
@@ -339,7 +341,7 @@ void main() {
         await t.tap(find.text('К результатам поиска'));
         await t.pump();
         expect(find.text(marker), findsNothing);
-        expect(count, before);
+        expect(count, before, reason: requestKinds.skip(before).join(','));
       } finally {
         await t.pumpWidget(const SizedBox.shrink());
         await t.pump(const Duration(milliseconds: 300));
@@ -603,6 +605,30 @@ void main() {
       expect((await repo.historyDm(dmId)).isEmpty, isTrue);
       await close(sender);
       await pace();
+      final fresh = await Directory('${home.path}/fresh').create();
+      final unpaired = await open(first, fresh);
+      expect(unpaired.phase, SecurePhase.changed);
+      expect(unpaired.deviceId, isNull);
+      expect(unpaired.readable, isFalse);
+      await close(unpaired);
+      await profiles.on(fresh, () async {
+        await t.pumpWidget(screen());
+        try {
+          final transfer = find.text('Перенос текста');
+          for (var i = 0; i < 80 && transfer.evaluate().isEmpty; i++) {
+            await t.pump(const Duration(milliseconds: 100));
+          }
+          expect(find.text('Устройства для групп'), findsOneWidget);
+          expect(transfer, findsOneWidget);
+          expect(find.byType(SecureHistory), findsNothing);
+          expect(find.text(marker), findsNothing);
+          expect(find.text('Отправить приглашение'), findsNothing);
+          await snap('fresh', ['secure.status']);
+        } finally {
+          await t.pumpWidget(const SizedBox.shrink());
+          await t.pump(const Duration(milliseconds: 300));
+        }
+      });
     }
     await profiles.on(secondDir, resumed.revoke);
     final former = await open(first, firstDir);

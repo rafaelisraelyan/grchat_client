@@ -446,6 +446,16 @@ class _SessionState extends State<_Session> with WidgetsBindingObserver {
     final archive = localArchive || phase == SecurePhase.archive;
     final disabled = localArchive || phase == SecurePhase.disabled;
     final verification = _checking || phase == SecurePhase.verify;
+    // A second installation cannot open the old 1:1 pair. Keep the independent
+    // account directory reachable without registering a replacement DM key.
+    final showDevices =
+        experimentalMlsBuild &&
+        widget.screen.exchangeEnabled &&
+        !disabled &&
+        (verification ||
+            phase == SecurePhase.newDevice ||
+            (dm?.deviceId == null &&
+                (phase == SecurePhase.changed || phase == SecurePhase.sealed)));
     if (active && !verification) _scheduleRead();
     void startSearch() {
       if ((active || archive) && !verification) {
@@ -574,11 +584,7 @@ class _SessionState extends State<_Session> with WidgetsBindingObserver {
                                     ),
                                   ),
                                 if (dm != null) ...[
-                                  if (experimentalMlsBuild &&
-                                      widget.screen.exchangeEnabled &&
-                                      !disabled &&
-                                      (verification ||
-                                          phase == SecurePhase.newDevice))
+                                  if (showDevices)
                                     Align(
                                       alignment: Alignment.centerLeft,
                                       child: TextButton.icon(
@@ -600,11 +606,7 @@ class _SessionState extends State<_Session> with WidgetsBindingObserver {
                                         ),
                                       ),
                                     ),
-                                  if (experimentalMlsBuild &&
-                                      widget.screen.exchangeEnabled &&
-                                      !disabled &&
-                                      (verification ||
-                                          phase == SecurePhase.newDevice))
+                                  if (showDevices)
                                     Align(
                                       alignment: Alignment.centerLeft,
                                       child: TextButton.icon(

@@ -63,7 +63,7 @@ jobs:
           $testExit = $LASTEXITCODE
           python tool/check-flutter-r2.py evidence/flutter-events.jsonl evidence/flutter-summary.json
           if ($testExit -ne 0 -or $LASTEXITCODE -ne 0) { throw 'Flutter test gate failed' }
-      - name: Build and verify Windows Standard and Demo Release ZIPs
+      - name: Build and verify Windows Standard, Demo and Research Release ZIPs
         if: ${{ !cancelled() && (steps.flutter_tests.outcome == 'success' || steps.flutter_tests.outcome == 'failure') }}
         shell: pwsh
         run: |
@@ -73,11 +73,17 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Unable to isolate the Release checkout' }
           git -C $buildSource checkout --detach $env:GITHUB_SHA
           if ($LASTEXITCODE -ne 0) { throw 'Unable to check out the verified revision' }
-          & (Join-Path $buildSource 'tool/package-windows-release.ps1') -Destination $packages
-          $result = foreach ($flavor in 'Standard', 'Demo') {
+          $flavors = @('Standard', 'Demo', 'Research')
+          & (Join-Path $buildSource 'tool/package-windows-release.ps1') -Destination $packages -Flavor $flavors
+          $result = foreach ($flavor in $flavors) {
             $zip = Get-ChildItem -LiteralPath $packages -Filter "*-$flavor.zip"
             $expanded = Join-Path $env:RUNNER_TEMP "GRChat Packaged $flavor"
             Expand-Archive -LiteralPath $zip.FullName -DestinationPath $expanded
+            $manifest = Get-Content -LiteralPath (Join-Path $expanded 'build-manifest.json') -Raw | ConvertFrom-Json
+            if ($manifest.git_sha -cne $env:GITHUB_SHA -or $manifest.flavor -cne $flavor -or
+                $manifest.experimental_mls -isnot [bool] -or $manifest.experimental_mls -ne ($flavor -eq 'Research')) {
+              throw "Unexpected source revision or MLS configuration in $flavor"
+            }
             $exe = Join-Path $expanded 'grchat_client.exe'
             $proc = Start-Process -FilePath $exe -WorkingDirectory $expanded -PassThru
             try {
