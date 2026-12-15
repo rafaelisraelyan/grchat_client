@@ -98,11 +98,14 @@ class SecureSignal {
   }
 }
 
-/// Pinned to a specific verified leaf pair, epoch and screen lifetime.
+/// Pinned to a specific verified leaf pair, epoch, group and account session.
 class SecureCallBinding {
   SecureCallBinding(this.dm, this.send, this.peerLabel)
     : local = dm.deviceId!,
       peer = dm.peerDevice!,
+      group = dm.groupId,
+      localKey = dm.localFingerprint,
+      peerKey = dm.peerFingerprint,
       epoch = dm.epoch;
 
   final SecureDm dm;
@@ -110,11 +113,20 @@ class SecureCallBinding {
   final String local;
   final String peer;
   final String peerLabel;
+  final String? group;
+  final String? localKey;
+  final String? peerKey;
   final int epoch;
   bool closed = false;
   bool get trusted =>
       !closed &&
       dm.phase == SecurePhase.protected &&
+      group != null &&
+      dm.groupId == group &&
+      localKey != null &&
+      dm.localFingerprint == localKey &&
+      peerKey != null &&
+      dm.peerFingerprint == peerKey &&
       dm.epoch == epoch &&
       dm.deviceId == local &&
       dm.peerDevice == peer;

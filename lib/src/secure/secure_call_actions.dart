@@ -5,19 +5,22 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../call/call_state.dart';
 import 'secure_call.dart';
+import 'secure_call_hub.dart';
 import 'secure_dm.dart';
 
-/// One verified DM owns the signalling subscription for the lifetime of the
-/// visible chat. Closing it must not leave a detached direct call running.
+/// The workspace hub owns routing. Standalone test screens have no hub and
+/// keep their original, screen-local, fail-closed subscription.
 class SecureCallActions extends ConsumerStatefulWidget {
   const SecureCallActions({
     super.key,
+    this.hub,
     required this.dm,
     required this.peerLabel,
     required this.incoming,
     required this.send,
   });
 
+  final SecureCallHub? hub;
   final SecureDm dm;
   final String? peerLabel;
   final Stream<Map<String, dynamic>> incoming;
@@ -39,12 +42,13 @@ class _SecureCallActionsState extends ConsumerState<SecureCallActions> {
   void initState() {
     super.initState();
     _calls = ref.read(callStateProvider.notifier);
-    _attach();
+    if (widget.hub == null) _attach();
   }
 
   @override
   void didUpdateWidget(SecureCallActions oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.hub != null) return;
     if (widget.dm != oldWidget.dm || !_binding.trusted) {
       _detach();
       _attach();
@@ -92,7 +96,7 @@ class _SecureCallActionsState extends ConsumerState<SecureCallActions> {
 
   @override
   void dispose() {
-    _detach();
+    if (widget.hub == null) _detach();
     super.dispose();
   }
 
@@ -103,7 +107,10 @@ class _SecureCallActionsState extends ConsumerState<SecureCallActions> {
     tooltip: 'Защищённый звонок',
     icon: const Icon(Icons.add_call),
     onSelected: (video) {
-      if (mounted) unawaited(_calls.startSecure(_binding, video: video));
+      if (!mounted) return;
+      final hub = widget.hub;
+      final link = hub == null ? _binding : hub.binding(widget.dm);
+      if (link != null) unawaited(_calls.startSecure(link, video: video));
     },
     itemBuilder: (_) => const [
       PopupMenuItem(value: false, child: Text('Защищённый аудиозвонок')),

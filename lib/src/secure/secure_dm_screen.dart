@@ -2,9 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../call/call_state.dart';
+import 'secure_call_hub.dart';
 
 import '../app/theme.dart';
 
@@ -21,6 +20,7 @@ class SecureDmScreen extends StatelessWidget {
   const SecureDmScreen({
     super.key,
     this.peerLabel,
+    this.callHub,
     this.onExit,
     this.destinations = const {},
     this.forwardRequest,
@@ -32,6 +32,7 @@ class SecureDmScreen extends StatelessWidget {
   });
 
   final String? peerLabel;
+  final SecureCallHub? callHub;
   final VoidCallback? onExit;
   final Map<String, String> destinations;
   final SecureRequest? forwardRequest;
@@ -42,8 +43,10 @@ class SecureDmScreen extends StatelessWidget {
   final bool exchangeEnabled;
 
   @override
-  Widget build(BuildContext context) =>
-      _Session(key: ValueKey((serverId, accountId, dmId)), screen: this);
+  Widget build(BuildContext context) => _Session(
+    key: ValueKey((serverId, accountId, dmId, callHub)),
+    screen: this,
+  );
 }
 
 class _Session extends StatefulWidget {
@@ -128,15 +131,20 @@ class _SessionState extends State<_Session> with WidgetsBindingObserver {
     final args = widget.screen;
     setState(() => _busy = true);
     try {
-      final dm = await SecureDm.open(
-        serverId: args.serverId,
-        accountId: args.accountId,
-        dmId: args.dmId,
-        request: args.request,
-        exchangeEnabled: args.exchangeEnabled,
-      );
+      final dm =
+          await (args.callHub?.acquire(
+                args.dmId,
+                args.peerLabel ?? 'Собеседник',
+              ) ??
+              SecureDm.open(
+                serverId: args.serverId,
+                accountId: args.accountId,
+                dmId: args.dmId,
+                request: args.request,
+                exchangeEnabled: args.exchangeEnabled,
+              ));
       if (!mounted) {
-        await dm.close();
+        await _release(dm, args.callHub);
         return;
       }
       _dm = dm;
@@ -156,6 +164,14 @@ class _SessionState extends State<_Session> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _release(SecureDm dm, SecureCallHub? hub) async {
+    if (hub == null) {
+      await dm.close();
+    } else {
+      hub.release(dm);
+    }
+  }
+
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
@@ -166,7 +182,7 @@ class _SessionState extends State<_Session> with WidgetsBindingObserver {
     _query.dispose();
     _verify.dispose();
     _scroll.dispose();
-    unawaited(_dm?.close());
+    if (_dm != null) unawaited(_release(_dm!, widget.screen.callHub));
     super.dispose();
   }
 
@@ -194,6 +210,7 @@ class _SessionState extends State<_Session> with WidgetsBindingObserver {
       }
     } finally {
       if (mounted) {
+        widget.screen.callHub?.revalidate(dm);
         if (dm.phase == SecurePhase.archive ||
             dm.phase == SecurePhase.localArchive ||
             dm.phase == SecurePhase.disabled) {
@@ -305,18 +322,20 @@ class _SessionState extends State<_Session> with WidgetsBindingObserver {
       return;
     }
     await _run((source) async {
-      final other = await SecureDm.open(
-        serverId: args.serverId,
-        accountId: args.accountId,
-        dmId: target,
-        exchangeEnabled: args.exchangeEnabled,
-        request: (type, fields) {
-          if (!mounted || fields['dm_id'] != target) {
-            throw StateError('Destination changed');
-          }
-          return request(type, fields);
-        },
-      );
+      final other =
+          await (args.callHub?.acquire(target, args.destinations[target]!) ??
+              SecureDm.open(
+                serverId: args.serverId,
+                accountId: args.accountId,
+                dmId: target,
+                exchangeEnabled: args.exchangeEnabled,
+                request: (type, fields) {
+                  if (!mounted || fields['dm_id'] != target) {
+                    throw StateError('Destination changed');
+                  }
+                  return request(type, fields);
+                },
+              ));
       try {
         if (!mounted || other.phase != SecurePhase.protected || other.pending) {
           _notice = 'Сначала проверьте устройства в выбранном чате.';
@@ -325,7 +344,7 @@ class _SessionState extends State<_Session> with WidgetsBindingObserver {
         await source.forwardText(item, other);
         _notice = 'Копия отправлена в выбранный секретный чат.';
       } finally {
-        await other.close();
+        await _release(other, args.callHub);
       }
     });
   }
@@ -450,15 +469,7 @@ class _SessionState extends State<_Session> with WidgetsBindingObserver {
               : IconButton(
                   tooltip: 'Вернуться к обычной переписке',
                   icon: const Icon(Icons.arrow_back_rounded),
-                  onPressed: () async {
-                    if (active && dm != null) {
-                      await ProviderScope.containerOf(
-                        context,
-                        listen: false,
-                      ).read(callStateProvider.notifier).leaveSecureChat(dm);
-                    }
-                    if (mounted) widget.screen.onExit?.call();
-                  },
+                  onPressed: widget.screen.onExit,
                 ),
           backgroundColor: c.bgChat,
           title: Column(
@@ -491,6 +502,7 @@ class _SessionState extends State<_Session> with WidgetsBindingObserver {
                 key: ValueKey((dm, dm.epoch, dm.deviceId, dm.peerDevice)),
                 dm: dm,
                 peerLabel: widget.screen.peerLabel,
+                hub: widget.screen.callHub,
                 incoming: dm.callSignals,
                 send: dm.sendCall,
               ),

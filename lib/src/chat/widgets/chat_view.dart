@@ -47,6 +47,7 @@ import 'message_list.dart';
 import 'ordinary_pins.dart';
 import 'unread_navigator.dart';
 import '../../secure/secure_dm.dart';
+import '../../secure/secure_call_hub.dart';
 import '../../secure/secure_navigation.dart';
 import '../../secure/secure_dm_screen.dart';
 
@@ -821,6 +822,9 @@ class ChatViewState extends ConsumerState<ChatView>
           }
 
           return SecureDmScreen(
+            callHub: exchangeEnabled
+                ? watch.watch(secureCallHubProvider)
+                : null,
             onExit: _leaveSecure,
             peerLabel: scope.thread.title(session.userId),
             serverId: endpoint,

@@ -28,6 +28,7 @@ import 'widgets/context_sidebar.dart';
 import 'widgets/dialogs.dart';
 import 'widgets/members_panel.dart';
 import '../secure/secure_navigation.dart';
+import '../secure/secure_call_hub.dart';
 import 'widgets/missed_banner.dart';
 
 class HomeScreen extends ConsumerStatefulWidget {
@@ -141,6 +142,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
 
   @override
   Widget build(BuildContext context) {
+    // Keep the opt-in inbox alive even when neither sidebar nor DM is mounted.
+    if (ref.watch(secureCallHubProvider) != null) {
+      ref.listen(secureInboxProvider, (_, _) {});
+    }
     // Incoming call: bring the window forward + system notification.
     // The overlay handles accept/decline; the toast covers tray mode.
     ref.listen<ActiveCall?>(callStateProvider, (prev, next) {

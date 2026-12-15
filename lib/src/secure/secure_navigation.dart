@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../app/providers.dart';
 import '../chat/home_state.dart';
 import 'secure_dm.dart';
+import 'secure_call_hub.dart';
 
 enum SecureEntry {
   incoming('Приглашение в секретный чат'),
@@ -65,6 +66,7 @@ final secureInboxProvider =
       }
       final generation = connection.socketGeneration;
       final items = <String, SecureEntry>{};
+      final revisions = <String, int>{};
       String? after;
       try {
         for (var page = 0; page < 10; page++) {
@@ -87,14 +89,28 @@ final secureInboxProvider =
               sealed: item['sealed'],
             );
             if (entry != null) items[id] = entry;
+            final latest = item['last_seq'];
+            if (entry == SecureEntry.registered &&
+                latest is int &&
+                latest > 0) {
+              revisions[id] = latest;
+            }
             after = id;
           }
           if (response['has_more'] != true || previous == after) break;
         }
+        if (ref.mounted &&
+            flags?.contains('secure_dm_v') == true &&
+            ref.exists(secureCallHubProvider)) {
+          unawaited(ref.read(secureCallHubProvider)?.discover(revisions));
+        }
         return items;
       } finally {
         if (ref.mounted) {
-          final timer = Timer(const Duration(seconds: 20), ref.invalidateSelf);
+          final timer = Timer(
+            Duration(seconds: revisions.isEmpty ? 20 : 4),
+            ref.invalidateSelf,
+          );
           ref.onDispose(timer.cancel);
         }
       }

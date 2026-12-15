@@ -186,6 +186,8 @@ class SecureDm {
     required String dmId,
     required SecureRequest request,
     bool exchangeEnabled = experimentalMlsBuild,
+    // Subscribe before the first sync advances the durable MLS cursor.
+    void Function(SecureDm)? beforeSync,
     @visibleForTesting Directory? testDirectory,
   }) async {
     if (!Platform.isWindows) throw UnsupportedError('MLS');
@@ -204,6 +206,7 @@ class SecureDm {
         await vault.load(),
         exchangeEnabled,
       );
+      beforeSync?.call(dm);
       await dm.sync();
       if (!dm.hasStagedUpload) await dm._dropSpool();
       return dm;

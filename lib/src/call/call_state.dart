@@ -7,7 +7,6 @@ import 'package:riverpod/riverpod.dart';
 import '../app/providers.dart';
 import '../auth/auth_repository.dart';
 import '../secure/secure_call.dart';
-import '../secure/secure_dm.dart' show SecureDm;
 import '../transport/grchat_connection.dart';
 import 'call_api.dart';
 import 'call_diagnostics.dart';
@@ -2063,6 +2062,10 @@ class CallState extends Notifier<ActiveCall?> {
 
   Future<void> _negotiateSecure(SecureCallBinding binding) async {
     _requireSecure(binding);
+    // A long ring can outlive an epoch or an account. Refresh the verified
+    // pair before opening any device, even when the offer was valid earlier.
+    await binding.dm.sync().timeout(const Duration(seconds: 10));
+    _requireSecure(binding);
     final cur = state!;
     final pc = _pc = await _newPc(cur.callId);
     _requireSecure(binding);
@@ -2098,10 +2101,6 @@ class CallState extends Notifier<ActiveCall?> {
     await binding.transmit(cur.callId, cur.outgoing ? 'offer' : 'answer', sdp);
     _requireSecure(binding);
     if (!cur.outgoing) _activateSecure();
-  }
-
-  Future<void> leaveSecureChat(SecureDm dm) async {
-    if (identical(_secure?.dm, dm)) await _endSecure();
   }
 
   Future<void> leaveSecure(
@@ -3622,7 +3621,7 @@ class CallState extends Notifier<ActiveCall?> {
       _endLogged = true;
       dlog(
         terminationLine(
-          callId: _callId,
+          callId: _secure == null ? _callId : null,
           epoch: _epoch,
           initiator: _endInitiator,
           reason: _endReason,
