@@ -69,6 +69,7 @@ class WindowsVideoCaptureBackend implements MediaVideoCaptureBackend {
   int? _cameraHandle;
   Future<int>? _opening;
   Future<void>? _closing;
+  final _cameraOwner = Object();
   bool _locked = false;
   bool _recording = false;
   late final File _target;
@@ -108,10 +109,12 @@ class WindowsVideoCaptureBackend implements MediaVideoCaptureBackend {
   }
 
   Future<void> _startCapture(File target) async {
-    if (!CameraLock.acquire()) {
-      throw const MediaCaptureException(
-        'Камера занята другим экземпляром GRChat',
-      );
+    if (!await CameraLock.acquireForNote(
+      _cameraOwner,
+      () => _cancelRequested,
+    )) {
+      if (_cancelRequested) return;
+      throw const MediaCaptureException('Камера занята в GRChat');
     }
     _locked = true;
     final descriptions = await _camera.availableCameras().timeout(_openTimeout);
@@ -311,7 +314,7 @@ class WindowsVideoCaptureBackend implements MediaVideoCaptureBackend {
     preview = null;
     if (_locked) {
       _locked = false;
-      CameraLock.release();
+      CameraLock.release(owner: _cameraOwner);
     }
     await _errorSubscription?.cancel();
     await _closingSubscription?.cancel();
