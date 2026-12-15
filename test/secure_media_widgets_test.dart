@@ -39,7 +39,10 @@ void main() {
               child: SingleChildScrollView(
                 child: SizedBox(
                   width: 280,
-                  child: SecureMediaGallery(dm: null, message: message),
+                  child: DecoratedBox(
+                    decoration: const BoxDecoration(color: Colors.blueGrey),
+                    child: SecureMediaGallery(dm: null, message: message),
+                  ),
                 ),
               ),
             ),

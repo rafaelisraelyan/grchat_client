@@ -588,51 +588,54 @@ class _SecureMediaGalleryState extends State<SecureMediaGallery> {
       mainAxisSize: MainAxisSize.min,
       children: [
         for (final item in items)
-          ListTile(
-            dense: true,
-            contentPadding: EdgeInsets.zero,
-            leading: Icon(switch (item.kind) {
-              SecureMediaKind.image => Icons.image_outlined,
-              SecureMediaKind.circle => Icons.radio_button_checked,
-              SecureMediaKind.video => Icons.play_circle_outline,
-              SecureMediaKind.voice => Icons.graphic_eq_rounded,
-              SecureMediaKind.document => Icons.description_outlined,
-            }),
-            title: Text(
-              item.name,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
+          Material(
+            type: MaterialType.transparency,
+            child: ListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              leading: Icon(switch (item.kind) {
+                SecureMediaKind.image => Icons.image_outlined,
+                SecureMediaKind.circle => Icons.radio_button_checked,
+                SecureMediaKind.video => Icons.play_circle_outline,
+                SecureMediaKind.voice => Icons.graphic_eq_rounded,
+                SecureMediaKind.document => Icons.description_outlined,
+              }),
+              title: Text(
+                item.name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              subtitle: _active == item.id
+                  ? LinearProgressIndicator(
+                      value: _progress,
+                      semanticsLabel: 'Проверка вложения',
+                    )
+                  : Text(
+                      available
+                          ? [
+                              item.kind.label,
+                              formatAttachmentSize(item.size),
+                            ].join(' · ')
+                          : 'Файл недоступен в архиве',
+                    ),
+              enabled: available && (_active == null || _active == item.id),
+              onTap: _active == null ? () => _open(item) : null,
+              trailing: _active == item.id
+                  ? IconButton(
+                      tooltip: 'Отменить загрузку',
+                      icon: const Icon(Icons.close),
+                      onPressed: () => _cancel?.cancel(),
+                    )
+                  : available && item.kind != SecureMediaKind.document
+                  ? IconButton(
+                      tooltip: 'Сохранить незашифрованную копию',
+                      icon: const Icon(Icons.download_outlined),
+                      onPressed: _active == null
+                          ? () => _open(item, save: true)
+                          : null,
+                    )
+                  : null,
             ),
-            subtitle: _active == item.id
-                ? LinearProgressIndicator(
-                    value: _progress,
-                    semanticsLabel: 'Проверка вложения',
-                  )
-                : Text(
-                    available
-                        ? [
-                            item.kind.label,
-                            formatAttachmentSize(item.size),
-                          ].join(' · ')
-                        : 'Файл недоступен в архиве',
-                  ),
-            enabled: available && (_active == null || _active == item.id),
-            onTap: _active == null ? () => _open(item) : null,
-            trailing: _active == item.id
-                ? IconButton(
-                    tooltip: 'Отменить загрузку',
-                    icon: const Icon(Icons.close),
-                    onPressed: () => _cancel?.cancel(),
-                  )
-                : available && item.kind != SecureMediaKind.document
-                ? IconButton(
-                    tooltip: 'Сохранить незашифрованную копию',
-                    icon: const Icon(Icons.download_outlined),
-                    onPressed: _active == null
-                        ? () => _open(item, save: true)
-                        : null,
-                  )
-                : null,
           ),
       ],
     );
