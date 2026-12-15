@@ -10,6 +10,7 @@ import '../call/call_diagnostics.dart';
 import '../call/room_options.dart';
 import '../call/speaker_focus.dart';
 import '../transport/grchat_connection.dart';
+import 'voice_subscriptions.dart';
 
 // R1 rooms use one LiveKit identity per voice lease. Legacy rooms use userId.
 String _voiceUserId(String identity) => identity.split('.').first;
@@ -324,9 +325,7 @@ class VoiceSessionState extends Notifier<VoiceSession?> {
   /// Moderator mutes for my channel (signaling). Enforced on every sync.
   final Set<String> serverMuted = {};
 
-  /// Last applied remote subscription per user: resubscribe only on change,
-  /// never spam the SFU on every speaker event.
-  final Map<String, bool> _appliedSubs = {};
+  final _subscriptions = VoiceSubscriptions();
 
   @override
   VoiceSession? build() {
@@ -448,7 +447,7 @@ class VoiceSessionState extends Notifier<VoiceSession?> {
     try {
       creds = await api.voiceToken(channelId);
     } catch (e) {
-      dlog('voice token failed: $e');
+      dlog('voice token failed: ${e.runtimeType}');
       try {
         await voice.leave();
       } catch (_) {}
@@ -475,7 +474,7 @@ class VoiceSessionState extends Notifier<VoiceSession?> {
       });
       _syncPeers();
     } catch (e) {
-      dlog('voice join failed: $e');
+      dlog('voice join failed: ${e.runtimeType}');
       await _leaveRoom();
       try {
         await voice.leave();
@@ -499,7 +498,6 @@ class VoiceSessionState extends Notifier<VoiceSession?> {
     state = null;
     mutedPeers.clear();
     serverMuted.clear();
-    _appliedSubs.clear();
     _speakerFocus.reset();
     try {
       await ref.read(voiceStateProvider.notifier).leave();
@@ -815,24 +813,30 @@ class VoiceSessionState extends Notifier<VoiceSession?> {
     final cur = state;
     final room = _room;
     if (cur == null || room == null) return;
+    final changes = <Future<void>>[];
     for (final p in room.remoteParticipants.values) {
       final user = _voiceUserId(p.identity);
       final hear =
           !serverMuted.contains(user) &&
           !mutedPeers.contains(user) &&
           !cur.deafened;
-      if (_appliedSubs[p.identity] == hear) continue;
-      _appliedSubs[p.identity] = hear;
       for (final pub in p.audioTrackPublications) {
-        try {
-          if (hear) {
-            await pub.subscribe();
-          } else {
-            await pub.unsubscribe();
-          }
-        } catch (_) {}
+        if (!_subscriptions.needsUpdate(
+          pub,
+          hear: hear,
+          subscribed: pub.subscribed,
+          allowed: pub.subscriptionAllowed,
+        )) {
+          continue;
+        }
+        changes.add(
+          (hear ? pub.subscribe() : pub.unsubscribe()).catchError((Object e) {
+            dlog('voice subscription failed: ${e.runtimeType}');
+          }),
+        );
       }
     }
+    if (changes.isNotEmpty) await Future.wait(changes);
   }
 
   /// userId → nick per channel, from voice_members (room names back it up).
