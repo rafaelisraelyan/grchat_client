@@ -77,7 +77,7 @@ void main() {
     );
     addTearDown(lease.close);
     expect(bytes.every((v) => v == 0), isTrue);
-    expect(lease.room.roomOptions.encryption, isNotNull);
+    expect(lease.configured, isTrue);
     await lease.close();
   });
 }

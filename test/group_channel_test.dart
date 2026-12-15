@@ -3,12 +3,16 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:grchat_client/src/call/room_options.dart';
 import 'package:grchat_client/src/secure/device_directory_store.dart';
 import 'package:grchat_client/src/secure/group_channel.dart';
 import 'package:grchat_client/src/secure/secure_dm.dart';
 import 'package:openmls/openmls.dart';
+
+import 'synthetic_provider.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -127,6 +131,27 @@ void main() {
         expectedEpoch: 1,
       );
       expect(await first.roomKey('call'), await second.roomKey('call'));
+      final provider = SyntheticProvider()..attach();
+      final authorized = ValueNotifier(true);
+      addTearDown(authorized.dispose);
+      Future<SecureRoomLease> lease(GroupChannel group) async {
+        final lease = await SecureRoomLease.forGroup(
+          group: group,
+          callId: 'call',
+          authorized: authorized,
+        );
+        addTearDown(lease.close);
+        return lease;
+      }
+
+      final firstLease = await lease(first);
+      expect(provider.installed, await second.roomKey('call'));
+      authorized.value = false;
+      expect(firstLease.closed, isTrue);
+      await firstLease.done;
+      await expectLater(lease(first), throwsStateError);
+      authorized.value = true;
+      final secondLease = await lease(second);
       await expectLater(second.change(expectedEpoch: 1), throwsFormatException);
 
       final original = roster;
@@ -170,7 +195,11 @@ void main() {
         expectedFingerprint: await first.fingerprint(),
         expectedEpoch: 2,
       );
+      expect(secondLease.closed, isTrue);
+      await secondLease.done;
       final oldKey = await third.roomKey('call');
+      final epochTwo = await lease(first);
+      expect(provider.installed, oldKey);
       expect(oldKey, await first.roomKey('call'));
       expect(oldKey, await second.roomKey('call'));
       expect(await first.roomKey('other'), isNot(oldKey));
@@ -196,6 +225,9 @@ void main() {
       exclude = true;
       await expectLater(first.change(expectedEpoch: 2), throwsStateError);
       expect(first.pending, isFalse);
+      expect(epochTwo.closed, isTrue);
+      await epochTwo.done;
+      await expectLater(first.roomKey('call'), throwsFormatException);
       exclude = false;
       await expectLater(first.change(expectedEpoch: 1), throwsFormatException);
       final before = roster;
@@ -242,6 +274,12 @@ void main() {
       final after = await first.roomKey('call');
       expect(after, isNot(oldKey));
       expect(after, await second.roomKey('call'));
+      final renewed = await lease(second);
+      expect(provider.installed, after);
+      expect(provider.installed, isNot(oldKey));
+      await renewed.close();
+      expect(provider.created, 4);
+      expect(provider.disposed, provider.created);
       await second.sendText('marker-private after removal');
       await latest(second);
       expect(await first.receive(events.last), 'marker-private after removal');

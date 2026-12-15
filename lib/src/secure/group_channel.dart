@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' show sha256;
+import 'package:flutter/foundation.dart' show ValueListenable, ValueNotifier;
 import 'package:openmls/openmls.dart';
 
 import '../transport/client_request_id.dart';
@@ -110,12 +111,19 @@ final class GroupChannel {
   int get cursor => _cursor;
   bool get pending => _out != null;
 
+  // Invalidate outstanding leases synchronously before an MLS transition.
+  // Never reuse a previous lease after a failed or conflicting attempt.
+  final _mediaRevision = ValueNotifier<int>(0);
+  bool _mediaEpochConflict = false;
+  ValueListenable<int> get mediaRevision => _mediaRevision;
+
   Future<T> _run<T>(Future<T> Function() task) async {
     if (_busy || _failed) throw StateError('Group unavailable');
     _busy = true;
     try {
       return await task();
     } finally {
+      if (_failed) _mediaRevision.value++;
       _busy = false;
     }
   }
@@ -256,6 +264,7 @@ final class GroupChannel {
     List<Uint8List> packages = const [],
   }) => _run(() async {
     _check(local.account == owner && !pending && expectedEpoch == epoch);
+    _mediaRevision.value++;
     _check(packages.length <= 31 && packages.every((b) => b.length <= 32768));
     final snapshot = packages.map(Uint8List.fromList).toList();
     final target = await _verified();
@@ -345,6 +354,8 @@ final class GroupChannel {
     _check((await _verified()).same(_proposed!));
     final ack = await request('secure_group_send', Map.of(out));
     if (ack['type'] == 'error' && ack['code'] == 'EPOCH_CONFLICT') {
+      _mediaEpochConflict = true;
+      _mediaRevision.value++;
       if (out['kind'] == 'commit') {
         await engine.clearPendingCommit(groupIdBytes: _id!);
       }
@@ -488,6 +499,7 @@ final class GroupChannel {
       device: e['device_id'] as String,
     );
     final commit = e['kind'] == 'commit';
+    if (commit) _mediaRevision.value++;
     _check(
       (commit || e['kind'] == 'app') &&
           e['dm_id'] == dmId &&
@@ -581,6 +593,7 @@ final class GroupChannel {
     if (commit) {
       await _tree(_id!, epoch + 1, target);
       _epoch++;
+      _mediaEpochConflict = false;
       _current = target;
     }
     _check((await _verified()).same(target));
@@ -595,6 +608,7 @@ final class GroupChannel {
     _check(
       callId.isNotEmpty &&
           callId.length <= 128 &&
+          !_mediaEpochConflict &&
           !pending &&
           _current?.same(roster) == true,
     );
