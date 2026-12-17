@@ -123,6 +123,80 @@ void main() {
     );
   }
 
+  testWidgets('Atlas verification keeps a draft across all workspaces', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final input = TextEditingController();
+    addTearDown(input.dispose);
+    final action = find.byKey(const ValueKey('secure.verify'));
+    final submissions = <String>[];
+    for (final theme in [grchatDark, grchatLight]) {
+      for (final scale in [1.0, 1.25, 1.5]) {
+        input.clear();
+        for (final size in const [
+          Size(380, 660),
+          Size(629, 720),
+          Size(840, 720),
+          Size(1280, 720),
+          Size(1920, 1080),
+        ]) {
+          tester.view.physicalSize = size;
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: theme,
+              themeAnimationDuration: Duration.zero,
+              home: MediaQuery(
+                data: MediaQueryData(
+                  size: size,
+                  textScaler: TextScaler.linear(scale),
+                ),
+                child: Scaffold(
+                  body: SingleChildScrollView(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    child: DeviceTrustPanel(
+                      binding: _binding(
+                        SecurePhase.verify,
+                        own: '11111111-2222-3333-4444-555555555555',
+                      ),
+                      controller: input,
+                      busy: false,
+                      onVerify: submissions.add,
+                      onClose: () {},
+                      onRotate: () {},
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+          if (size.width == 380) {
+            expect(tester.widget<FilledButton>(action).onPressed, isNull);
+            final field = find.byType(TextField);
+            await tester.ensureVisible(field);
+            await tester.pumpAndSettle();
+            await tester.enterText(field, 'b' * 64);
+            await tester.pump();
+          }
+          expect(input.text, 'b' * 64);
+          await tester.ensureVisible(action);
+          await tester.pumpAndSettle();
+          expect(action.hitTestable(), findsOneWidget);
+          expect(
+            tester.getRect(action).bottom,
+            lessThanOrEqualTo(size.height + 0.1),
+          );
+          await tester.tap(action);
+          expect(submissions.last, 'B' * 64);
+          expect(tester.takeException(), isNull);
+        }
+      }
+    }
+    expect(submissions, hasLength(30));
+  });
+
   testWidgets('revoke identifies this device and requires deliberate consent', (
     tester,
   ) async {
