@@ -327,6 +327,10 @@ class VoiceSessionState extends Notifier<VoiceSession?> {
 
   final _subscriptions = VoiceSubscriptions();
 
+  // Only the latest outstanding snapshot per channel can be applied.
+  // Keep moderation events received after its request until it settles.
+  final _rosterChanges = <String, Map<String, bool>>{};
+
   @override
   VoiceSession? build() {
     // Signaling roster moves (join/leave pushes): re-resolve nicks, then
@@ -334,7 +338,9 @@ class VoiceSessionState extends Notifier<VoiceSession?> {
     ref.listen(voiceStateProvider, (_, _) {
       final cur = state;
       if (cur == null) return;
-      _refreshRoster(cur.channelId).then((_) => _syncPeers());
+      _refreshRoster(cur.channelId).then((_) {
+        if (ref.mounted) _syncPeers();
+      });
     });
     _pushSub ??= ref.read(connectionProvider).pushes.listen(_onPush);
     ref.listen(connStatusProvider, (_, update) {
@@ -369,6 +375,7 @@ class VoiceSessionState extends Notifier<VoiceSession?> {
     if (cur == null || ev['channel_id'] != cur.channelId) return;
     final uid = (ev['user_id'] ?? '').toString();
     if (uid.isEmpty) return;
+    _rosterChanges[cur.channelId]?[uid] = type == 'voice_muted';
     if (type == 'voice_muted') {
       serverMuted.add(uid);
     } else {
@@ -423,11 +430,17 @@ class VoiceSessionState extends Notifier<VoiceSession?> {
 
   /// Moderator locked my mic: force it off now, keep it locked.
   Future<void> _lockMic() async {
+    final room = _room;
     try {
-      await _room?.localParticipant?.setMicrophoneEnabled(false);
-    } catch (_) {}
+      await room?.localParticipant?.setMicrophoneEnabled(false);
+    } catch (error) {
+      dlog('voice mic lock failed: ${error.runtimeType}');
+      if (ref.mounted && identical(room, _room)) await leave();
+      return;
+    }
+    if (!ref.mounted || !identical(room, _room)) return;
     final live = state;
-    if (live != null) state = live.copyWith(muted: true);
+    if (live != null && !live.muted) state = live.copyWith(muted: true);
   }
 
   /// Join after confirmation. Connect the SFU room in listen-only mode
@@ -622,6 +635,7 @@ class VoiceSessionState extends Notifier<VoiceSession?> {
     }
     final nick = _nicks[channelId]?[userId] ?? 'Участник';
     if (state?.channelId == channelId) {
+      _rosterChanges[channelId]?[userId] = muted;
       if (muted) {
         serverMuted.add(userId);
       } else {
@@ -670,6 +684,7 @@ class VoiceSessionState extends Notifier<VoiceSession?> {
   /// Resolve nicks/mutes/limit for a channel without joining (limit display).
   Future<void> refreshChannel(String channelId) async {
     await _refreshRoster(channelId);
+    if (!ref.mounted) return;
     final cur = state;
     if (cur != null) _syncPeers();
   }
@@ -853,6 +868,7 @@ class VoiceSessionState extends Notifier<VoiceSession?> {
   Future<void> _refreshRoster(String channelId) async {
     final s = ref.read(sessionProvider);
     if (s == null) return;
+    final changes = _rosterChanges[channelId] = <String, bool>{};
     try {
       final r = await ref
           .read(connectionProvider)
@@ -860,7 +876,13 @@ class VoiceSessionState extends Notifier<VoiceSession?> {
             'voice_members',
             fields: {'session_token': s.token, 'channel_id': channelId},
           );
-      if (r['type'] == 'error') return;
+      if (!ref.mounted ||
+          !identical(_rosterChanges[channelId], changes) ||
+          !identical(s, ref.read(sessionProvider)) ||
+          r['type'] == 'error') {
+        return;
+      }
+      bool? selfLock;
       final m = <String, String>{};
       final sm = <String>{};
       for (final e in ((r['members'] as List?) ?? const [])) {
@@ -868,6 +890,7 @@ class VoiceSessionState extends Notifier<VoiceSession?> {
         final id = (mm['user_id'] ?? '').toString();
         final nick = (mm['nick'] ?? '').toString();
         if (id.isNotEmpty && nick.isNotEmpty) m[id] = nick;
+        if (id == s.userId) selfLock = mm['muted'] as bool?;
         if (id.isNotEmpty && (mm['muted'] as bool? ?? false)) sm.add(id);
       }
       _nicks[channelId] = m;
@@ -878,15 +901,42 @@ class VoiceSessionState extends Notifier<VoiceSession?> {
           (state == null &&
               ref.read(voiceStateProvider.notifier).joinedChannelId ==
                   channelId)) {
+        // A missing self row (e.g. transient loss of presence) is not
+        // evidence of an unlock. A push can also overtake this snapshot.
+        final locked =
+            changes[s.userId] ??
+            selfLock ??
+            state?.serverMutedMe ??
+            serverMuted.contains(s.userId);
+        if (locked) sm.add(s.userId);
+        for (final change in changes.entries) {
+          if (change.value) {
+            sm.add(change.key);
+          } else {
+            sm.remove(change.key);
+          }
+        }
         serverMuted
           ..clear()
           ..addAll(sm);
+        final cur = state;
+        if (cur != null && locked != cur.serverMutedMe) {
+          state = cur.copyWith(serverMutedMe: locked);
+          if (locked) await _lockMic();
+        }
       }
       limits[channelId] = (r['user_limit'] as num?)?.toInt() ?? 0;
-    } catch (_) {}
+    } catch (_) {
+      // The next refresh retries without changing moderation on failure.
+    } finally {
+      if (identical(_rosterChanges[channelId], changes)) {
+        _rosterChanges.remove(channelId);
+      }
+    }
   }
 
   Future<void> _leaveRoom() async {
+    _rosterChanges.clear();
     _levelTimer?.cancel();
     _levelTimer = null;
     try {
