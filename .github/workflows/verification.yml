@@ -1,0 +1,136 @@
+name: Client verification
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install pinned Flutter for Windows
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'flutter-windows-3.47.6.zip'
+          $sdk = Join-Path $env:RUNNER_TEMP 'flutter'
+          curl.exe --fail --location --retry 3 --silent --show-error --output $archive https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/flutter_windows_3.47.6-stable.zip
+          if ($LASTEXITCODE -ne 0) { throw 'Flutter SDK download failed' }
+          $expected = 'A01BB0D26DE91BC23C97CD9CCFAAD281A612FB8304213FDD5DF1119A09404796'
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expected) {
+            throw 'Unexpected Flutter SDK checksum'
+          }
+          tar.exe -xf $archive -C $env:RUNNER_TEMP
+          if ($LASTEXITCODE -ne 0) { throw 'Flutter SDK extraction failed' }
+          $bin = Join-Path $sdk 'bin'
+          $bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          & (Join-Path $bin 'flutter.bat') --version
+          if ($LASTEXITCODE -ne 0) { throw 'Flutter SDK startup failed' }
+      - run: flutter pub get --enforce-lockfile
+      - name: Check formatting of changed Dart files
+        shell: pwsh
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          $base = $env:BASE_SHA
+          if (!$base -or $base -match '^0+$') { $base = 'HEAD^' }
+          $files = @(git diff --name-only --diff-filter=ACMRT $base HEAD -- '*.dart')
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to determine changed Dart files' }
+          for ($offset = 0; $offset -lt $files.Count; $offset += 50) {
+            $last = [Math]::Min($offset + 50, $files.Count) - 1
+            $batch = @($files[$offset..$last])
+            dart format --output=none --set-exit-if-changed @batch
+            if ($LASTEXITCODE -ne 0) { throw 'Dart formatting mismatch' }
+          }
+      - run: dart analyze lib test integration_test
+      - name: Run and verify all unit and widget tests
+        id: flutter_tests
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory evidence -Force | Out-Null
+          flutter test --no-pub --machine *> evidence/flutter-events.jsonl
+          $testExit = $LASTEXITCODE
+          python tool/check-flutter-r2.py evidence/flutter-events.jsonl evidence/flutter-summary.json
+          if ($testExit -ne 0 -or $LASTEXITCODE -ne 0) { throw 'Flutter test gate failed' }
+      - name: Build and verify Windows Standard, Demo and Research Release ZIPs
+        if: ${{ !cancelled() && (steps.flutter_tests.outcome == 'success' || steps.flutter_tests.outcome == 'failure') }}
+        shell: pwsh
+        run: |
+          $packages = Join-Path $env:RUNNER_TEMP 'r31-packages'
+          $buildSource = Join-Path $env:RUNNER_TEMP 'r31-source'
+          git -c core.longpaths=true clone --local --no-hardlinks --no-checkout . $buildSource
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to isolate the Release checkout' }
+          git -C $buildSource checkout --detach $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to check out the verified revision' }
+          $flavors = @('Standard', 'Demo', 'Research')
+          & (Join-Path $buildSource 'tool/package-windows-release.ps1') -Destination $packages -Flavor $flavors
+          $result = foreach ($flavor in $flavors) {
+            $zip = Get-ChildItem -LiteralPath $packages -Filter "*-$flavor.zip"
+            $expanded = Join-Path $env:RUNNER_TEMP "GRChat Packaged $flavor"
+            Expand-Archive -LiteralPath $zip.FullName -DestinationPath $expanded
+            $manifest = Get-Content -LiteralPath (Join-Path $expanded 'build-manifest.json') -Raw | ConvertFrom-Json
+            if ($manifest.git_sha -cne $env:GITHUB_SHA -or $manifest.flavor -cne $flavor -or
+                $manifest.experimental_mls -isnot [bool] -or $manifest.experimental_mls -ne ($flavor -eq 'Research')) {
+              throw "Unexpected source revision or MLS configuration in $flavor"
+            }
+            $exe = Join-Path $expanded 'grchat_client.exe'
+            $proc = Start-Process -FilePath $exe -WorkingDirectory $expanded -PassThru
+            try {
+              $limit = [DateTime]::UtcNow.AddSeconds(35)
+              $title = ''
+              do {
+                Start-Sleep -Milliseconds 250
+                $proc.Refresh()
+                if ($proc.HasExited) { throw "$flavor exited before first frame, code $($proc.ExitCode)" }
+                $title = $proc.MainWindowTitle
+                $expectedTitle = if ($flavor -eq 'Demo') { 'GRChat · Демонстрация' } else { 'GRChat' }
+              } while ($title -cne $expectedTitle -and [DateTime]::UtcNow -lt $limit)
+              if ($title -cne $expectedTitle) { throw "$flavor did not show the expected window" }
+              [ordered]@{ flavor=$flavor; title=$title; exe_sha256=(Get-FileHash -LiteralPath $exe).Hash }
+            } finally {
+              if (!$proc.HasExited) { Stop-Process -InputObject $proc }
+              $proc.Dispose()
+            }
+            Copy-Item -LiteralPath (Join-Path $expanded 'build-manifest.json') -Destination "evidence/$flavor-build-manifest.json"
+          }
+          $result | ConvertTo-Json | Set-Content -Encoding utf8 evidence/windows-launch.json
+      - name: Collect package logs and checksums
+        if: always()
+        shell: pwsh
+        run: |
+          $packages = Join-Path $env:RUNNER_TEMP 'r31-packages'
+          if (Test-Path -LiteralPath $packages) {
+            Copy-Item -Path "$packages/*.log", "$packages/*.sha256" -Destination evidence
+          }
+      - name: Upload Windows verification evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-r31-evidence
+          path: |
+            evidence/flutter-summary.json
+            evidence/*-build-manifest.json
+            evidence/windows-launch.json
+            evidence/*.log
+            evidence/*.sha256
+
+  dependencies:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: google/osv-scanner-action/osv-scanner-action@0e457b42d0120153c352875e9b758b1e5c58c7e5
+        with:
+          scan-args: --lockfile=./pubspec.lock

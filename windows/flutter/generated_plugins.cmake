@@ -4,12 +4,16 @@
 
 list(APPEND FLUTTER_PLUGIN_LIST
   audioplayers_windows
+  camera_windows
   connectivity_plus
+  flutter_secure_storage_windows
   flutter_webrtc
   launch_at_startup
   livekit_client
   local_notifier
+  record_windows
   screen_retriever_windows
+  video_player_win
   window_manager
 )
 

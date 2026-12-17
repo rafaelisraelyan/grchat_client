@@ -1,5 +1,7 @@
 import 'dart:io';
 
+import 'stage2b_live_test.dart' show mailCode;
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:grchat_client/src/transport/grchat_connection.dart';
 
@@ -7,7 +9,7 @@ import 'package:grchat_client/src/transport/grchat_connection.dart';
 ///
 /// Self-sufficient fixtures: the test owns `sigfix_a`/`sigfix_b` end to end
 /// and never depends on hand-made dev accounts (no more BAD_CREDENTIALS
-/// when someone changes Rafael's password).
+/// when an existing developer account changes).
 ///
 /// First run needs the verification codes, which the server prints to its
 /// own stdout (`MAIL ... to=<email> code=<6 digits>`). Point the test at
@@ -17,7 +19,7 @@ import 'package:grchat_client/src/transport/grchat_connection.dart';
 ///   flutter test test/call_signaling_test.dart \
 ///     --dart-define=GRCHAT_SERVER_LOG=C:/path/to/grchat-server.log
 ///
-/// or accept the default below. After the one-time verify the fixtures
+/// or place it in the current directory. After the one-time verify the fixtures
 /// persist and later runs just log in; a wiped dev DB self-heals the
 /// same way (register + auto-verify + login).
 const _fixPassword = 'signaling123';
@@ -25,12 +27,16 @@ const _fixA = (nick: 'sigfix_a', email: 'sigfix_a@mail.test');
 const _fixB = (nick: 'sigfix_b', email: 'sigfix_b@mail.test');
 
 // Where the dev server's console output lands (IDEA run config).
-const _serverLog = String.fromEnvironment('GRCHAT_SERVER_LOG',
-    defaultValue:
-        r'C:\Users\GR\Projects\grchat-server\grchat-server.log');
+const _serverLog = String.fromEnvironment(
+  'GRCHAT_SERVER_LOG',
+  defaultValue: 'grchat-server.log',
+);
 
 Future<Map<String, dynamic>> _req(
-    GrchatConnection c, String type, Map<String, dynamic> fields) {
+  GrchatConnection c,
+  String type,
+  Map<String, dynamic> fields,
+) {
   return c.request(type, fields: fields);
 }
 
@@ -40,16 +46,18 @@ Future<String> _waitForMailCode(String email, int fromOffset) async {
   final f = File(_serverLog);
   if (!await f.exists()) {
     throw StateError(
-        'fixture $email needs verification but the server log is missing '
-        'at $_serverLog. Enable console-to-file in the IDEA run config and '
-        'rerun with --dart-define=GRCHAT_SERVER_LOG=<path>.');
+      'fixture $email needs verification but the server log is missing '
+      'at $_serverLog. Enable console-to-file in the IDEA run config and '
+      'rerun with --dart-define=GRCHAT_SERVER_LOG=<path>.',
+    );
   }
   final re = RegExp('to=${RegExp.escape(email)} code=(\\d{6})');
   final deadline = DateTime.now().add(const Duration(seconds: 30));
   while (DateTime.now().isBefore(deadline)) {
     final bytes = await f.readAsBytes();
-    final tail = String.fromCharCodes(bytes.sublist(
-        fromOffset.clamp(0, bytes.length)));
+    final tail = String.fromCharCodes(
+      bytes.sublist(fromOffset.clamp(0, bytes.length)),
+    );
     String? last;
     for (final m in re.allMatches(tail)) {
       last = m.group(1);
@@ -57,8 +65,7 @@ Future<String> _waitForMailCode(String email, int fromOffset) async {
     if (last != null) return last;
     await Future.delayed(const Duration(milliseconds: 500));
   }
-  throw StateError(
-      'no verification code for $email in $_serverLog within 30s');
+  throw StateError('no verification code for $email in $_serverLog within 30s');
 }
 
 Future<int> _logSize() async {
@@ -70,7 +77,10 @@ Future<int> _logSize() async {
 }
 
 Future<void> _verifyFromServerLog(
-    GrchatConnection c, String email, int fromOffset) async {
+  GrchatConnection c,
+  String email,
+  int fromOffset,
+) async {
   var code = await _waitForMailCode(email, fromOffset);
   var v = await _req(c, 'verify_email', {'email': email, 'code': code});
   if (v['type'] == 'error' && v['code'] == 'CODE_EXPIRED') {
@@ -86,10 +96,31 @@ Future<void> _verifyFromServerLog(
 
 /// Login, registering + auto-verifying the dedicated fixture on demand.
 Future<String> _loginFixture(
-    GrchatConnection c, String nick, String email) async {
+  GrchatConnection c,
+  String nick,
+  String email,
+) async {
+  if (const bool.fromEnvironment('GRCHAT_REQUIRE_STAGE2B')) {
+    // Fixture-only test identities. Use captured test mail, never application logs.
+    final unique = '$nick@feature-fixture.invalid';
+    await _req(c, 'register', {
+      'nick': nick,
+      'email': unique,
+      'password': _fixPassword,
+    });
+    await _req(c, 'verify_email', {
+      'email': unique,
+      'code': await mailCode(unique),
+    });
+    final reply = await _req(c, 'login', {
+      'login': nick,
+      'password': _fixPassword,
+    });
+    expect(reply['type'], 'login_ok');
+    return reply['session_token'] as String;
+  }
   Future<String> login() async {
-    final r = await _req(
-        c, 'login', {'login': nick, 'password': _fixPassword});
+    final r = await _req(c, 'login', {'login': nick, 'password': _fixPassword});
     if (r['type'] == 'error') {
       throw _LoginFailed(r['code']?.toString() ?? 'UNKNOWN');
     }
@@ -101,7 +132,8 @@ Future<String> _loginFixture(
   } on _LoginFailed catch (e) {
     if (e.code != 'BAD_CREDENTIALS' && e.code != 'EMAIL_NOT_VERIFIED') {
       throw StateError(
-          'fixture login $nick failed: ${e.code} (is the dev server running?)');
+        'fixture login $nick failed: ${e.code} (is the dev server running?)',
+      );
     }
     if (e.code == 'EMAIL_NOT_VERIFIED') {
       // Registered before but never verified: fresh code, then in.
@@ -115,12 +147,16 @@ Future<String> _loginFixture(
     }
     // Unknown user (or, improbably, a hijacked nick): claim it.
     final mark = await _logSize();
-    final reg = await _req(c, 'register',
-        {'nick': nick, 'email': email, 'password': _fixPassword});
+    final reg = await _req(c, 'register', {
+      'nick': nick,
+      'email': email,
+      'password': _fixPassword,
+    });
     if (reg['type'] == 'error') {
       throw StateError(
-          'fixture nick $nick is taken by someone else; free it and rerun '
-          '(register said ${reg['code']})');
+        'fixture nick $nick is taken by someone else; free it and rerun '
+        '(register said ${reg['code']})',
+      );
     }
     await _verifyFromServerLog(c, email, mark);
     return login();
@@ -133,9 +169,10 @@ class _LoginFailed implements Exception {
 }
 
 Future<Map<String, dynamic>?> _waitFor(
-    List<Map<String, dynamic>> seen,
-    bool Function(Map<String, dynamic>) match,
-    {Duration wait = const Duration(seconds: 5)}) async {
+  List<Map<String, dynamic>> seen,
+  bool Function(Map<String, dynamic>) match, {
+  Duration wait = const Duration(seconds: 5),
+}) async {
   final deadline = DateTime.now().add(wait);
   while (DateTime.now().isBefore(deadline)) {
     for (final e in seen) {
@@ -157,33 +194,55 @@ void main() {
     Connector connector;
     ({String host, int port}) target;
     final devCtx = devTrustContext(
-        isDebug: true,
-        caPath: const String.fromEnvironment('GRCHAT_DEV_CA'));
-    final tlsOk = await SecureSocket
-        .connect('127.0.0.1', 8443,
-            context: devCtx, onBadCertificate: (_) => false)
-        .then((s) {
-      s.destroy();
-      return true;
-    }).catchError((_) => false);
+      isDebug: true,
+      caPath: const String.fromEnvironment('GRCHAT_DEV_CA'),
+    );
+    const tlsPort = int.fromEnvironment(
+      'GRCHAT_STAGE2B_PORT',
+      defaultValue: 8443,
+    );
+    final tlsOk =
+        await SecureSocket.connect(
+              '127.0.0.1',
+              tlsPort,
+              context: devCtx,
+              onBadCertificate: (_) => false,
+            )
+            .then((s) {
+              s.destroy();
+              return true;
+            })
+            .catchError((_) => false);
     if (tlsOk) {
-      connector = (h, p) => SecureSocket.connect(h, p,
-          context: devCtx, onBadCertificate: (_) => false);
-      target = (host: '127.0.0.1', port: 8443);
+      connector = (h, p) => SecureSocket.connect(
+        h,
+        p,
+        context: devCtx,
+        onBadCertificate: (_) => false,
+      );
+      target = (host: '127.0.0.1', port: tlsPort);
     } else {
-      final plainOk = await Socket.connect('127.0.0.1', 8181,
-          timeout: const Duration(seconds: 2))
-          .then((s) {
-        s.destroy();
-        return true;
-      }).catchError((_) => false);
+      if (const bool.fromEnvironment('GRCHAT_REQUIRE_STAGE2B')) {
+        fail('Expected the dedicated loopback TLS fixture');
+      }
+      final plainOk =
+          await Socket.connect(
+                '127.0.0.1',
+                8181,
+                timeout: const Duration(seconds: 2),
+              )
+              .then((s) {
+                s.destroy();
+                return true;
+              })
+              .catchError((_) => false);
       if (!plainOk) {
         // ignore: avoid_print
         print('SKIP: no live dev server on 8443 (TLS) nor 8181 (plain)');
         return;
       }
-      connector =
-          (h, p) => Socket.connect(h, p, timeout: const Duration(seconds: 5));
+      connector = (h, p) =>
+          Socket.connect(h, p, timeout: const Duration(seconds: 5));
       target = (host: '127.0.0.1', port: 8181);
     }
     final a = GrchatConnection(connector: connector);
@@ -228,9 +287,9 @@ void main() {
       final callId = offer['call_id'] as String;
 
       final incoming = await _waitFor(
-          bPushes,
-          (e) =>
-              e['type'] == 'call_incoming' && e['call_id'] == callId);
+        bPushes,
+        (e) => e['type'] == 'call_incoming' && e['call_id'] == callId,
+      );
       expect(incoming, isNotNull, reason: 'callee never rang');
       expect(incoming!['from_nick'], _fixA.nick);
 
@@ -242,9 +301,9 @@ void main() {
       expect(declined['type'], isNot('error'));
 
       final ended = await _waitFor(
-          aPushes,
-          (e) =>
-              e['type'] == 'call_ended' && e['call_id'] == callId);
+        aPushes,
+        (e) => e['type'] == 'call_ended' && e['call_id'] == callId,
+      );
       expect(ended, isNotNull, reason: 'caller never told');
       expect(ended!['reason'], 'declined');
     } finally {
@@ -252,5 +311,6 @@ void main() {
       await subB.cancel();
       await a.dispose();
       await b.dispose();
-    }  });
+    }
+  });
 }

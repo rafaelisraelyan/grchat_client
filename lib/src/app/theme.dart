@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import 'custom_theme.dart';
+
 /// Semantic color tokens. Every widget uses these — no scattered
 /// hardcoded colors. Same token names drive dark and light themes.
 @immutable
@@ -127,52 +129,50 @@ class GrchatColors extends ThemeExtension<GrchatColors> {
   }
 }
 
-const _accent = Color(0xFF574CC9);
-
 const grchatDarkColors = GrchatColors(
-  bgApp: Color(0xFF19181B),
-  bgRail: Color(0xFF141315),
-  bgSidebar: Color(0xFF1E1D20),
-  bgChat: Color(0xFF1B1A1D),
-  surface: Color(0xFF26252B),
-  surfaceElevated: Color(0xFF2E2D33),
-  surfaceHover: Color(0xFF2A2930),
-  surfaceSelected: Color(0xFF2B2940),
-  textPrimary: Color(0xFFF2F1F4),
-  textSecondary: Color(0xFFB9B7BE),
-  textMuted: Color(0xFF7E7C86),
-  borderSubtle: Color(0xFF2E2D33),
-  accent: _accent,
-  accentHover: Color(0xFF675CD1),
-  accentMuted: Color(0xFF3A3670),
-  success: Color(0xFF43B581),
-  warning: Color(0xFFE2A63D),
-  danger: Color(0xFFED5555),
-  online: Color(0xFF43B581),
-  onAccent: Colors.white,
+  bgApp: Color(0xFF141E1A),
+  bgRail: Color(0xFF172620),
+  bgSidebar: Color(0xFF1E2D27),
+  bgChat: Color(0xFF202B26),
+  surface: Color(0xFF293730),
+  surfaceElevated: Color(0xFF30423A),
+  surfaceHover: Color(0xFF34463D),
+  surfaceSelected: Color(0xFF365348),
+  textPrimary: Color(0xFFF4F4E9),
+  textSecondary: Color(0xFFCDD7C9),
+  textMuted: Color(0xFFABBDAE),
+  borderSubtle: Color(0xFF415349),
+  accent: Color(0xFFB2E5CC),
+  accentHover: Color(0xFFD8F8E7),
+  accentMuted: Color(0xFF3C5449),
+  success: Color(0xFF8FDCAB),
+  warning: Color(0xFFFFCD86),
+  danger: Color(0xFFFFA89E),
+  online: Color(0xFF8FDCAB),
+  onAccent: Color(0xFF133329),
 );
 
 const grchatLightColors = GrchatColors(
-  bgApp: Color(0xFFF5F4F7),
-  bgRail: Color(0xFFE7E5EA),
-  bgSidebar: Color(0xFFEFEDEF),
-  bgChat: Color(0xFFF5F4F7),
+  bgApp: Color(0xFFE9EDF2),
+  bgRail: Color(0xFFE2E8EE),
+  bgSidebar: Color(0xFFF0F3F6),
+  bgChat: Color(0xFFF7F9FB),
   surface: Color(0xFFFFFFFF),
-  surfaceElevated: Color(0xFFE9E7EC),
-  surfaceHover: Color(0xFFE4E2E8),
-  surfaceSelected: Color(0xFFE3E1F5),
-  textPrimary: Color(0xFF1B1A1D),
-  textSecondary: Color(0xFF55535C),
-  textMuted: Color(0xFF8E8C96),
-  borderSubtle: Color(0xFFE0DEE4),
-  accent: _accent,
-  accentHover: Color(0xFF4A40B5),
-  accentMuted: Color(0xFFDCD9F5),
-  success: Color(0xFF2E9E6B),
-  warning: Color(0xFFC77F1A),
-  danger: Color(0xFFD64545),
-  online: Color(0xFF2E9E6B),
-  onAccent: Colors.white,
+  surfaceElevated: Color(0xFFFFFFFF),
+  surfaceHover: Color(0xFFE5EDF4),
+  surfaceSelected: Color(0xFFDCE8F2),
+  textPrimary: Color(0xFF202C39),
+  textSecondary: Color(0xFF3D5164),
+  textMuted: Color(0xFF4F6376),
+  borderSubtle: Color(0xFFCED8E2),
+  accent: Color(0xFF1D5769),
+  accentHover: Color(0xFF154354),
+  accentMuted: Color(0xFFDEEBF0),
+  success: Color(0xFF23623F),
+  warning: Color(0xFF79501E),
+  danger: Color(0xFFA32D37),
+  online: Color(0xFF23623F),
+  onAccent: Color(0xFFFFFFFF),
 );
 
 /// 4px base grid. Use these, not random values.
@@ -203,45 +203,410 @@ ThemeData _base(Brightness brightness, GrchatColors c) {
     secondary: c.accent,
     onSecondary: c.onAccent,
     error: c.danger,
-    onError: Colors.white,
+    onError: brightness == Brightness.dark ? c.bgApp : Colors.white,
     surface: c.bgChat,
     onSurface: c.textPrimary,
-    surfaceContainerHighest: c.surface,
+    onSurfaceVariant: c.textSecondary,
+    outline: c.textMuted,
+    outlineVariant: c.borderSubtle,
+    surfaceContainer: c.surface,
+    surfaceContainerHigh: c.surfaceElevated,
+    surfaceContainerHighest: c.surfaceHover,
+    surfaceTint: Colors.transparent,
   );
   return ThemeData(
     useMaterial3: true,
     colorScheme: scheme,
+    badgeTheme: BadgeThemeData(
+      backgroundColor: c.accent,
+      textColor: c.onAccent,
+    ),
     scaffoldBackgroundColor: c.bgApp,
     dividerColor: c.borderSubtle,
+    shadowColor: GrchatDepth.shadow(brightness),
+    focusColor: c.accent.withValues(alpha: .24),
+    hoverColor: c.accent.withValues(alpha: .09),
     extensions: [c],
+    appBarTheme: AppBarTheme(
+      backgroundColor: c.bgApp,
+      foregroundColor: c.textPrimary,
+      titleTextStyle: TextStyle(
+        color: c.textPrimary,
+        fontSize: 20,
+        fontWeight: FontWeight.w700,
+      ),
+    ),
+    textSelectionTheme: TextSelectionThemeData(
+      cursorColor: c.accent,
+      selectionColor: c.accent.withValues(alpha: .28),
+      selectionHandleColor: c.accent,
+    ),
+    inputDecorationTheme: InputDecorationThemeData(
+      filled: true,
+      fillColor: c.surface,
+      hintStyle: TextStyle(color: c.textMuted),
+      labelStyle: TextStyle(color: c.textSecondary),
+      enabledBorder: OutlineInputBorder(
+        borderSide: BorderSide(color: c.borderSubtle),
+        borderRadius: BorderRadius.circular(GrchatRadius.control),
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderSide: BorderSide(color: c.accent, width: 2),
+        borderRadius: BorderRadius.circular(GrchatRadius.control),
+      ),
+    ),
+    filledButtonTheme: FilledButtonThemeData(
+      style: FilledButton.styleFrom(
+        minimumSize: const Size(64, 42),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(GrchatRadius.control),
+        ),
+      ),
+    ),
+    popupMenuTheme: PopupMenuThemeData(
+      color: c.surfaceElevated,
+      elevation: GrchatDepth.overlay.elevation,
+      shadowColor: GrchatDepth.shadow(brightness),
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(GrchatRadius.modal),
+      ),
+    ),
+    dialogTheme: DialogThemeData(
+      backgroundColor: c.surfaceElevated,
+      elevation: GrchatDepth.modal.elevation,
+      shadowColor: GrchatDepth.shadow(brightness),
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(GrchatRadius.modal),
+      ),
+    ),
     // §79: thin desktop scrollbar, ghost until hover/drag.
     scrollbarTheme: ScrollbarThemeData(
       thickness: WidgetStateProperty.resolveWith(
-          (s) => s.contains(WidgetState.hovered) ? 8 : 5),
+        (s) => s.contains(WidgetState.hovered) ? 8 : 5,
+      ),
       thumbVisibility: WidgetStateProperty.all(false),
       trackVisibility: WidgetStateProperty.resolveWith(
-          (s) => s.contains(WidgetState.hovered)),
+        (s) => s.contains(WidgetState.hovered),
+      ),
       interactive: true,
       radius: const Radius.circular(4),
       minThumbLength: 40,
-      thumbColor: WidgetStateProperty.resolveWith((s) =>
-          s.contains(WidgetState.hovered) ||
-                  s.contains(WidgetState.dragged)
-              ? c.textMuted.withValues(alpha: 0.65)
-              : c.textMuted.withValues(alpha: 0.22)),
-      trackColor: WidgetStateProperty.resolveWith((s) =>
-          s.contains(WidgetState.hovered)
-              ? c.borderSubtle.withValues(alpha: 0.5)
-              : Colors.transparent),
+      thumbColor: WidgetStateProperty.resolveWith(
+        (s) =>
+            s.contains(WidgetState.hovered) || s.contains(WidgetState.dragged)
+            ? c.textMuted.withValues(alpha: 0.65)
+            : c.textMuted.withValues(alpha: 0.22),
+      ),
+      trackColor: WidgetStateProperty.resolveWith(
+        (s) => s.contains(WidgetState.hovered)
+            ? c.borderSubtle.withValues(alpha: 0.5)
+            : Colors.transparent,
+      ),
     ),
     // §77 backs the single Toast helper.
     snackBarTheme: SnackBarThemeData(
       behavior: SnackBarBehavior.floating,
-      shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(10)),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
     ),
   );
 }
 
-final grchatDark = _base(Brightness.dark, grchatDarkColors);
+/// Stable preference IDs are independent of labels and enum order.
+enum GrchatTheme {
+  deepPetrol('deep-petrol', 'Deep Petrol'),
+  blackJade('black-jade', 'Black Jade'),
+  blackCherry('black-cherry', 'Black Cherry'),
+  ember('ember', 'Ember'),
+  graphiteRose('graphite-rose-preview', 'Graphite Rose'),
+  atlas('atlas', 'Зелёный Атлас'),
+  light('light', 'Светлая'),
+  system('system', 'Как в системе');
+
+  const GrchatTheme(this.id, this.label);
+  final String id;
+  final String label;
+
+  static const defaultTheme = deepPetrol;
+
+  static GrchatTheme fromId(String? id) =>
+      values.firstWhere((theme) => theme.id == id, orElse: () => defaultTheme);
+
+  ThemeMode get mode => switch (this) {
+    GrchatTheme.light => ThemeMode.light,
+    GrchatTheme.system => ThemeMode.system,
+    _ => ThemeMode.dark,
+  };
+
+  ThemeData get darkTheme => _darkThemes[this] ?? _darkThemes[defaultTheme]!;
+
+  GrchatColors get previewColors =>
+      this == light ? grchatLightColors : darkTheme.extension<GrchatColors>()!;
+}
+
+// Source: docs/design/GRCHAT_THEME_PALETTES.json.
+// The literal colors retain the roles specified by the author. Related
+// surfaces and text emphasis are mixed from these anchors.
+GrchatColors _palette({
+  required Color canvas,
+  required Color surface,
+  required Color elevated,
+  required Color accent,
+  required Color text,
+  Color? sidebar,
+  Color? selection,
+}) {
+  final selected = selection ?? Color.lerp(elevated, accent, .18)!;
+  return GrchatColors(
+    bgApp: canvas,
+    bgRail: canvas,
+    bgSidebar: sidebar ?? Color.lerp(canvas, surface, .48)!,
+    bgChat: surface,
+    surface: Color.lerp(surface, elevated, .63)!,
+    surfaceElevated: elevated,
+    surfaceHover: Color.lerp(elevated, selected, .59)!,
+    surfaceSelected: selected,
+    textPrimary: text,
+    textSecondary: Color.lerp(text, elevated, .14)!,
+    textMuted: Color.lerp(text, elevated, .23)!,
+    borderSubtle: Color.lerp(elevated, text, .13)!,
+    accent: accent,
+    accentHover: Color.lerp(accent, text, .34)!,
+    accentMuted: Color.lerp(elevated, accent, .19)!,
+    onAccent: canvas,
+    success: grchatDarkColors.success,
+    warning: grchatDarkColors.warning,
+    danger: grchatDarkColors.danger,
+    online: grchatDarkColors.online,
+  );
+}
+
+ThemeData buildCustomTheme(CustomTheme custom) =>
+    _base(Brightness.dark, customThemeColors(custom));
+
+/// Resolves a user's chosen accent to a semantic dark palette. The document
+/// keeps the original RGB color for editing and export.
+GrchatColors customThemeColors(CustomTheme custom) {
+  Color tone(double lightness) => HSLColor.fromAHSL(
+    1,
+    custom.base.hue,
+    custom.base.saturation,
+    lightness + (100 - custom.depth) / 1000,
+  ).toColor();
+  final canvas = tone(.04);
+  final sidebar = tone(.07);
+  final surface = tone(.09);
+  final elevated = tone(.14);
+  final selection = Color.lerp(elevated, custom.accent, .14)!;
+  final hover = Color.lerp(elevated, selection, .59)!;
+  final mutedAccent = Color.lerp(elevated, custom.accent, .16)!;
+  final backgrounds = [
+    canvas,
+    sidebar,
+    surface,
+    elevated,
+    selection,
+    hover,
+    mutedAccent,
+  ];
+  Color readable(Color seed) {
+    // Adjust towards white only as much as required on the brightest surface.
+    // 4.55 leaves a margin for conversion from component values to 8-bit RGB.
+    bool passes(Color color) =>
+        backgrounds.every((surface) => themeContrast(color, surface) >= 4.55);
+    if (passes(seed)) return seed;
+    var low = 0.0;
+    var high = 1.0;
+    for (var index = 0; index < 12; index++) {
+      final blend = (low + high) / 2;
+      if (passes(Color.lerp(seed, Colors.white, blend)!)) {
+        high = blend;
+      } else {
+        low = blend;
+      }
+    }
+    return Color.lerp(seed, Colors.white, high)!;
+  }
+
+  final accent = readable(custom.accent);
+  final text = readable(
+    HSLColor.fromAHSL(
+      1,
+      custom.base.hue,
+      custom.base.saturation / 4,
+      .94,
+    ).toColor(),
+  );
+  return _palette(
+    canvas: canvas,
+    sidebar: sidebar,
+    surface: surface,
+    elevated: elevated,
+    selection: selection,
+    accent: accent,
+    text: text,
+  ).copyWith(
+    surfaceHover: hover,
+    accentMuted: mutedAccent,
+    textSecondary: readable(Color.lerp(text, elevated, .14)!),
+    textMuted: readable(Color.lerp(text, elevated, .23)!),
+    success: readable(grchatDarkColors.success),
+    online: readable(grchatDarkColors.online),
+    danger: readable(grchatDarkColors.danger),
+    warning: readable(grchatDarkColors.warning),
+    onAccent: Colors.black,
+  );
+}
+
+double themeContrast(Color first, Color second) {
+  final a = first.computeLuminance();
+  final b = second.computeLuminance();
+  return a >= b ? (a + .05) / (b + .05) : (b + .05) / (a + .05);
+}
+
+final _darkThemes = {
+  GrchatTheme.deepPetrol: _base(
+    Brightness.dark,
+    _palette(
+      canvas: const Color(0xFF0B1118),
+      surface: const Color(0xFF111E28),
+      elevated: const Color(0xFF192B36),
+      selection: const Color(0xFF263E4B),
+      accent: const Color(0xFF8DD5D9),
+      text: const Color(0xFFE0ECF0),
+    ),
+  ),
+  GrchatTheme.blackJade: _base(
+    Brightness.dark,
+    _palette(
+      canvas: const Color(0xFF0B1210),
+      surface: const Color(0xFF101D18),
+      elevated: const Color(0xFF182A23),
+      selection: const Color(0xFF294139),
+      accent: const Color(0xFF9EDEC3),
+      text: const Color(0xFFE1EEE7),
+    ),
+  ),
+  GrchatTheme.blackCherry: _base(
+    Brightness.dark,
+    _palette(
+      canvas: const Color(0xFF130D13),
+      surface: const Color(0xFF1E141E),
+      elevated: const Color(0xFF2C1E2B),
+      selection: const Color(0xFF432B40),
+      accent: const Color(0xFFDBA0BD),
+      text: const Color(0xFFF0E2E9),
+    ),
+  ),
+  GrchatTheme.ember: _base(
+    Brightness.dark,
+    _palette(
+      canvas: const Color(0xFF14110F),
+      surface: const Color(0xFF1E1915),
+      elevated: const Color(0xFF2B231E),
+      selection: const Color(0xFF423329),
+      accent: const Color(0xFFE8B88B),
+      text: const Color(0xFFF1E7DB),
+    ),
+  ),
+  GrchatTheme.graphiteRose: _base(
+    Brightness.dark,
+    _palette(
+      canvas: const Color(0xFF0A0A0B),
+      sidebar: const Color(0xFF111113),
+      surface: const Color(0xFF161618),
+      elevated: const Color(0xFF232225),
+      accent: const Color(0xFFDBA0BD),
+      text: const Color(0xFFEDE9ED),
+    ),
+  ),
+  GrchatTheme.atlas: _base(
+    Brightness.dark,
+    grchatDarkColors.copyWith(
+      // Preserve the Atlas foundations and keep muted labels and errors
+      // readable on its selection and accent-tinted surfaces.
+      textMuted: const Color(0xFFB6C7B8),
+      danger: const Color(0xFFFFADA4),
+    ),
+  ),
+};
+
+/// Flat regions use [resting]. Only a discrete card, composer or overlay
+/// casts a shadow. Material paints directional shadows without a filter layer.
+enum GrchatDepth {
+  resting(0),
+  card(1),
+  composer(3),
+  overlay(15),
+  modal(22);
+
+  const GrchatDepth(this.elevation);
+  final double elevation;
+
+  static Color shadow(Brightness brightness) => brightness == Brightness.dark
+      ? const Color(0xCC000000)
+      : const Color(0x66213042);
+}
+
+class GrchatSurface extends StatelessWidget {
+  const GrchatSurface({
+    super.key,
+    required this.child,
+    this.color,
+    this.depth = GrchatDepth.resting,
+    this.radius = GrchatRadius.composer,
+    this.outline,
+  });
+
+  final Widget child;
+  final Color? color;
+  final GrchatDepth depth;
+  final double radius;
+  final Color? outline;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: color ?? GrchatColors.of(context).surface,
+      elevation: depth.elevation,
+      shadowColor: GrchatDepth.shadow(Theme.brightnessOf(context)),
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(radius),
+        side: outline == null
+            ? BorderSide.none
+            : BorderSide(color: outline!, width: 1.5),
+      ),
+      child: child,
+    );
+  }
+}
+
+final grchatDark = GrchatTheme.defaultTheme.darkTheme;
 final grchatLight = _base(Brightness.light, grchatLightColors);
+
+class WorkspacePane extends StatelessWidget {
+  const WorkspacePane({
+    super.key,
+    required this.child,
+    this.endGap = 0,
+    this.gap = 0,
+    this.radius = 14,
+  });
+  final Widget child;
+  final double endGap, gap, radius;
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: EdgeInsets.only(left: gap, right: endGap),
+    child: Material(
+      color: GrchatColors.of(context).bgChat,
+      elevation: radius == 0 ? 0 : GrchatDepth.composer.elevation,
+      shadowColor: GrchatDepth.shadow(Theme.brightnessOf(context)),
+      surfaceTintColor: Colors.transparent,
+      borderRadius: BorderRadius.circular(radius),
+      clipBehavior: Clip.antiAlias,
+      child: child,
+    ),
+  );
+}

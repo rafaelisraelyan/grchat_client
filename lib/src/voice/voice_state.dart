@@ -9,6 +9,11 @@ import '../call/call_api.dart';
 import '../call/call_diagnostics.dart';
 import '../call/room_options.dart';
 import '../call/speaker_focus.dart';
+import '../transport/grchat_connection.dart';
+import 'voice_subscriptions.dart';
+
+// R1 rooms use one LiveKit identity per voice lease. Legacy rooms use userId.
+String _voiceUserId(String identity) => identity.split('.').first;
 
 /// Voice channel presence (signaling only for now; media comes with SFU).
 class VoiceState extends Notifier<Map<String, Set<String>>> {
@@ -29,9 +34,9 @@ class VoiceState extends Notifier<Map<String, Set<String>>> {
     return null;
   }
 
-  Future<void> join(String channelId) async {
+  Future<bool> join(String channelId) async {
     final s = ref.read(sessionProvider);
-    if (s == null) return;
+    if (s == null) throw GrchatException('NOT_AUTHENTICATED');
     final r = await ref
         .read(connectionProvider)
         .request(
@@ -42,6 +47,7 @@ class VoiceState extends Notifier<Map<String, Set<String>>> {
       throw GrchatException(r['code']?.toString() ?? 'UNKNOWN');
     }
     await refresh(channelId);
+    return r['resumed'] != false;
   }
 
   Future<void> leave() async {
@@ -49,14 +55,15 @@ class VoiceState extends Notifier<Map<String, Set<String>>> {
     if (s == null) return;
     final cur = joinedChannelId;
     if (cur == null) return;
-    await ref
+    final response = await ref
         .read(connectionProvider)
         .request(
           'voice_leave',
           fields: {'session_token': s.token, 'channel_id': cur},
         );
+    if (response['type'] == 'error') return;
     final next = Map<String, Set<String>>.from(state);
-    next[cur]?.remove(s.userId);
+    next[cur] = {...?next[cur]}..remove(s.userId);
     state = next;
   }
 
@@ -318,9 +325,11 @@ class VoiceSessionState extends Notifier<VoiceSession?> {
   /// Moderator mutes for my channel (signaling). Enforced on every sync.
   final Set<String> serverMuted = {};
 
-  /// Last applied remote subscription per user: resubscribe only on change,
-  /// never spam the SFU on every speaker event.
-  final Map<String, bool> _appliedSubs = {};
+  final _subscriptions = VoiceSubscriptions();
+
+  // Only the latest outstanding snapshot per channel can be applied.
+  // Keep moderation events received after its request until it settles.
+  final _rosterChanges = <String, Map<String, bool>>{};
 
   @override
   VoiceSession? build() {
@@ -329,9 +338,28 @@ class VoiceSessionState extends Notifier<VoiceSession?> {
     ref.listen(voiceStateProvider, (_, _) {
       final cur = state;
       if (cur == null) return;
-      _refreshRoster(cur.channelId).then((_) => _syncPeers());
+      _refreshRoster(cur.channelId).then((_) {
+        if (ref.mounted) _syncPeers();
+      });
     });
     _pushSub ??= ref.read(connectionProvider).pushes.listen(_onPush);
+    ref.listen(connStatusProvider, (_, update) {
+      final session = state;
+      final room = _room;
+      final connection = ref.read(connectionProvider);
+      if (update.value == ConnStatus.connected &&
+          session != null &&
+          room != null) {
+        unawaited(
+          _restorePresence(
+            connection,
+            connection.socketGeneration,
+            session,
+            room,
+          ),
+        );
+      }
+    });
     ref.onDispose(() => _pushSub?.cancel());
     return null;
   }
@@ -344,14 +372,20 @@ class VoiceSessionState extends Notifier<VoiceSession?> {
     final type = ev['type']?.toString();
     if (type != 'voice_muted' && type != 'voice_unmuted') return;
     final cur = state;
-    if (cur == null || ev['channel_id'] != cur.channelId) return;
+    // Signalling joins before LiveKit connects. Preserve moderation during
+    // this listen-only interval, without trying to operate a pending room.
+    final channel =
+        cur?.channelId ?? ref.read(voiceStateProvider.notifier).joinedChannelId;
+    if (channel == null || ev['channel_id'] != channel) return;
     final uid = (ev['user_id'] ?? '').toString();
     if (uid.isEmpty) return;
+    _rosterChanges[channel]?[uid] = type == 'voice_muted';
     if (type == 'voice_muted') {
       serverMuted.add(uid);
     } else {
       serverMuted.remove(uid);
     }
+    if (cur == null) return;
     final myId = ref.read(sessionProvider)?.userId ?? '';
     if (uid == myId) {
       if (type == 'voice_muted') {
@@ -363,17 +397,59 @@ class VoiceSessionState extends Notifier<VoiceSession?> {
     _syncPeers();
   }
 
-  /// Moderator locked my mic: force it off now, keep it locked.
-  Future<void> _lockMic() async {
-    try {
-      await _room?.localParticipant?.setMicrophoneEnabled(false);
-    } catch (_) {}
-    final live = state;
-    if (live != null) state = live.copyWith(muted: true);
+  Future<void> _restorePresence(
+    GrchatConnection connection,
+    int generation,
+    VoiceSession session,
+    Room room,
+  ) async {
+    bool ownsRoom() =>
+        connection.socketGeneration == generation && identical(room, _room);
+    for (var attempt = 0; attempt < 4 && ownsRoom(); attempt++) {
+      try {
+        final resumed = await ref
+            .read(voiceStateProvider.notifier)
+            .join(session.channelId);
+        if (!ownsRoom()) return;
+        if (!resumed) {
+          await _leaveRoom();
+          state = null;
+          await join(channelId: session.channelId, title: session.title);
+        }
+        return;
+      } catch (error) {
+        if (!ownsRoom()) return;
+        final retryable =
+            error is GrchatException && error.code == 'ALREADY_IN_VOICE';
+        if (retryable && attempt < 3) {
+          await Future<void>.delayed(
+            Duration(milliseconds: 200 * (attempt + 1)),
+          );
+          continue;
+        }
+        dlog('voice presence recovery failed: ${error.runtimeType}');
+        await leave();
+      }
+    }
   }
 
-  /// Click a voice channel: signaling presence first, then the SFU room with
-  /// microphone only. Already here → no-op; elsewhere → move.
+  /// Moderator locked my mic: force it off now, keep it locked.
+  Future<void> _lockMic() async {
+    final room = _room;
+    try {
+      await room?.localParticipant?.setMicrophoneEnabled(false);
+    } catch (error) {
+      dlog('voice mic lock failed: ${error.runtimeType}');
+      if (ref.mounted && identical(room, _room)) await leave();
+      return;
+    }
+    if (!ref.mounted || !identical(room, _room)) return;
+    final live = state;
+    if (live != null && !live.muted) state = live.copyWith(muted: true);
+  }
+
+  /// Join after confirmation. Connect the SFU room in listen-only mode
+  /// until the user explicitly enables the microphone.
   Future<void> join({required String channelId, required String title}) async {
     if (state?.channelId == channelId) return;
     if (state != null) await leave();
@@ -389,7 +465,7 @@ class VoiceSessionState extends Notifier<VoiceSession?> {
     try {
       creds = await api.voiceToken(channelId);
     } catch (e) {
-      dlog('voice token failed: $e');
+      dlog('voice token failed: ${e.runtimeType}');
       try {
         await voice.leave();
       } catch (_) {}
@@ -399,12 +475,14 @@ class VoiceSessionState extends Notifier<VoiceSession?> {
     try {
       _attach(room);
       await room.connect(creds.url, creds.token);
-      await room.localParticipant?.setMicrophoneEnabled(true);
+      final mutedByServer = serverMuted.contains(s.userId);
       dlog('voice joined room=${creds.room}');
       state = VoiceSession(
         channelId: channelId,
         title: title,
         room: creds.room,
+        muted: true,
+        serverMutedMe: mutedByServer,
       );
       _speakerFocus.reset();
       _levelTimer?.cancel();
@@ -414,7 +492,7 @@ class VoiceSessionState extends Notifier<VoiceSession?> {
       });
       _syncPeers();
     } catch (e) {
-      dlog('voice join failed: $e');
+      dlog('voice join failed: ${e.runtimeType}');
       await _leaveRoom();
       try {
         await voice.leave();
@@ -423,14 +501,21 @@ class VoiceSessionState extends Notifier<VoiceSession?> {
     }
   }
 
-  Future<void> leave() async {
+  Future<void>? _leaving;
+
+  Future<void> leave() {
+    if (_leaving case final pending?) return pending;
+    final operation = _leave();
+    return _leaving = operation.whenComplete(() => _leaving = null);
+  }
+
+  Future<void> _leave() async {
     if (state == null) return;
     dlog('voice left');
     await _leaveRoom();
     state = null;
     mutedPeers.clear();
     serverMuted.clear();
-    _appliedSubs.clear();
     _speakerFocus.reset();
     try {
       await ref.read(voiceStateProvider.notifier).leave();
@@ -475,11 +560,25 @@ class VoiceSessionState extends Notifier<VoiceSession?> {
       // Locked by a moderator: unmute is refused, not silently dropped.
       throw GrchatException('MUTED_BY_SERVER');
     }
+    final room = _room;
+    final participant = room?.localParticipant;
+    if (participant == null) return;
     try {
-      await _room?.localParticipant?.setMicrophoneEnabled(!muted);
-    } catch (_) {}
+      await participant.setMicrophoneEnabled(!muted);
+    } catch (error) {
+      dlog('voice microphone state change failed: $error');
+      return;
+    }
     final live = state;
-    if (live == null || live.channelId != cur.channelId) return;
+    if (live == null ||
+        live.channelId != cur.channelId ||
+        !identical(room, _room)) {
+      return;
+    }
+    if (!muted && live.serverMutedMe) {
+      await _lockMic();
+      return;
+    }
     state = live.copyWith(muted: muted);
     _syncPeers();
   }
@@ -541,6 +640,7 @@ class VoiceSessionState extends Notifier<VoiceSession?> {
     }
     final nick = _nicks[channelId]?[userId] ?? 'Участник';
     if (state?.channelId == channelId) {
+      _rosterChanges[channelId]?[userId] = muted;
       if (muted) {
         serverMuted.add(userId);
       } else {
@@ -589,6 +689,7 @@ class VoiceSessionState extends Notifier<VoiceSession?> {
   /// Resolve nicks/mutes/limit for a channel without joining (limit display).
   Future<void> refreshChannel(String channelId) async {
     await _refreshRoster(channelId);
+    if (!ref.mounted) return;
     final cur = state;
     if (cur != null) _syncPeers();
   }
@@ -598,6 +699,12 @@ class VoiceSessionState extends Notifier<VoiceSession?> {
     _roomEvents?.dispose();
     _roomEvents = room.createListener();
     _roomEvents!
+      ..on<RoomDisconnectedEvent>((event) {
+        if (event.reason == DisconnectReason.participantRemoved &&
+            identical(_room, room)) {
+          unawaited(leave());
+        }
+      })
       ..on<ParticipantConnectedEvent>((_) => _syncPeers())
       ..on<ParticipantDisconnectedEvent>((_) => _syncPeers())
       ..on<TrackSubscribedEvent>((_) => _syncPeers())
@@ -632,24 +739,26 @@ class VoiceSessionState extends Notifier<VoiceSession?> {
             if (t is VideoTrack) video = t;
           }
         }
-        r[p.identity] = (
+        final userId = _voiceUserId(p.identity);
+        r[userId] = (
           name: p.name.isNotEmpty ? p.name : p.identity,
           speaking: p.isSpeaking,
           muted: muted,
         );
-        vids[p.identity] = video;
-        lvls[p.identity] = p.audioLevel;
+        vids[userId] = video;
+        lvls[userId] = p.audioLevel;
       }
       final local = room.localParticipant;
       if (local != null) {
         final s2 = ref.read(sessionProvider);
-        r[local.identity] = (
+        final userId = _voiceUserId(local.identity);
+        r[userId] = (
           name: s2?.nick ?? '?',
           speaking: local.isSpeaking,
           muted: cur.muted,
         );
-        vids[local.identity] = localVideoTrack;
-        lvls[local.identity] = local.audioLevel;
+        vids[userId] = localVideoTrack;
+        lvls[userId] = local.audioLevel;
       }
     }
     final s = ref.read(sessionProvider);
@@ -724,23 +833,30 @@ class VoiceSessionState extends Notifier<VoiceSession?> {
     final cur = state;
     final room = _room;
     if (cur == null || room == null) return;
+    final changes = <Future<void>>[];
     for (final p in room.remoteParticipants.values) {
+      final user = _voiceUserId(p.identity);
       final hear =
-          !serverMuted.contains(p.identity) &&
-          !mutedPeers.contains(p.identity) &&
+          !serverMuted.contains(user) &&
+          !mutedPeers.contains(user) &&
           !cur.deafened;
-      if (_appliedSubs[p.identity] == hear) continue;
-      _appliedSubs[p.identity] = hear;
       for (final pub in p.audioTrackPublications) {
-        try {
-          if (hear) {
-            await pub.subscribe();
-          } else {
-            await pub.unsubscribe();
-          }
-        } catch (_) {}
+        if (!_subscriptions.needsUpdate(
+          pub,
+          hear: hear,
+          subscribed: pub.subscribed,
+          allowed: pub.subscriptionAllowed,
+        )) {
+          continue;
+        }
+        changes.add(
+          (hear ? pub.subscribe() : pub.unsubscribe()).catchError((Object e) {
+            dlog('voice subscription failed: ${e.runtimeType}');
+          }),
+        );
       }
     }
+    if (changes.isNotEmpty) await Future.wait(changes);
   }
 
   /// userId → nick per channel, from voice_members (room names back it up).
@@ -757,6 +873,7 @@ class VoiceSessionState extends Notifier<VoiceSession?> {
   Future<void> _refreshRoster(String channelId) async {
     final s = ref.read(sessionProvider);
     if (s == null) return;
+    final changes = _rosterChanges[channelId] = <String, bool>{};
     try {
       final r = await ref
           .read(connectionProvider)
@@ -764,7 +881,13 @@ class VoiceSessionState extends Notifier<VoiceSession?> {
             'voice_members',
             fields: {'session_token': s.token, 'channel_id': channelId},
           );
-      if (r['type'] == 'error') return;
+      if (!ref.mounted ||
+          !identical(_rosterChanges[channelId], changes) ||
+          !identical(s, ref.read(sessionProvider)) ||
+          r['type'] == 'error') {
+        return;
+      }
+      bool? selfLock;
       final m = <String, String>{};
       final sm = <String>{};
       for (final e in ((r['members'] as List?) ?? const [])) {
@@ -772,22 +895,53 @@ class VoiceSessionState extends Notifier<VoiceSession?> {
         final id = (mm['user_id'] ?? '').toString();
         final nick = (mm['nick'] ?? '').toString();
         if (id.isNotEmpty && nick.isNotEmpty) m[id] = nick;
+        if (id == s.userId) selfLock = mm['muted'] as bool?;
         if (id.isNotEmpty && (mm['muted'] as bool? ?? false)) sm.add(id);
       }
       _nicks[channelId] = m;
       // Server mutes only ever apply to the channel I'm actually in:
       // resolving another channel's roster (limit display) must not
       // inherit its locks.
-      if (state?.channelId == channelId) {
+      if (state?.channelId == channelId ||
+          (state == null &&
+              ref.read(voiceStateProvider.notifier).joinedChannelId ==
+                  channelId)) {
+        // A missing self row (e.g. transient loss of presence) is not
+        // evidence of an unlock. A push can also overtake this snapshot.
+        final locked =
+            changes[s.userId] ??
+            selfLock ??
+            state?.serverMutedMe ??
+            serverMuted.contains(s.userId);
+        if (locked) sm.add(s.userId);
+        for (final change in changes.entries) {
+          if (change.value) {
+            sm.add(change.key);
+          } else {
+            sm.remove(change.key);
+          }
+        }
         serverMuted
           ..clear()
           ..addAll(sm);
+        final cur = state;
+        if (cur != null && locked != cur.serverMutedMe) {
+          state = cur.copyWith(serverMutedMe: locked);
+          if (locked) await _lockMic();
+        }
       }
       limits[channelId] = (r['user_limit'] as num?)?.toInt() ?? 0;
-    } catch (_) {}
+    } catch (_) {
+      // The next refresh retries without changing moderation on failure.
+    } finally {
+      if (identical(_rosterChanges[channelId], changes)) {
+        _rosterChanges.remove(channelId);
+      }
+    }
   }
 
   Future<void> _leaveRoom() async {
+    _rosterChanges.clear();
     _levelTimer?.cancel();
     _levelTimer = null;
     try {

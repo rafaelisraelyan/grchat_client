@@ -1,0 +1,6 @@
+{
+  "dependencies": {
+    "livekit-server-sdk": "2.20.2",
+    "opusscript": "0.1.1"
+  }
+}

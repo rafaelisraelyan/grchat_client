@@ -1,9 +1,14 @@
+import '../chat/workspace_folders.dart';
+import '../chat/widgets/workspace_folder_dialog.dart';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart' show MediaDeviceInfo;
 
+import '../widgets/action_hints.dart';
 import '../app/providers.dart';
+import '../auth/auth_screen.dart' show requestPasswordResetOnLogin;
 import '../app/theme.dart';
 import '../call/call_state.dart';
 import '../call/group_call.dart' show groupCallProvider;
@@ -15,6 +20,13 @@ import '../media/media_prefs.dart';
 import '../notify/notify.dart';
 import '../update/update_service.dart';
 import '../voice/voice_state.dart';
+import '../widgets/esc_pop.dart';
+import '../widgets/toast.dart';
+import 'account_panel.dart';
+import 'media_cache_settings.dart';
+import 'theme_picker.dart';
+import 'theme_editor.dart';
+import 'workspace_preferences.dart';
 
 final storageUsageProvider = FutureProvider<Map<String, int>>((ref) async {
   final s = ref.watch(sessionProvider);
@@ -141,143 +153,66 @@ class _MediaDevicesSectionState extends ConsumerState<_MediaDevicesSection> {
 
   @override
   Widget build(BuildContext context) {
-    return _mediaSection(context, 'Аудио и видео', [
-      _pickRow(
-        icon: Icons.videocam,
-        title: 'Камера',
-        entries: _cameras,
-        currentId: _cameraId,
-        virtualLabels: true,
-        onChange: (id) async {
-          await MediaPrefs.setCameraDeviceId(id);
-          // Live application: first P2P, then LiveKit rooms; «Автомати
-          // чески» resolves the default rule (first physical camera).
-          if (id == null || id.isEmpty) {
-            final def = await MediaPrefs.defaultCameraId();
-            if (def != null) await _applyCameraLive(def, auto: true);
-          } else {
-            await _applyCameraLive(id);
-          }
-          await _loadSelection();
-          await _refresh();
-        },
-      ),
-      _pickRow(
-        icon: Icons.mic,
-        title: 'Микрофон',
-        entries: _mics,
-        currentId: _micId,
-        virtualLabels: false,
-        onChange: (id) async {
-          await MediaPrefs.setMicDeviceId(id);
-          if (id == null || id.isEmpty) {
-            final def = await MediaPrefs.defaultMicId();
-            if (def != null) await _applyMicLive(def);
-          } else {
-            await _applyMicLive(id);
-          }
-          await _loadSelection();
-          await _refresh();
-        },
-      ),
-      Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-        child: Align(
-          alignment: Alignment.centerRight,
-          child: OutlinedButton.icon(
-            icon: _loading
-                ? const SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(Icons.refresh, size: 18),
-            label: Text(
-              _cameras == null
-                  ? 'Загрузить список устройств'
-                  : 'Перечитать устройства',
-            ),
-            onPressed: _loading ? null : _refresh,
-          ),
+    return Column(
+      children: [
+        _pickRow(
+          icon: Icons.videocam,
+          title: 'Камера',
+          entries: _cameras,
+          currentId: _cameraId,
+          virtualLabels: true,
+          onChange: (id) async {
+            await MediaPrefs.setCameraDeviceId(id);
+            // Live application: first P2P, then LiveKit rooms; «Автомати
+            // чески» resolves the default rule (first physical camera).
+            if (id == null || id.isEmpty) {
+              final def = await MediaPrefs.defaultCameraId();
+              if (def != null) await _applyCameraLive(def, auto: true);
+            } else {
+              await _applyCameraLive(id);
+            }
+            await _loadSelection();
+            await _refresh();
+          },
         ),
-      ),
-      // Debug-only link simulation (§reconnect): the grace period cannot be
-      // exercised by breaking the network on ONE machine (signaling rides
-      // loopback, media rides a host candidate that survives WiFi-off via the
-      // virtual adapter). These buttons feed the REAL machine, so the banner,
-      // the recovery and the 10 s expiry are verified deterministically.
-      if (kDebugMode) ...[
-        const Divider(height: 24),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          child: Text(
-            'Диагностика звонка (debug)',
-            style: TextStyle(
-              fontSize: 12,
-              color: GrchatColors.of(context).textMuted,
-            ),
-          ),
+        _pickRow(
+          icon: Icons.mic,
+          title: 'Микрофон',
+          entries: _mics,
+          currentId: _micId,
+          virtualLabels: false,
+          onChange: (id) async {
+            await MediaPrefs.setMicDeviceId(id);
+            if (id == null || id.isEmpty) {
+              final def = await MediaPrefs.defaultMicId();
+              if (def != null) await _applyMicLive(def);
+            } else {
+              await _applyMicLive(id);
+            }
+            await _loadSelection();
+            await _refresh();
+          },
         ),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-          child: Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              OutlinedButton.icon(
-                icon: const Icon(Icons.wifi_off, size: 18),
-                label: const Text('Обрыв 2 с'),
-                onPressed: () => ref
-                    .read(callStateProvider.notifier)
-                    .debugSimulateLinkState(
-                      link: LinkState.disconnected,
-                      recoverAfter: const Duration(seconds: 2),
-                    ),
+          child: Align(
+            alignment: Alignment.centerRight,
+            child: OutlinedButton.icon(
+              icon: _loading
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.refresh, size: 18),
+              label: Text(
+                _cameras == null
+                    ? 'Загрузить список устройств'
+                    : 'Перечитать устройства',
               ),
-              OutlinedButton.icon(
-                icon: const Icon(Icons.timer_off, size: 18),
-                label: const Text('Обрыв >10 с'),
-                onPressed: () => ref
-                    .read(callStateProvider.notifier)
-                    .debugSimulateLinkState(link: LinkState.disconnected),
-              ),
-              OutlinedButton.icon(
-                icon: const Icon(Icons.link_off, size: 18),
-                label: const Text('Сброс сразу'),
-                onPressed: () => ref
-                    .read(callStateProvider.notifier)
-                    .debugSimulateLinkState(link: LinkState.failed),
-              ),
-            ],
-          ),
-        ),
-      ],
-    ]);
-  }
-
-  Widget _mediaSection(BuildContext context, String title, List<Widget> rows) {
-    final c = GrchatColors.of(context);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(4, 12, 4, 6),
-          child: Text(
-            title,
-            style: TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.w700,
-              color: c.textMuted,
+              onPressed: _loading ? null : _refresh,
             ),
           ),
-        ),
-        Container(
-          decoration: BoxDecoration(
-            color: c.surface,
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: c.borderSubtle),
-          ),
-          child: Column(children: rows),
         ),
       ],
     );
@@ -425,70 +360,428 @@ class _NotificationsRowState extends ConsumerState<_NotificationsRow> {
   }
 }
 
-class SettingsScreen extends ConsumerWidget {
-  const SettingsScreen({super.key});
+enum _SettingsSection {
+  account('Аккаунт', Icons.person_outline),
+  appearance('Оформление', Icons.palette_outlined),
+  folders('Папки и коллекции', Icons.folder_copy_outlined),
+  audioVideo('Аудио и видео', Icons.videocam_outlined),
+  notifications('Уведомления', Icons.notifications_outlined),
+  storage('Хранилище', Icons.storage_outlined),
+  system('Система', Icons.settings_outlined),
+  about('О приложении', Icons.info_outline),
+  diagnostics('Диагностика', Icons.monitor_heart_outlined);
+
+  const _SettingsSection(this.label, this.icon);
+  final String label;
+  final IconData icon;
+
+  bool get available => switch (this) {
+    notifications || system => Autostart.supported,
+    diagnostics => Autostart.supported || kDebugMode,
+    _ => true,
+  };
+}
+
+class SettingsScreen extends ConsumerStatefulWidget {
+  const SettingsScreen({super.key}) : _initialSection = null;
+
+  const SettingsScreen.folders({super.key})
+    : _initialSection = _SettingsSection.folders;
+  const SettingsScreen.audioVideo({super.key})
+    : _initialSection = _SettingsSection.audioVideo;
+
+  final _SettingsSection? _initialSection;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    return Scaffold(
-      appBar: AppBar(title: const Text('Настройки')),
-      body: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 560),
-          child: ListView(
-            padding: const EdgeInsets.all(16),
-            children: [
-              _section(context, 'Аккаунт', [
-                _row(
-                  context,
-                  icon: Icons.person,
-                  title: ref.watch(sessionProvider)?.nick ?? '?',
-                  subtitle: 'Никнейм',
+  ConsumerState<SettingsScreen> createState() => _SettingsScreenState();
+}
+
+class _SettingsScreenState extends ConsumerState<SettingsScreen> {
+  static const _navigationWidth = 224.0;
+  static const _minimumDetailWidth = 560.0;
+  static const _maximumDetailWidth = 976.0;
+  static const _dividerWidth = 1.0;
+
+  final _sectionFocus = {
+    for (final section in _SettingsSection.values)
+      section: FocusNode(debugLabel: section.name),
+  };
+  final _returnToSectionsFocus = FocusNode(debugLabel: 'settings sections');
+  FolderEditor? _editor;
+  void _closeEditor() => setState(() => _editor = null);
+  void _editFolder(WorkspaceFolder? folder) => setState(
+    () => _editor = FolderEditor(folder: folder, close: _closeEditor),
+  );
+  _SettingsSection? _active;
+  bool _initialized = false;
+
+  bool _wide(BuildContext context) =>
+      MediaQuery.sizeOf(context).width >=
+      _navigationWidth + _dividerWidth + _minimumDetailWidth;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_initialized) return;
+    _initialized = true;
+    _active =
+        widget._initialSection ??
+        (_wide(context) ? _SettingsSection.appearance : null);
+  }
+
+  @override
+  void dispose() {
+    _returnToSectionsFocus.dispose();
+    for (final node in _sectionFocus.values) {
+      node.dispose();
+    }
+    super.dispose();
+  }
+
+  void _focusAfterLayout(FocusNode node) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && node.context != null) node.requestFocus();
+    });
+  }
+
+  void _select(_SettingsSection section, {required bool compact}) {
+    setState(() {
+      _editor = null;
+      _active = section;
+    });
+    if (compact) _focusAfterLayout(_returnToSectionsFocus);
+  }
+
+  void _backToSections() {
+    final section = _active;
+    if (section == null) return;
+    setState(() => _active = null);
+    _focusAfterLayout(_sectionFocus[section]!);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final wide = _wide(context);
+    final compactDetail = !wide && _active != null;
+    final selected = _active ?? _SettingsSection.appearance;
+    final colors = GrchatColors.of(context);
+
+    return EscPop(
+      child: PopScope<void>(
+        canPop: !compactDetail && _editor == null,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop && _editor != null) {
+            _closeEditor();
+            return;
+          }
+          if (!didPop && compactDetail) _backToSections();
+        },
+        child: Scaffold(
+          appBar: _editor != null && !wide
+              ? null
+              : AppBar(
+                  title: const Text('Настройки'),
+                  leading: compactDetail
+                      ? IconButton(
+                          focusNode: _returnToSectionsFocus,
+                          tooltip: 'Назад к разделам',
+                          icon: const BackButtonIcon(),
+                          onPressed: _backToSections,
+                        ).labelOnly
+                      : null,
                 ),
-              ]),
-              _section(context, 'Оформление', [_themeRow(context, ref)]),
-              const _MediaDevicesSection(),
-              _section(context, 'Хранилище', [_storageRow(ref)]),
-              if (Autostart.supported)
-                _section(context, 'Система', [
-                  const _AutostartRow(),
-                  const _NotificationsRow(),
-                  _row(
-                    context,
-                    icon: Icons.notifications,
-                    title: 'Уведомления: ${DesktopKit.notify?.status ?? '—'}',
-                    subtitle: 'Системные тосты',
-                  ),
-                  _row(
-                    context,
-                    icon: Icons.web_asset,
-                    title: 'Трей: ${DesktopKit.tray?.status ?? '—'}',
-                    subtitle: 'Иконка и меню',
-                  ),
-                  _row(
-                    context,
-                    icon: Icons.description,
-                    title: 'Лог трея и тостов',
-                    subtitle: DesktopLog.path,
-                  ),
-                ]),
-              _section(context, 'Обновления', [_updateRows(context, ref)]),
-              const SizedBox(height: 8),
-              OutlinedButton.icon(
-                icon: const Icon(Icons.logout, color: Colors.red),
-                label: const Text('Выйти', style: TextStyle(color: Colors.red)),
-                onPressed: () async {
-                  await ref.read(connectionProvider).dispose();
-                  ref.read(sessionProvider.notifier).set(null);
-                  if (context.mounted) Navigator.pop(context);
-                },
+          body: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(
+                maxWidth:
+                    _navigationWidth + _dividerWidth + _maximumDetailWidth,
               ),
-            ],
+              child: Row(
+                children: [
+                  if (wide) ...[
+                    SizedBox(
+                      width: _navigationWidth,
+                      child: _navigation(context, selected: selected),
+                    ),
+                    VerticalDivider(
+                      width: _dividerWidth,
+                      color: colors.borderSubtle,
+                    ),
+                  ],
+                  Expanded(
+                    key: const ValueKey('settings-detail-slot'),
+                    child:
+                        _editor ??
+                        (wide || compactDetail
+                            ? ListView(
+                                key: PageStorageKey(
+                                  'settings-body-${selected.name}',
+                                ),
+                                primary: false,
+                                padding: const EdgeInsets.fromLTRB(
+                                  20,
+                                  8,
+                                  20,
+                                  28,
+                                ),
+                                children: [_content(context, selected)],
+                              )
+                            : _navigation(context)),
+                  ),
+                ],
+              ),
+            ),
           ),
         ),
       ),
     );
   }
+
+  Widget _navigation(BuildContext context, {_SettingsSection? selected}) {
+    final colors = GrchatColors.of(context);
+    final compact = selected == null;
+    return Material(
+      color: colors.bgSidebar,
+      child: FocusTraversalGroup(
+        child: ListView(
+          key: const PageStorageKey('settings-navigation'),
+          primary: false,
+          padding: const EdgeInsets.all(GrchatSpace.x3),
+          children: [
+            for (final section in _SettingsSection.values)
+              if (section.available)
+                ListTile(
+                  key: ValueKey('settings-nav-${section.name}'),
+                  focusNode: _sectionFocus[section],
+                  minTileHeight: 48,
+                  leading: Icon(section.icon, size: 20),
+                  title: Text(section.label),
+                  trailing: compact ? const Icon(Icons.chevron_right) : null,
+                  selected: selected == section,
+                  selectedTileColor: colors.surfaceSelected,
+                  selectedColor: colors.textPrimary,
+                  focusColor: colors.accentMuted,
+                  textColor: colors.textSecondary,
+                  iconColor: colors.textSecondary,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(GrchatRadius.control),
+                  ),
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 10),
+                  horizontalTitleGap: 8,
+                  onTap: () => _select(section, compact: compact),
+                ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _leaveAccount({bool reset = false}) async {
+    final session = ref.read(sessionProvider);
+    if (reset) {
+      final yes = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          scrollable: true,
+          title: const Text('Сбросить пароль?'),
+          content: const Text(
+            'Ты выйдешь из аккаунта на этом устройстве. Затем укажи почту и запроси код для нового пароля. Несохранённые изменения пропадут.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Отмена'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Выйти и продолжить'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || yes != true || ref.read(sessionProvider) != session) {
+        return;
+      }
+    }
+    final connection = ref.read(connectionProvider);
+    try {
+      await ref.read(authRepositoryProvider).logout();
+    } catch (_) {
+      if (mounted) {
+        Toast.error(
+          context,
+          'Локальный выход. Сервер не подтвердил завершение сеанса.',
+          critical: true,
+        );
+      }
+    }
+    if (!mounted || ref.read(sessionProvider) != session) return;
+    await connection.dispose();
+    if (!mounted || ref.read(sessionProvider) != session) return;
+    if (reset) requestPasswordResetOnLogin(ref);
+    ref.read(sessionProvider.notifier).set(null);
+    if (mounted) Navigator.pop(context);
+  }
+
+  Widget _content(BuildContext context, _SettingsSection selected) {
+    final colors = GrchatColors.of(context);
+    if (selected == _SettingsSection.account &&
+        ref.watch(sessionProvider)?.sessionId != null) {
+      return AccountPanel(
+        key: ValueKey(ref.watch(sessionProvider)?.sessionId),
+        onLogout: _leaveAccount,
+        onResetPassword: () => _leaveAccount(reset: true),
+      );
+    }
+    return _section(context, selected.label, switch (selected) {
+      _SettingsSection.account => [
+        _row(
+          context,
+          icon: Icons.person,
+          title: ref.watch(sessionProvider)?.nick ?? '?',
+          subtitle: 'Никнейм',
+        ),
+        Padding(
+          padding: const EdgeInsets.all(GrchatSpace.x3),
+          child: Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: OutlinedButton.icon(
+              icon: Icon(Icons.logout, color: colors.danger),
+              label: Text('Выйти', style: TextStyle(color: colors.danger)),
+              onPressed: _leaveAccount,
+            ),
+          ),
+        ),
+      ],
+      _SettingsSection.appearance => [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(
+            GrchatSpace.x4,
+            GrchatSpace.x4,
+            GrchatSpace.x4,
+            0,
+          ),
+          child: Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: OutlinedButton.icon(
+              key: const ValueKey('theme-editor-open'),
+              onPressed: () => ThemeEditor.show(context),
+              icon: const Icon(Icons.palette_outlined),
+              label: const Text('Конструктор темы'),
+            ),
+          ),
+        ),
+        const Padding(
+          padding: EdgeInsets.all(GrchatSpace.x4),
+          child: ThemePicker(),
+        ),
+        ListTile(
+          title: const Text('Открывать обсуждения'),
+          subtitle: DropdownButton<DiscussionPlacement>(
+            isExpanded: true,
+            value: ref.watch(discussionPlacementProvider),
+            onChanged: (placement) {
+              if (placement != null) {
+                ref
+                    .read(discussionPlacementProvider.notifier)
+                    .select(placement);
+              }
+            },
+            items: const [
+              DropdownMenuItem(
+                value: DiscussionPlacement.side,
+                child: Text('Сбоку, если хватает места'),
+              ),
+              DropdownMenuItem(
+                value: DiscussionPlacement.workspace,
+                child: Text('На всю рабочую область'),
+              ),
+            ],
+          ),
+        ),
+      ],
+      _SettingsSection.folders => [FolderManager(onEdit: _editFolder)],
+      _SettingsSection.audioVideo => [const _MediaDevicesSection()],
+      _SettingsSection.notifications => [const _NotificationsRow()],
+      _SettingsSection.storage => [
+        _storageRow(context, ref),
+        const MediaCacheSettings(),
+      ],
+      _SettingsSection.system => [const _AutostartRow()],
+      _SettingsSection.about => [_updateRows(context, ref)],
+      _SettingsSection.diagnostics => [
+        if (Autostart.supported) ...[
+          _row(
+            context,
+            icon: Icons.notifications,
+            title: 'Уведомления: ${DesktopKit.notify?.status ?? '—'}',
+            subtitle: 'Системные тосты',
+          ),
+          _row(
+            context,
+            icon: Icons.web_asset,
+            title: 'Трей: ${DesktopKit.tray?.status ?? '—'}',
+            subtitle: 'Иконка и меню',
+          ),
+          _row(
+            context,
+            icon: Icons.description,
+            title: 'Лог трея и тостов',
+            subtitle: DesktopLog.path,
+          ),
+        ],
+        if (kDebugMode) _callDiagnostics(context),
+      ],
+    });
+  }
+
+  Widget _callDiagnostics(BuildContext context) => Padding(
+    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'Диагностика звонка (debug)',
+          style: TextStyle(
+            fontSize: 12,
+            color: GrchatColors.of(context).textMuted,
+          ),
+        ),
+        const SizedBox(height: GrchatSpace.x2),
+        // Drive the existing reconnect machine independently of device enumeration.
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            OutlinedButton.icon(
+              icon: const Icon(Icons.wifi_off, size: 18),
+              label: const Text('Обрыв 2 с'),
+              onPressed: () => ref
+                  .read(callStateProvider.notifier)
+                  .debugSimulateLinkState(
+                    link: LinkState.disconnected,
+                    recoverAfter: const Duration(seconds: 2),
+                  ),
+            ),
+            OutlinedButton.icon(
+              icon: const Icon(Icons.timer_off, size: 18),
+              label: const Text('Обрыв >10 с'),
+              onPressed: () => ref
+                  .read(callStateProvider.notifier)
+                  .debugSimulateLinkState(link: LinkState.disconnected),
+            ),
+            OutlinedButton.icon(
+              icon: const Icon(Icons.link_off, size: 18),
+              label: const Text('Сброс сразу'),
+              onPressed: () => ref
+                  .read(callStateProvider.notifier)
+                  .debugSimulateLinkState(link: LinkState.failed),
+            ),
+          ],
+        ),
+      ],
+    ),
+  );
 
   Widget _section(BuildContext context, String title, List<Widget> rows) {
     final c = GrchatColors.of(context);
@@ -496,24 +789,22 @@ class SettingsScreen extends ConsumerWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(4, 12, 4, 6),
+          padding: const EdgeInsets.fromLTRB(
+            GrchatSpace.x1,
+            GrchatSpace.x5,
+            GrchatSpace.x1,
+            GrchatSpace.x3,
+          ),
           child: Text(
             title,
             style: TextStyle(
-              fontSize: 12,
+              fontSize: 17,
               fontWeight: FontWeight.w700,
-              color: c.textMuted,
+              color: c.textPrimary,
             ),
           ),
         ),
-        Container(
-          decoration: BoxDecoration(
-            color: c.surface,
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: c.borderSubtle),
-          ),
-          child: Column(children: rows),
-        ),
+        GrchatSurface(child: Column(children: rows)),
       ],
     );
   }
@@ -531,35 +822,8 @@ class SettingsScreen extends ConsumerWidget {
     );
   }
 
-  Widget _themeRow(BuildContext context, WidgetRef ref) {
-    final mode = ref.watch(themeModeProvider);
-    return ListTile(
-      leading: const Icon(Icons.brightness_6),
-      title: const Text('Тема'),
-      trailing: SegmentedButton<ThemeMode>(
-        segments: const [
-          ButtonSegment(
-            value: ThemeMode.dark,
-            icon: Icon(Icons.dark_mode, size: 18),
-          ),
-          ButtonSegment(
-            value: ThemeMode.light,
-            icon: Icon(Icons.light_mode, size: 18),
-          ),
-        ],
-        selected: {mode == ThemeMode.system ? ThemeMode.dark : mode},
-        onSelectionChanged: (s) {
-          final want = s.first;
-          final cur = ref.read(themeModeProvider);
-          if ((cur == ThemeMode.dark) != (want == ThemeMode.dark)) {
-            ref.read(themeModeProvider.notifier).toggle();
-          }
-        },
-      ),
-    );
-  }
-
-  Widget _storageRow(WidgetRef ref) {
+  Widget _storageRow(BuildContext context, WidgetRef ref) {
+    final colors = GrchatColors.of(context);
     final usage = ref.watch(storageUsageProvider);
     return usage.when(
       data: (u) {
@@ -571,7 +835,12 @@ class SettingsScreen extends ConsumerWidget {
           title: Text('${_size(used)} из ${_size(quota)} использовано'),
           subtitle: Padding(
             padding: const EdgeInsets.only(top: 8),
-            child: LinearProgressIndicator(value: frac),
+            child: LinearProgressIndicator(
+              value: frac,
+              color: colors.accent,
+              backgroundColor: colors.borderSubtle,
+              stopIndicatorRadius: 0,
+            ),
           ),
         );
       },

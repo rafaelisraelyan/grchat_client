@@ -7,3 +7,15 @@ build/
 
 
 test/failures/
+/.codegraph/
+
+# Local design, diagnostics and generated verification evidence
+/.gr-design/
+/.codegraph/
+/runtime-evidence/
+/profiles/
+/evidence/
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+/design/experience/
