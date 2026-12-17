@@ -57,16 +57,26 @@ abstract interface class MediaVideoCaptureBackend
 }
 
 class WindowsVideoCaptureBackend implements MediaVideoCaptureBackend {
-  WindowsVideoCaptureBackend({String? cameraId}) : _requestedCamera = cameraId;
+  WindowsVideoCaptureBackend({String? cameraId})
+    : _requestedCamera = cameraId,
+      _camera = CameraWindows(),
+      _reservation = CameraLock.shared;
+
+  @visibleForTesting
+  WindowsVideoCaptureBackend.testing(this._camera, this._reservation)
+    : _requestedCamera = null;
 
   static const _openTimeout = Duration(seconds: 10);
   static const _finishTimeout = Duration(seconds: 5);
   final String? _requestedCamera;
-  final _camera = CameraWindows();
+  final CameraWindows _camera;
+  final CameraReservation _reservation;
   final _interrupted = StreamController<String?>.broadcast();
   StreamSubscription<CameraErrorEvent>? _errorSubscription;
   StreamSubscription<CameraClosingEvent>? _closingSubscription;
   int? _cameraHandle;
+  Completer<void>? _startup;
+  bool _retired = false;
   Future<int>? _opening;
   Future<void>? _closing;
   final _cameraOwner = Object();
@@ -95,6 +105,10 @@ class WindowsVideoCaptureBackend implements MediaVideoCaptureBackend {
 
   @override
   Future<void> start(File target) async {
+    if (_retired || _startup != null) {
+      throw StateError('A recording backend owns a single take');
+    }
+    final startup = _startup = Completer<void>();
     try {
       await _startCapture(target);
     } on CameraException catch (error) {
@@ -105,20 +119,22 @@ class WindowsVideoCaptureBackend implements MediaVideoCaptureBackend {
         );
       }
       rethrow;
+    } finally {
+      startup.complete();
     }
   }
 
+  bool get _stopStarting => _retired || _cancelRequested;
+
   Future<void> _startCapture(File target) async {
-    if (!await CameraLock.acquireForNote(
-      _cameraOwner,
-      () => _cancelRequested,
-    )) {
-      if (_cancelRequested) return;
+    if (!await _reservation.acquireForNote(_cameraOwner, () => _stopStarting)) {
+      if (_stopStarting) return;
       throw const MediaCaptureException('Камера занята в GRChat');
     }
     _locked = true;
+    if (_stopStarting) return;
     final descriptions = await _camera.availableCameras().timeout(_openTimeout);
-    if (_cancelRequested) return;
+    if (_stopStarting) return;
     final chosenId =
         _requestedCamera ??
         MediaPrefs.defaultDeviceIdFrom([
@@ -148,7 +164,7 @@ class WindowsVideoCaptureBackend implements MediaVideoCaptureBackend {
     _opening = opening;
     final handle = await opening.timeout(_openTimeout);
     _cameraHandle = handle;
-    if (_cancelRequested) return;
+    if (_stopStarting) return;
     _errorSubscription = _camera.onCameraError(handle).listen((event) {
       dlog('video capture camera error: ${event.description}');
       _signalError();
@@ -168,7 +184,7 @@ class WindowsVideoCaptureBackend implements MediaVideoCaptureBackend {
     } finally {
       await initialization.cancel();
     }
-    if (_cancelRequested) return;
+    if (_stopStarting) return;
     if (_cameraFailed) {
       throw const MediaCaptureException(
         'Камера отключилась во время подготовки',
@@ -272,6 +288,7 @@ class WindowsVideoCaptureBackend implements MediaVideoCaptureBackend {
   Future<void> dispose() {
     final closing = _closing;
     if (closing != null) return closing.timeout(_finishTimeout);
+    _retired = true;
     final operation = _disposeNative();
     _closing = operation;
     // Keep ownership during a slow open. A late creation result still owns
@@ -288,6 +305,9 @@ class WindowsVideoCaptureBackend implements MediaVideoCaptureBackend {
   }
 
   Future<void> _disposeNative() async {
+    // The lock may have been granted before its await resumed. Never
+    // release it while enumeration or startup could still create a handle.
+    await _startup?.future;
     var handle = _cameraHandle;
     if (handle == null) {
       try {
@@ -314,7 +334,7 @@ class WindowsVideoCaptureBackend implements MediaVideoCaptureBackend {
     preview = null;
     if (_locked) {
       _locked = false;
-      CameraLock.release(owner: _cameraOwner);
+      _reservation.release(owner: _cameraOwner);
     }
     await _errorSubscription?.cancel();
     await _closingSubscription?.cancel();

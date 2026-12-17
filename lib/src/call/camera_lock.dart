@@ -18,6 +18,8 @@ abstract final class CameraLock {
     ),
   );
 
+  static CameraReservation get shared => _lock;
+
   static bool acquire({Object? owner}) => _lock.acquire(owner: owner);
   static Future<bool> acquireForNote(Object owner, bool Function() cancelled) =>
       _lock.acquireForNote(owner, cancelled);
