@@ -68,14 +68,20 @@ final secureInboxProvider =
       // Subscribe before fetching. Never invalidate an in-flight page walk:
       // coalesce every hint in it into one bounded follow-up scan.
       Timer? refresh;
+      Timer? wakeup;
+      var pages = 0;
+      var throttled = false;
       var scanning = true;
       var pending = false;
       void schedule() {
-        refresh?.cancel();
         refresh = Timer(
-          pending
-              ? const Duration(milliseconds: 750)
-              : const Duration(seconds: 4),
+          // A ten-page directory must not consume ten requests per hint.
+          // Count the previous scan and never accelerate a throttled retry.
+          throttled
+              ? const Duration(seconds: 10)
+              : Duration(
+                  milliseconds: (750 * pages).clamp(pending ? 750 : 4000, 7500),
+                ),
           ref.invalidateSelf,
         );
       }
@@ -88,10 +94,17 @@ final secureInboxProvider =
           return;
         }
         pending = true;
-        if (!scanning) schedule();
+        // A late hint must never push a pre-existing poll deadline back.
+        if (!scanning && !throttled) {
+          wakeup = Timer(
+            Duration(milliseconds: 750 * pages),
+            ref.invalidateSelf,
+          );
+        }
       });
       ref.onDispose(() {
         refresh?.cancel();
+        wakeup?.cancel();
         unawaited(hints.cancel());
       });
       final items = <String, SecureEntry>{};
@@ -99,10 +112,12 @@ final secureInboxProvider =
       String? after;
       try {
         for (var page = 0; page < 10; page++) {
+          pages++;
           final response = await connection.request(
             'secure_inbox',
             fields: {'session_token': session.token, 'after_dm': ?after},
           );
+          throttled = response['code'] == 'RATE_LIMITED';
           if (!ref.mounted ||
               generation != connection.socketGeneration ||
               response['type'] != 'secure_inbox') {

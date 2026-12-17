@@ -13,6 +13,7 @@ class _Connection extends GrchatConnection {
   final hints = StreamController<Map<String, dynamic>>.broadcast();
   final first = Completer<void>();
   int polls = 0;
+  bool limited = false;
   @override
   Stream<Map<String, dynamic>> get pushes => hints.stream;
   @override
@@ -23,6 +24,7 @@ class _Connection extends GrchatConnection {
   }) async {
     if (type != 'secure_inbox') throw StateError(type);
     if (++polls == 1) await first.future;
+    if (limited) return {'type': 'error', 'code': 'RATE_LIMITED'};
     return {'type': type, 'items': []};
   }
 }
@@ -72,12 +74,28 @@ void main() {
       await wait(760);
       await root.read(secureInboxProvider.future);
       expect(c.polls, experimentalMlsBuild ? 3 : 0);
+      // The poll is due in 100 ms. A hint must not postpone it.
+      await wait(3900);
       burst();
       await wait(0);
-      auth.set(null);
+      await wait(120);
+      await root.read(secureInboxProvider.future);
+      expect(c.polls, experimentalMlsBuild ? 4 : 0);
+      c.limited = true;
+      burst();
+      await wait(0);
+      await wait(760);
+      await root.read(secureInboxProvider.future);
+      expect(c.polls, experimentalMlsBuild ? 5 : 0);
+      burst();
       await wait(0);
       await wait(5000);
-      expect(c.polls, experimentalMlsBuild ? 3 : 0);
+      await root.read(secureInboxProvider.future);
+      expect(c.polls, experimentalMlsBuild ? 5 : 0);
+      auth.set(null);
+      await wait(0);
+      await wait(11000);
+      expect(c.polls, experimentalMlsBuild ? 5 : 0);
       expect(c.hints.hasListener, isFalse);
     } finally {
       sub.close();
