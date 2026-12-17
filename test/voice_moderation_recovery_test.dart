@@ -36,6 +36,11 @@ class _Connection extends GrchatConnection {
   }
 }
 
+class _Connecting extends VoiceState {
+  @override
+  String get joinedChannelId => 'current';
+}
+
 class _Joined extends VoiceSessionState {
   @override
   VoiceSession build() {
@@ -128,5 +133,24 @@ void main() {
     await partial;
     expect(controller.serverMuted, contains('local'));
     expect(current().serverMutedMe, isTrue);
+  });
+  test('moderation survives the gap between signalling and room connect', () {
+    final joining = ProviderContainer(
+      overrides: [
+        connectionProvider.overrideWithValue(wire),
+        voiceStateProvider.overrideWith(_Connecting.new),
+      ],
+    );
+    addTearDown(joining.dispose);
+    final waiting = joining.read(voiceSessionProvider.notifier);
+    expect(joining.read(voiceSessionProvider), isNull);
+    lock();
+    expect(waiting.serverMuted, contains('local'));
+    wire.events.add({
+      'type': 'voice_unmuted',
+      'channel_id': 'other',
+      'user_id': 'local',
+    });
+    expect(waiting.serverMuted, contains('local'));
   });
 }

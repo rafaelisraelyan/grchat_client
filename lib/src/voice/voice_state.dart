@@ -372,15 +372,20 @@ class VoiceSessionState extends Notifier<VoiceSession?> {
     final type = ev['type']?.toString();
     if (type != 'voice_muted' && type != 'voice_unmuted') return;
     final cur = state;
-    if (cur == null || ev['channel_id'] != cur.channelId) return;
+    // Signalling joins before LiveKit connects. Preserve moderation during
+    // this listen-only interval, without trying to operate a pending room.
+    final channel =
+        cur?.channelId ?? ref.read(voiceStateProvider.notifier).joinedChannelId;
+    if (channel == null || ev['channel_id'] != channel) return;
     final uid = (ev['user_id'] ?? '').toString();
     if (uid.isEmpty) return;
-    _rosterChanges[cur.channelId]?[uid] = type == 'voice_muted';
+    _rosterChanges[channel]?[uid] = type == 'voice_muted';
     if (type == 'voice_muted') {
       serverMuted.add(uid);
     } else {
       serverMuted.remove(uid);
     }
+    if (cur == null) return;
     final myId = ref.read(sessionProvider)?.userId ?? '';
     if (uid == myId) {
       if (type == 'voice_muted') {
