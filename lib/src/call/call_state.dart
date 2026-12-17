@@ -11,6 +11,7 @@ import '../transport/grchat_connection.dart';
 import 'call_api.dart';
 import 'call_diagnostics.dart';
 import 'call_tones.dart';
+import 'ice_server_plan.dart';
 import 'p2p_media_recovery.dart';
 import 'perfect_negotiation.dart';
 import 'reconnect_watch.dart';
@@ -458,37 +459,21 @@ class CallState extends Notifier<ActiveCall?> {
   }
 
   Future<Map<String, dynamic>> _rtcConfig() async {
-    final servers = <Map<String, dynamic>>[
-      if (!(kDebugMode && const bool.fromEnvironment('GRCHAT_R3_LOOPBACK')))
-        {
-          'urls': ['stun:stun.l.google.com:19302'],
-        },
-    ];
-    try {
-      final turn = await ref.read(callApiProvider).turnCredentials();
-      if (turn != null) {
-        servers.add({
-          'urls': (turn['urls'] as List).map((e) => e.toString()).toList(),
-          'username': turn['username'],
-          'credential': turn['password'],
-        });
-      }
-    } catch (_) {}
-    final cfg = <String, dynamic>{
-      'iceServers': servers,
-      'sdpSemantics': 'unified-plan',
-    };
-    // TEST-ONLY (§2C.4a): force relay so a local two-client call cannot fall
-    // back to a host/host pair, which would make a TURN DROP meaningless.
-    // Never active in a release build, and inert without the compile-time flag.
+    // A forced relay test must never silently use public STUN or fall
+    // back to a host pair, even when the caller forgot the loopback flag.
     final relay = testRelayPolicyOverride(
       flag: const bool.fromEnvironment('GRCHAT_TEST_FORCE_RELAY'),
       debug: kDebugMode,
     );
-    if (relay != null) {
-      cfg['iceTransportPolicy'] = relay;
-    }
-    return cfg;
+    final plan = await IceServerPlan.load(
+      fetch: () => ref.read(callApiProvider).turnCredentials(),
+      loopback:
+          relay != null ||
+          (kDebugMode && const bool.fromEnvironment('GRCHAT_R3_LOOPBACK')),
+    );
+    dlog(plan.diagnostic);
+    if (relay != null) dlog('ice policy=relay');
+    return plan.configuration(forceRelay: relay != null);
   }
 
   Future<RTCPeerConnection> _newPc(String callId) async {
@@ -520,15 +505,18 @@ class CallState extends Notifier<ActiveCall?> {
     // The queue is emptied by _prepareIncoming (a superseding ring) and by
     // _cleanup (call end), which is where ownership actually changes.
     _remoteVideoArrived = false;
+    var relayCandidates = 0;
     pc.onIceCandidate = (c) {
       // Secure descriptions carry their complete candidate list inside MLS.
       // Capture the route here so a callback after teardown cannot leak ICE.
-      if (secure != null || !identical(pc, _pc)) return;
+      if (!identical(pc, _pc) || _tearingDown) return;
       if (c.candidate == null || c.candidate!.isEmpty) return;
-      dlog(
-        'ice local candidate ${iceDigest(c.candidate)} '
-        'sdpMid=${c.sdpMid} mline=${c.sdpMLineIndex}',
-      );
+      final digest = iceDigest(c.candidate);
+      if (digest.contains('/relay/')) {
+        dlog('ice relayCandidates=${++relayCandidates}');
+      }
+      if (secure != null) return;
+      dlog('ice local candidate $digest');
       final payload = {
         'candidate': c.candidate!,
         'sdpMid': c.sdpMid,
@@ -549,7 +537,13 @@ class CallState extends Notifier<ActiveCall?> {
       }
     };
     pc.onSignalingState = (s) => dlog('pc signaling=$s');
-    pc.onIceGatheringState = (s) => dlog('pc iceGathering=$s');
+    pc.onIceGatheringState = (s) {
+      if (!identical(pc, _pc) || _tearingDown) return;
+      if (s == RTCIceGatheringState.RTCIceGatheringStateGathering) {
+        relayCandidates = 0;
+      }
+      dlog('pc iceGathering=$s relayCandidates=$relayCandidates');
+    };
     pc.onConnectionState = (s) {
       if (secure != null) {
         if (identical(pc, _pc) && identical(secure, _secure)) {
@@ -561,7 +555,7 @@ class CallState extends Notifier<ActiveCall?> {
       _onLinkState(s, from: pc);
     };
     pc.onIceConnectionState = (s) {
-      if (secure != null) return;
+      if (!identical(pc, _pc) || _tearingDown) return;
       dlog('pc iceConnection=$s');
       // §2C.4d: a native transition is the ONLY reliable moment to capture a
       // candidate-pair snapshot — the periodic 10 s tick can step over a
@@ -575,6 +569,7 @@ class CallState extends Notifier<ActiveCall?> {
           ),
         );
       }
+      if (secure != null) return;
       // ICE state is the reliable transient signal; the peer-connection
       // state alone missed the 2026-10-14 drop entirely (only iceConnection
       // fired, and nothing reacted to it).
@@ -2115,6 +2110,13 @@ class CallState extends Notifier<ActiveCall?> {
     final binding = _secure;
     if (binding == null) return Future.value();
     _secureStopping = true;
+    dlog(
+      'secure end=${failed
+          ? "failure"
+          : notify
+          ? "local"
+          : "remote"}',
+    );
     _secureDeadline?.cancel();
     _secureDeadline = null;
     _ringTimer?.cancel();
@@ -2594,11 +2596,10 @@ class CallState extends Notifier<ActiveCall?> {
         final srflxN = RegExp(r' typ srflx').allMatches(sdp).length;
         final relayN = RegExp(r' typ relay').allMatches(sdp).length;
         final mlines = RegExp('^m=', multiLine: true).allMatches(sdp).length;
-        final uf = RegExp(r'a=ice-ufrag:(\S+)').firstMatch(sdp)?.group(1);
         final short = callId.length > 8 ? callId.substring(0, 8) : callId;
         dlog(
           'renego send role=${state?.outgoing == true ? 'caller' : 'callee'} '
-          'call=$short len=${sdp.length} mlines=$mlines ufrag=${uf ?? 'absent'} '
+          'call=$short len=${sdp.length} mlines=$mlines '
           'cand=$cands host=$hostN srflx=$srflxN relay=$relayN '
           'iceRestart=$iceRestart signaling=${await pc.getSignalingState()}',
         );
@@ -3066,7 +3067,7 @@ class CallState extends Notifier<ActiveCall?> {
       final remoteVideo = _remoteStream?.getVideoTracks().isNotEmpty ?? false;
       return buildDebugSummary(
         platform: platformTag(),
-        callId: cur.callId,
+        callId: _secure == null ? cur.callId : 'secure',
         role: cur.outgoing ? 'caller' : 'callee',
         localAudioTracks: local?.getAudioTracks().length ?? 0,
         localVideoTracks: local?.getVideoTracks().length ?? 0,
@@ -3079,7 +3080,7 @@ class CallState extends Notifier<ActiveCall?> {
         stats: stats,
       );
     } catch (e) {
-      return 'stats failed: $e';
+      return 'stats failed: ${e.runtimeType}';
     }
   }
 
@@ -3120,7 +3121,7 @@ class CallState extends Notifier<ActiveCall?> {
       // A real error during a live call must stay visible; teardown noise is
       // already filtered above.
       if (_pc != null && !_tearingDown) {
-        dlog('stats [$why] failed: $e');
+        dlog('stats [$why] failed: ${e.runtimeType}');
       }
     }
   }
@@ -3143,24 +3144,14 @@ class CallState extends Notifier<ActiveCall?> {
       return val == null ? 'absent' : '$val';
     }
 
-    final selected = all
-        .where((r) => r.type == 'peer-connection')
-        .map((r) => r.values['selectedCandidatePairId'])
-        .toList();
-    final ufrag = RegExp(r'a=ice-ufrag:(\S+)')
-        .firstMatch((await pc.getLocalDescription())?.sdp ?? '')
-        ?.group(1);
-    final out = StringBuffer(
-      '\nPAIRS selected=$selected '
-      'signaling=${await pc.getSignalingState()} '
-      'ufrag=${ufrag ?? 'absent'}',
-    );
+    final selected = StatsSummary.selectedPairs(all);
+    final out = StringBuffer('\nPAIRS selected=${selected.length}');
     for (final r in all.where((r) => r.type == 'candidate-pair')) {
       final v = r.values;
       final l = cands[v['localCandidateId']] ?? <dynamic, dynamic>{};
       final rm = cands[v['remoteCandidateId']] ?? <dynamic, dynamic>{};
       out.write(
-        '\nPAIR ${r.id}'
+        '\nPAIR selected=${selected.contains(r.id)}'
         ' local=${g(l, 'candidateType')} remote=${g(rm, 'candidateType')}'
         ' state=${g(v, 'state')} nominated=${g(v, 'nominated')}'
         ' reqSent=${g(v, 'requestsSent')}'
@@ -3311,9 +3302,6 @@ class CallState extends Notifier<ActiveCall?> {
         if (!kDebugMode) return;
         final local = await _safeDesc(pc.getLocalDescription);
         final remote = await _safeDesc(pc.getRemoteDescription);
-        final uf = RegExp(r'a=ice-ufrag:(\S+)')
-            .firstMatch(local?.sdp ?? '')
-            ?.group(1);
         final short = cur.callId.length > 8
             ? cur.callId.substring(0, 8)
             : cur.callId;
@@ -3323,7 +3311,6 @@ class CallState extends Notifier<ActiveCall?> {
           'native=${await pc.getSignalingState()} '
           'computed=${(await _signalingFor()).name} '
           'local=${local?.type} remote=${remote?.type} '
-          'ufrag=${uf ?? 'absent'} '
           'gen=${_negotiation?.generation} '
           'makingOffer=${_negotiation?.makingOffer}',
         );
@@ -3604,12 +3591,9 @@ class CallState extends Notifier<ActiveCall?> {
               : int.tryParse(p['sdpMLineIndex'].toString()) ?? 0,
         ),
       );
-      dlog(
-        'ice remote added ${iceDigest(p['candidate'])} '
-        'mid=${p['sdpMid']}',
-      );
+      dlog('ice remote added ${iceDigest(p['candidate'])}');
     } catch (e) {
-      dlog('ice remote add failed: $e');
+      dlog('ice remote add failed: ${e.runtimeType}');
     }
   }
 

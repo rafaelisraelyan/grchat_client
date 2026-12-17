@@ -199,7 +199,10 @@ class CallApi {
   /// TURN credentials for coturn REST, or null when disabled server-side.
   Future<Map<String, dynamic>?> turnCredentials() async {
     final r = await _conn.request('turn_credentials', fields: _auth);
-    if (r['type'] == 'error') return null;
+    if (r['type'] == 'error' && r['code'] == 'TURN_DISABLED') return null;
+    if (r['type'] != 'turn_credentials') {
+      throw GrchatException('TURN_UNAVAILABLE');
+    }
     return r;
   }
 
