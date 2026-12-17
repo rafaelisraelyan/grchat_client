@@ -79,6 +79,7 @@ void main() {
       final dana = await d.makePrimary(await d.request());
       var roster = GroupRoster([alice, bob, dana]);
 
+      GroupChannel? stopAtThirdEpoch;
       final keys = <String, Uint8List>{};
       final engines = <MlsEngine>{};
       addTearDown(() async {
@@ -106,7 +107,12 @@ void main() {
           store: store,
           dmId: 'topic',
           owner: 'alice',
-          approved: () => roster,
+          approved: () {
+            if (stopAtThirdEpoch?.epoch == 3) {
+              throw StateError('interrupted after merge');
+            }
+            return roster;
+          },
           request: relay(store.accountId),
         );
       }
@@ -223,7 +229,36 @@ void main() {
       await first.restoreChange(previous: original);
       await first.retry();
       expect(events.length, 2);
-      await latest(first);
+      // The process stops after the native commit and before journal deletion.
+      await first.engine.mergePendingCommit(
+        groupIdBytes: base64Decode(first.groupId!),
+      );
+      await restartOwner();
+      final echo = events.removeLast();
+      await expectLater(
+        first.restoreChange(previous: original),
+        throwsFormatException,
+      );
+      for (final field in ['payload', 'welcome', 'op_id', 'user_id']) {
+        events.add({...echo, field: 'wrong'});
+        await expectLater(
+          first.restoreChange(previous: original),
+          throwsFormatException,
+        );
+        events.removeLast();
+        await expectLater(first.roomKey('call'), throwsFormatException);
+        await expectLater(
+          first.sendText('marker-private'),
+          throwsFormatException,
+        );
+        expect(first.groupId, isNull);
+      }
+      events.add(echo);
+      await first.restoreChange(previous: original);
+      expect(first.pending, isFalse);
+      expect(first.cursor, echo['seq']);
+      expect(first.epoch, 2);
+      expect(await first.page(), isEmpty);
       await latest(second);
       await third.join(
         events.last,
@@ -277,7 +312,21 @@ void main() {
         throwsFormatException,
       );
       await first.change(expectedEpoch: 2);
-      await latest(first);
+      stopAtThirdEpoch = first;
+      await expectLater(latest(first), throwsStateError);
+      expect(first.epoch, 3);
+      stopAtThirdEpoch = null;
+      await restartOwner();
+      final removal = events.removeLast();
+      events.add({...removal, 'seq': 99});
+      await expectLater(
+        first.restoreChange(previous: before),
+        throwsFormatException,
+      );
+      expect(first.groupId, isNull);
+      events.last = removal;
+      await first.restoreChange(previous: before);
+      expect(first.cursor, removal['seq']);
       await latest(second);
       final through = second.cursor;
       final fingerprint = await first.fingerprint();

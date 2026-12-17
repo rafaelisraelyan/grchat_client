@@ -111,10 +111,15 @@ final class GroupChannel {
     for (final entry in roster.directories.entries) entry.key: entry.value.head,
   };
 
-  Future<void> _recordChange(GroupRoster target, GroupEnvelope out) async {
+  Future<void> _recordChange(
+    GroupRoster target,
+    GroupEnvelope out, {
+    int? accepted,
+  }) async {
     final value = jsonEncode({
       'operation': out,
       'through': cursor,
+      'accepted': ?accepted,
       'fingerprint': await _fingerprint(_id!),
       'previous': _current == null ? null : _heads(_current!),
       'target': _heads(target),
@@ -163,6 +168,31 @@ final class GroupChannel {
           await old.advance(next.encoded);
         }
       }
+    }
+    if (await engine.groupEpoch(groupIdBytes: id) == BigInt.from(from + 1)) {
+      // The native transaction committed but the journal survived. Never
+      // resubmit or merge again. Require the exact ordered echo, including
+      // the Welcome, before exposing the new roster or its media keys.
+      await _tree(id, from + 1, target);
+      final rows = await _page(base64Encode(id), through);
+      _check(rows.isNotEmpty);
+      final echo = Map<String, dynamic>.of(rows.first);
+      _check(
+        echo['user_id'] == local.account &&
+            _exactEcho(out, echo) &&
+            (record['accepted'] == null || record['accepted'] == echo['seq']),
+      );
+      await _tree(id, from + 1, target);
+      _check(
+        (await _verified()).same(target) &&
+            await _vault.read(key: _journalKey) == raw,
+      );
+      await _vault.delete(key: _journalKey);
+      _id = id;
+      _epoch = from + 1;
+      _cursor = echo['seq'] as int;
+      _current = target;
+      return;
     }
     await _tree(
       id,
@@ -461,14 +491,18 @@ final class GroupChannel {
   Future<List<GroupEnvelope>> page({String? invitation}) => _run(() async {
     final id = groupId ?? invitation;
     _check(id != null);
+    return _page(id!, cursor);
+  });
+
+  Future<List<GroupEnvelope>> _page(String id, int after) async {
     final reply = await request('secure_group_page', {
       'dm_id': dmId,
       'group_id': id,
-      'after': cursor,
+      'after': after,
     });
     _check(reply['type'] == 'secure_group_page' && reply['has_more'] is bool);
     final events = (reply['events'] as List).cast<GroupEnvelope>();
-    var last = cursor;
+    var last = after;
     for (final e in events) {
       _check(
         e['dm_id'] == dmId && e['group_id'] == id && (e['seq'] as int) > last,
@@ -476,7 +510,11 @@ final class GroupChannel {
       last = e['seq'] as int;
     }
     return events;
-  });
+  }
+
+  static bool _exactEcho(GroupEnvelope out, GroupEnvelope echo) =>
+      out.containsKey('welcome') == echo.containsKey('welcome') &&
+      out.entries.every((field) => echo[field.key] == field.value);
 
   Future<String> _fingerprint(Uint8List id) async {
     final auth = await engine.groupEpochAuthenticator(groupIdBytes: id);
@@ -606,13 +644,16 @@ final class GroupChannel {
     _check(payload.isNotEmpty && payload.length <= 32768);
     String? text;
     if (author == local) {
-      _check(
-        _out != null &&
-            _proposed!.same(target) &&
-            _out!.entries.every((field) => e[field.key] == field.value),
-      );
+      _check(_out != null && _proposed!.same(target) && _exactEcho(_out!, e));
       _failed = true;
-      if (commit) await engine.mergePendingCommit(groupIdBytes: _id!);
+      if (commit) {
+        // Persist the precise pre-merge cursor: earlier application events
+        // might have arrived between queueing and reading our own commit.
+        if (!ephemeral) {
+          await _recordChange(target, _out!, accepted: e['seq'] as int);
+        }
+        await engine.mergePendingCommit(groupIdBytes: _id!);
+      }
       _out = null;
       _proposed = null;
     } else {
