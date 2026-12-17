@@ -102,6 +102,8 @@ class SecureCallHub {
   final _closing = <String, Future<void>>{};
   final _through = <String, int>{};
   bool _disposed = false;
+  final _requested = <String, int>{};
+  final _pending = <String>{};
   bool _scanning = false;
 
   Future<SecureDm> acquire(String id, String label) async {
@@ -153,32 +155,50 @@ class SecureCallHub {
   /// The directory is only a wake-up hint. Never register or trust a device,
   /// accept an offer, mark text as read or persist an SDP on this basis.
   Future<void> discover(Map<String, int> revisions) async {
-    if (_disposed || _scanning || revisions.isEmpty) return;
+    if (_disposed || revisions.isEmpty) return;
+    // Keep attempted hints for this drain only. Unreachable cursors and
+    // locked vaults may be retried on a later poll, never in a tight loop.
+    for (final item in revisions.entries) {
+      final id = item.key;
+      if (item.value <= (_requested[id] ?? 0)) continue;
+      _requested[id] = item.value;
+      _pending.add(id);
+    }
+    if (_scanning) return;
     _scanning = true;
     try {
-      final available = destinations();
-      _through.removeWhere((key, _) => !available.containsKey(key));
-      for (final item in revisions.entries) {
-        if (_disposed) break;
-        final id = item.key;
-        final label = available[id];
-        if (label == null || (_through[id] ?? 0) >= item.value) continue;
-        try {
-          if (!await hasLocal(id) || _disposed) continue;
-          final dm = await acquire(id, label);
+      while (!_disposed && _pending.isNotEmpty) {
+        final available = destinations();
+        _through.removeWhere((key, _) => !available.containsKey(key));
+        // Take each ID once per batch. A newer hint during its own probe
+        // puts the ID back at the tail. A queued ID uses the latest value.
+        for (final id in _pending.toList()) {
+          if (_disposed) break;
+          _pending.remove(id);
+          final target = _requested[id]!;
+          final label = available[id];
+          if (label == null || (_through[id] ?? 0) >= target) continue;
           try {
-            if (dm.revision < item.value) await dm.sync();
-            if (dm.phase == SecurePhase.protected) _through[id] = dm.revision;
-            // Deliver the final broadcast before retiring an idle lease.
-            await Future<void>.delayed(Duration.zero);
-          } finally {
-            release(dm);
+            if (!await hasLocal(id) || _disposed) continue;
+            final dm = await acquire(id, label);
+            try {
+              if (_disposed) break;
+              if (dm.revision < target) await dm.sync();
+              if (_disposed) break;
+              if (dm.phase == SecurePhase.protected) _through[id] = dm.revision;
+              // Deliver the final broadcast before retiring an idle lease.
+              await Future<void>.delayed(Duration.zero);
+            } finally {
+              release(dm);
+            }
+          } catch (_) {
+            // A different process may own this vault. Retry the next snapshot.
           }
-        } catch (_) {
-          // A different process may own this vault. Retry the next snapshot.
         }
       }
     } finally {
+      _pending.clear();
+      _requested.clear();
       _scanning = false;
     }
   }
@@ -189,6 +209,8 @@ class SecureCallHub {
       _close(id);
     }
     _through.clear();
+    _requested.clear();
+    _pending.clear();
   }
 }
 

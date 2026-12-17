@@ -73,11 +73,13 @@ class _Dm extends Fake implements SecureDm {
   @override
   int revision = 1;
 
+  void Function()? onSync;
   int syncs = 0;
   bool revokeOnSync = false;
   @override
   Future<void> sync() async {
     syncs++;
+    onSync?.call();
     if (revokeOnSync) phase = SecurePhase.revoked;
   }
 
@@ -116,7 +118,9 @@ void main() {
   late Map<String, _Dm> opened;
   late void Function(_Dm) onFirstSync;
 
+  Future<bool> Function(String)? probe;
   setUp(() {
+    probe = null;
     container = ProviderContainer(
       overrides: [callTonesProvider.overrideWith((_) => FakeTones())],
     );
@@ -129,7 +133,8 @@ void main() {
         'two': 'Second',
         'no-local': 'Third',
       },
-      hasLocal: (id) async => id != 'no-local',
+      hasLocal: (id) async =>
+          probe != null ? await probe!(id) : id != 'no-local',
       open: (id, attach) async {
         final dm = _Dm(id);
         expect(opened[id]?.closes ?? 1, 1);
@@ -308,5 +313,122 @@ void main() {
     };
     await hub.discover({'one': 1});
     expect(container.read(callStateProvider), isNull);
+  });
+  group('Overlapping directory hints', () {
+    late Completer<void> gate;
+    late Completer<void> probing;
+    late List<String> probes;
+    setUp(() {
+      gate = Completer<void>();
+      probing = Completer<void>();
+      probes = [];
+      probe = (id) async {
+        probes.add(id);
+        if (!probing.isCompleted) probing.complete();
+        await gate.future;
+        return true;
+      };
+    });
+
+    test('A: a second snapshot rings without another inbox poll', () async {
+      onFirstSync = (dm) {
+        if (dm.dmId == 'two') dm.signal('offer');
+      };
+      final first = hub.discover({'one': 1});
+      await probing.future;
+      await hub.discover({'one': 1, 'two': 1});
+      expect(opened, isEmpty);
+      gate.complete();
+      await first;
+      expect(probes, ['one', 'two']);
+      expect(opened['one']!.closes, 1);
+      expect(container.read(callStateProvider)?.peerNick, 'Second');
+      expect(container.read(callStateProvider)?.phase, CallPhase.ringing);
+      opened['two']!.signal('end');
+      await _drain();
+    });
+
+    test('B: newest pending revision survives an older snapshot', () async {
+      // A foreground lease reaches revision 2 during the first probe.
+      final dm = await hub.acquire('one', 'First') as _Dm;
+      final first = hub.discover({'one': 1});
+      await probing.future;
+      await hub.discover({'one': 3});
+      await hub.discover({'one': 2});
+      dm.revision = 2;
+      dm.onSync = () {
+        dm.revision = 3;
+        dm.signal('offer');
+      };
+      gate.complete();
+      await first;
+      expect(dm.syncs, 1);
+      expect(container.read(callStateProvider)?.phase, CallPhase.ringing);
+      dm.signal('end');
+      await _drain();
+      hub.release(dm);
+    });
+
+    test('C: logout cancels the suspended probe and queued work', () async {
+      onFirstSync = (dm) => dm.signal('offer');
+      final first = hub.discover({'one': 1});
+      await probing.future;
+      await hub.discover({'two': 1});
+      hub.dispose();
+      gate.complete();
+      await first;
+      await hub.discover({'one': 2});
+      expect(probes, ['one']);
+      expect(opened, isEmpty);
+      expect(container.read(callStateProvider), isNull);
+    });
+
+    test('D: duplicate snapshots retain just one ringing lease', () async {
+      var offers = 0;
+      onFirstSync = (dm) {
+        offers++;
+        dm.signal('offer');
+      };
+      final first = hub.discover({'one': 1});
+      await probing.future;
+      for (var i = 0; i < 50; i++) {
+        await hub.discover({'one': 1});
+      }
+      gate.complete();
+      await first;
+      await hub.discover({'one': 1});
+      expect(probes, ['one']);
+      expect(offers, 1);
+      expect(container.read(callStateProvider)?.phase, CallPhase.ringing);
+      final owner = opened['one']!;
+      owner.signal('end');
+      await _drain();
+      hub.dispose();
+      await _drain();
+      expect(owner.closes, 1);
+      expect(owner.events.hasListener, isFalse);
+    });
+
+    test('E: an unreachable hint retries only on a fresh scan', () async {
+      final first = hub.discover({'one': 99});
+      await probing.future;
+      await hub.discover({'one': 99});
+      await hub.discover({'one': 98});
+      gate.complete();
+      await first.timeout(const Duration(seconds: 3));
+      await _drain();
+      expect(probes, ['one']);
+      final dm = opened['one']!;
+      expect(dm.syncs, 1);
+      expect(dm.closes, 1);
+      await hub.discover({'one': 1});
+      expect(probes, ['one']);
+      await hub.discover({'one': 99});
+      await _drain();
+      expect(probes, ['one', 'one']);
+      expect(opened['one']!.syncs, 1);
+      expect(opened['one']!.closes, 1);
+      expect(container.read(callStateProvider), isNull);
+    });
   });
 }
