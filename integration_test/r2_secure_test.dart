@@ -102,6 +102,8 @@ void main() {
     const rotated = 'Увидимся через десять минут!';
     var count = 0;
     final requestKinds = <String>[];
+    final clock = Stopwatch()..start();
+    int? searchStart;
     var interrupt = false;
     var cleartext = false;
     SecureRequest relay(ProviderContainer app) {
@@ -112,6 +114,12 @@ void main() {
         }
         count++;
         requestKinds.add(type);
+        final start = searchStart;
+        if (start != null) {
+          debugPrint(
+            'local-search +${clock.elapsedMilliseconds - start}ms request=$type',
+          );
+        }
         cleartext |=
             [
               marker,
@@ -328,9 +336,15 @@ void main() {
         );
         await t.ensureVisible(query);
         final before = count;
+        searchStart = clock.elapsedMilliseconds;
         await t.enterText(query, 'десять');
         await t.pump();
         expect(count, before, reason: requestKinds.skip(before).join(','));
+        // Diagnostic run only. Intentionally cross the periodic refresh
+        // boundary and retain the same strict request assertion below.
+        if (const bool.fromEnvironment('GRCHAT_SEARCH_CROSS_TICK')) {
+          await t.pump(const Duration(seconds: 9));
+        }
         await snap('search', ['secure.status', 'secure.search']);
         expect(find.text(rotated).evaluate().length, 1);
         expect(find.text(marker).evaluate().isEmpty, isTrue);
@@ -343,6 +357,7 @@ void main() {
         expect(find.text(marker), findsNothing);
         expect(count, before, reason: requestKinds.skip(before).join(','));
       } finally {
+        searchStart = null;
         await t.pumpWidget(const SizedBox.shrink());
         await t.pump(const Duration(milliseconds: 300));
       }
