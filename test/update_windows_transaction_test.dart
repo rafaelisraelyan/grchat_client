@@ -7,14 +7,21 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:grchat_client/src/update/update_service.dart';
 
 Future<ProcessResult> powerShell(String script, List<String> args) =>
-    Process.run('powershell.exe', [
-      '-NoProfile',
-      '-ExecutionPolicy',
-      'RemoteSigned',
-      '-File',
-      script,
-      ...args,
-    ], workingDirectory: File(script).parent.path);
+    Process.run(
+      const bool.fromEnvironment('GRCHAT_TEST_PWSH7') &&
+              !script.endsWith('fixture.ps1')
+          ? 'pwsh.exe'
+          : 'powershell.exe',
+      [
+        '-NoProfile',
+        '-ExecutionPolicy',
+        'RemoteSigned',
+        '-File',
+        script,
+        ...args,
+      ],
+      workingDirectory: File(script).parent.path,
+    );
 
 void main() {
   test(
@@ -194,6 +201,29 @@ Compress-Archive -Path (Join-Path $new '*') -DestinationPath (Join-Path $Root 's
         Directory(path('$install.grchat-stage-cancel')).existsSync(),
         isFalse,
       );
+      // Inject two Windows disk-full HRESULTs after a partial write in the
+      // test copy only. Neither case may damage the old install or block retry.
+      const extract =
+          r'[IO.Compression.ZipFile]::ExtractToDirectory($archive, $stage)';
+      expect(body, contains(extract));
+      for (final code in [112, 39]) {
+        final fault = File(path('cancel\\extract-$code.ps1'));
+        final partial =
+            r'''
+    [IO.File]::WriteAllText((Join-Path $stage 'partial.dat'), 'incomplete')
+    throw [IO.IOException]::new('test-volume-full', '''
+            '${-2147024896 + code})';
+        await fault.writeAsString(
+          '\uFEFF${body.replaceFirst(extract, partial)}',
+        );
+        final failure = await runCheck(fault.path, ['-StageOnly'], 112);
+        expect(failure, contains('test-volume-full'));
+        expect(previous.existsSync(), isTrue);
+        expect(
+          Directory(path('$install.grchat-stage-cancel')).existsSync(),
+          isFalse,
+        );
+      }
       await runCheck(cancel, ['-StageOnly'], 0);
       final digests = jsonDecode(
         await File(path('cancel\\stage-digests.json')).readAsString(),

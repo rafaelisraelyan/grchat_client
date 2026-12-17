@@ -203,7 +203,8 @@ class UpdateCenter extends Notifier<UpdateUiState> {
         info: info,
         message:
             e is _InsufficientUpdateSpace ||
-                (e is FileSystemException && e.osError?.errorCode == 112)
+                (e is FileSystemException &&
+                    const {39, 112}.contains(e.osError?.errorCode))
             ? 'Недостаточно места для обновления. Освободите место и повторите.'
             : 'Не удалось подготовить обновление',
       );
@@ -758,7 +759,8 @@ try {
     try { Remove-OwnedStage }
     catch { Write-UpdateLog ('Could not remove incomplete staging directory: ' + $_.Exception.Message) }
   }
-  if ($StageOnly -and ($_.Exception.GetBaseException().HResult -band 0xffff) -eq 112) {
+  # Windows reports ERROR_HANDLE_DISK_FULL (39) or ERROR_DISK_FULL (112).
+  if ($StageOnly -and ($_.Exception.GetBaseException().HResult -band 0xffff) -in 39, 112) {
     exit 112
   }
   if ($exclusive -and !$StageOnly -and !$Recover -and !$DiscardStage -and !$moved -and
