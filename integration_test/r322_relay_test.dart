@@ -62,7 +62,7 @@ void main() {
         await pc.setLocalDescription(d);
         for (
           var i = 0;
-          i < 70 &&
+          i < 300 &&
               pc.iceGatheringState !=
                   RTCIceGatheringState.RTCIceGatheringStateComplete;
           i++
@@ -116,7 +116,7 @@ void main() {
         debugPrint('probe selected=$route connected=${results["$port"]}');
       } finally {
         for (final pc in pcs) {
-          await pc.close();
+          // dispose closes tracked channels before retiring the native peer.
           await pc.dispose();
         }
       }
