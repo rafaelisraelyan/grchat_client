@@ -65,6 +65,35 @@ final secureInboxProvider =
         return const {};
       }
       final generation = connection.socketGeneration;
+      // Subscribe before fetching. Never invalidate an in-flight page walk:
+      // coalesce every hint in it into one bounded follow-up scan.
+      Timer? refresh;
+      var scanning = true;
+      var pending = false;
+      void schedule() {
+        refresh?.cancel();
+        refresh = Timer(
+          pending
+              ? const Duration(milliseconds: 750)
+              : const Duration(seconds: 4),
+          ref.invalidateSelf,
+        );
+      }
+
+      final hints = connection.pushes.listen((event) {
+        if (!ref.mounted ||
+            generation != connection.socketGeneration ||
+            event['type'] != 'secure_inbox_changed' ||
+            pending) {
+          return;
+        }
+        pending = true;
+        if (!scanning) schedule();
+      });
+      ref.onDispose(() {
+        refresh?.cancel();
+        unawaited(hints.cancel());
+      });
       final items = <String, SecureEntry>{};
       final revisions = <String, int>{};
       String? after;
@@ -107,10 +136,8 @@ final secureInboxProvider =
         return items;
       } finally {
         if (ref.mounted) {
-          // A first offer can follow registration on either side while the
-          // last snapshot is still empty. Keep the same cadence in Research.
-          final timer = Timer(const Duration(seconds: 4), ref.invalidateSelf);
-          ref.onDispose(timer.cancel);
+          scanning = false;
+          schedule();
         }
       }
     });
