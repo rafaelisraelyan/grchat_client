@@ -32,18 +32,34 @@ try {
         while(Get-Process -Id $r.controller -ErrorAction SilentlyContinue) {
             $count=0
             $other=0
+            $exceptions=@()
             foreach($line in (& "$env:WINDIR/System32/netstat.exe" -ano)) {
                 $parts=$line.Trim() -split '\s+'
                 if ($parts.Length -lt 4 -or $parts[-1] -notin $ids) {continue}
                 if ($parts[0] -notin 'TCP','UDP'){ continue }
                 $count++
                 if ($parts[1] -notmatch '^127\.0\.0\.1:' -or
-                    ($parts[0] -eq 'TCP' -and $parts[2] -notmatch '^(127\.0\.0\.1:|0\.0\.0\.0:0$)')) { $other++ }
+                    ($parts[0] -eq 'TCP' -and $parts[2] -notmatch '^(127\.0\.0\.1:|0\.0\.0\.0:0$)')) {
+                    $other++
+                    # Identify bind scope and owner without recording addresses.
+                    $scope=if($parts[1] -match '^(0\.0\.0\.0|\[::\]):'){'wildcard'}
+                        elseif($parts[1] -match '^(127\.0\.0\.1|\[::1\]):'){'loopback'}
+                        else{'other'}
+                    $peer=if($parts[0] -eq 'UDP'){'unknown'}
+                        elseif($parts[2] -match '^(127\.0\.0\.1|\[::1\]):'){'loopback'}
+                        elseif($parts[2] -match '^(0\.0\.0\.0|\[::\]):0$'){'none'}
+                        else{'other'}
+                    $role=if($parts[-1] -eq $r.sfu){'sfu'}
+                        elseif($parts[-1] -eq $r.controller){'controller'}
+                        elseif($parts[-1] -eq $r.txPid){'tx'}
+                        else{'rx'}
+                    $exceptions+=[ordered]@{role=$role;protocol=$parts[0];bind=$scope;peer=$peer}
+                }
             }
-            $lines+=[pscustomobject]@{utc=[DateTime]::UtcNow.ToString('o');sockets=$count;nonLoopback=$other}
+            $lines+=[pscustomobject]@{utc=[DateTime]::UtcNow.ToString('o');sockets=$count;nonLoopback=$other;exceptions=$exceptions}
             Start-Sleep -Milliseconds 650
         }
-        $lines | ConvertTo-Json | Set-Content -LiteralPath "$Report.network.json"
+        $lines | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath "$Report.network.json"
     }
     & node.exe "$PSScriptRoot/duplex.mjs" (Split-Path -Parent $Modules) $LiveKit $Report $Seconds
     if($LASTEXITCODE){throw 'LiveKit test failed'}
