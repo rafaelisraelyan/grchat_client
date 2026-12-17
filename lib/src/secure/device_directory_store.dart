@@ -122,13 +122,22 @@ final class DeviceDirectoryStore {
       checkedFingerprint: row['pin'] as String,
       checkedHead: row['head'] as String,
     );
-    _scope(value);
+    await _checkLocal(row, value);
     return value;
   }
 
-  void _scope(DeviceDirectory value) {
+  Future<void> _checkLocal(_Map row, DeviceDirectory value) async {
     if (value.accountId != accountId || value.serverId != serverId) {
       throw StateError('Wrong device scope');
+    }
+    // Before approval our ID is absent. Once present it must describe this
+    // exact installation, including the independent control key.
+    final entry = value.active[localDeviceId];
+    if (entry == null) return;
+    final key = await _control(row, (pair) => pair.extractPublicKey());
+    if (entry.mlsKey != row['public'] ||
+        entry.controlKey != base64Encode(key.bytes)) {
+      throw StateError('Local device identity changed');
     }
   }
 
@@ -176,7 +185,8 @@ final class DeviceDirectoryStore {
     final current = await _restore(row);
     if (current?.head != expectedHead) throw StateError('Directory changed');
     final next = await update(row, current);
-    _scope(next);
+    if (identical(current, next)) return next;
+    await _checkLocal(row, next);
     await _save({
       ...row,
       'pin': next.primary.fingerprint,
@@ -190,10 +200,6 @@ final class DeviceDirectoryStore {
       _change(null, (row, _) async {
         if (local.deviceId != localDeviceId || local.mlsKey != row['public']) {
           throw StateError('Device changed');
-        }
-        final key = await _control(row, (pair) => pair.extractPublicKey());
-        if (base64Encode(key.bytes) != local.controlKey) {
-          throw StateError('Wrong primary');
         }
         return DeviceDirectory.establish(
           local,

@@ -169,6 +169,7 @@ final class DeviceDirectory {
   final Set<String> _used;
   final List<String> _events;
   final String head;
+  static const _maxEvents = 128;
   int get revision => _events.length;
   bool retired(String id) => _used.contains(id) && !active.containsKey(id);
   String get serverId => primary.serverId;
@@ -209,6 +210,11 @@ final class DeviceDirectory {
   }) async {
     _check(_matches(candidate.fingerprint, checkedFingerprint));
     _canAdd(candidate);
+    // Keep one removal per secondary, including the candidate. Apply this
+    // policy only on issuance so signed v1 journals remain readable.
+    if (revision + 1 + active.length > _maxEvents) {
+      throw StateError('Insufficient journal space for future revocations');
+    }
     return _issue('add', candidate.encoded, signer);
   }
 
@@ -257,7 +263,7 @@ final class DeviceDirectory {
   }
 
   Future<DeviceDirectory> _apply(String envelope) async {
-    _check(revision < 128 && envelope.length <= 8192);
+    _check(revision < _maxEvents && envelope.length <= 8192);
     final row = jsonDecode(envelope);
     if (row is! List ||
         row.length != 7 ||
@@ -299,7 +305,7 @@ final class DeviceDirectory {
     final rows = jsonDecode(wire);
     if (rows is! List ||
         rows.length <= revision ||
-        rows.length > 129 ||
+        rows.length > _maxEvents + 1 ||
         rows.first != primary.encoded ||
         !rows.every((r) => r is String)) {
       throw const FormatException('Incomplete directory');
@@ -326,7 +332,7 @@ final class DeviceDirectory {
     final rows = jsonDecode(wire);
     if (rows is! List ||
         rows.isEmpty ||
-        rows.length > 129 ||
+        rows.length > _maxEvents + 1 ||
         rows.first is! String) {
       throw const FormatException('Missing directory root');
     }

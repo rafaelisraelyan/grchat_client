@@ -291,6 +291,85 @@ void main() {
       );
     },
   );
+  test(
+    'Local device ID cannot be rebound to another MLS or control key',
+    () async {
+      await sync(phone, initial);
+      final checked = await phone.request();
+      final replacement = await Ed25519().newKeyPair();
+      addTearDown(replacement.destroy);
+      final other = await DeviceEnrollment.create(
+        serverId: initial.serverId,
+        accountId: initial.accountId,
+        deviceId: phone.localDeviceId,
+        signatureKey: phone.localMlsPublicKey,
+        control: replacement,
+        current: initial,
+      );
+      expect(other.fingerprint, isNot(checked.fingerprint));
+      final changed = await owner.approve(
+        other.encoded,
+        expectedHead: initial.head,
+        checkedFingerprint: other.fingerprint,
+      );
+      await expectLater(sync(phone, changed), throwsStateError);
+      expect((await phone.load())!.head, initial.head);
+      await expectLater(
+        phone.withLocalMlsSigner(changed.head, (_) async => true),
+        throwsStateError,
+      );
+    },
+  );
+
+  test(
+    'Never approve a device when its future removal would exceed the journal',
+    () async {
+      final key = await Ed25519().newKeyPair();
+      addTearDown(key.destroy);
+      final root = await DeviceEnrollment.create(
+        serverId: 'test',
+        accountId: 'alice',
+        deviceId: 'root',
+        signatureKey: List.filled(32, 1),
+        control: key,
+      );
+      var dir = DeviceDirectory.establish(
+        root,
+        checkedFingerprint: root.fingerprint,
+      );
+      Future<DeviceDirectory> approve(int i) async {
+        final control = await Ed25519().newKeyPair();
+        try {
+          final request = await DeviceEnrollment.create(
+            serverId: 'test',
+            accountId: 'alice',
+            deviceId: 'device-$i',
+            signatureKey: List.filled(32, i + 2),
+            control: control,
+            current: dir,
+          );
+          return await dir.approve(
+            request,
+            checkedFingerprint: request.fingerprint,
+            signer: key,
+          );
+        } finally {
+          control.destroy();
+        }
+      }
+
+      for (var i = 0; i < 64; i++) {
+        dir = await approve(i);
+      }
+      await expectLater(approve(64), throwsStateError);
+      for (final entry in dir.active.values.skip(1)) {
+        dir = await dir.revoke(entry, signer: key);
+      }
+      expect(dir.revision, 128);
+      expect(dir.active.keys, ['root']);
+    },
+  );
+
   testWidgets('Narrow panel states limits clearly and never approves on open', (
     tester,
   ) async {
