@@ -125,6 +125,7 @@ final class HistoryTransfer {
     final rows = <GroupEnvelope>[];
     final sender = GroupChannel(
       engine: _channel.engine,
+      ephemeral: true,
       store: _channel.store,
       dmId: _channel.dmId,
       owner: _channel.owner,

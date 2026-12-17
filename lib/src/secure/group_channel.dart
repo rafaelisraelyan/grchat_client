@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' show sha256;
 import 'package:flutter/foundation.dart' show ValueListenable, ValueNotifier;
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:openmls/openmls.dart';
 
 import '../transport/client_request_id.dart';
@@ -88,6 +89,7 @@ final class GroupChannel {
     required this.owner,
     required this.approved,
     required this.request,
+    this.ephemeral = false,
   }) {
     if (!experimentalMlsBuild) throw UnsupportedError('Research only');
     _check(dmId.isNotEmpty && owner.isNotEmpty);
@@ -97,6 +99,89 @@ final class GroupChannel {
   final String dmId, owner;
   final GroupRoster Function() approved;
   final SecureRequest request;
+  // The manual history excerpt uses a disposable, offline MLS database.
+  final bool ephemeral;
+  static const _vault = FlutterSecureStorage(
+    wOptions: WindowsOptions(useBackwardCompatibility: false),
+  );
+  String get _journalKey =>
+      'group_change_v1_${sha256.convert(utf8.encode(jsonEncode([store.serverId, dmId, owner, local.account, local.device])))}';
+
+  Map<String, String> _heads(GroupRoster roster) => {
+    for (final entry in roster.directories.entries) entry.key: entry.value.head,
+  };
+
+  Future<void> _recordChange(GroupRoster target, GroupEnvelope out) async {
+    final value = jsonEncode({
+      'operation': out,
+      'through': cursor,
+      'fingerprint': await _fingerprint(_id!),
+      'previous': _current == null ? null : _heads(_current!),
+      'target': _heads(target),
+    });
+    await _vault.write(key: _journalKey, value: value);
+    _check(await _vault.read(key: _journalKey) == value);
+  }
+
+  /// Under the same exclusive engine lease used for change(), reattach the
+  /// original ciphertext before retrying or reading its echo. Neither the old
+  /// roster nor the approved target may be reconstructed from relay data.
+  /// A new group has no previous roster. Never clear a record on a mismatch.
+  Future<void> restoreChange({GroupRoster? previous}) => _run(() async {
+    _check(!ephemeral && local.account == owner && _id == null && !pending);
+    final raw = await _vault.read(key: _journalKey);
+    if (raw == null) throw StateError('No saved group change');
+    final record = jsonDecode(raw) as GroupEnvelope;
+    final out = record['operation'] as GroupEnvelope;
+    final id = base64Decode(out['group_id'] as String);
+    final from = (out['epoch'] as int) - 1;
+    final through = record['through'] as int;
+    final target = await _verified();
+    bool matches(Object? stored, GroupRoster roster) =>
+        stored is Map &&
+        stored.length == roster.directories.length &&
+        roster.directories.entries.every((e) => stored[e.key] == e.value.head);
+    _check(
+      out['kind'] == 'commit' &&
+          out['dm_id'] == dmId &&
+          out['device_id'] == local.device &&
+          base64Encode(id) == out['group_id'] &&
+          id.isNotEmpty &&
+          id.length <= 64 &&
+          matches(record['target'], target) &&
+          (from == 0
+              ? through == 0 && previous == null && record['previous'] == null
+              : from > 0 &&
+                    through > 0 &&
+                    previous != null &&
+                    matches(record['previous'], previous)),
+    );
+    if (previous != null) {
+      for (final old in previous.directories.values) {
+        final next = target.directories[old.accountId];
+        if (next != null && old.head != next.head) {
+          await old.advance(next.encoded);
+        }
+      }
+    }
+    await _tree(
+      id,
+      from,
+      previous ?? target,
+      subset: previous == null ? {local} : null,
+    );
+    _check(
+      await _fingerprint(id) == record['fingerprint'] &&
+          (await _verified()).same(target),
+    );
+    _id = id;
+    _epoch = from;
+    _cursor = through;
+    _current = previous;
+    _proposed = target;
+    _out = out;
+  });
+
   GroupLeaf get local =>
       (account: store.accountId, device: store.localDeviceId);
   final _known = <String, DeviceDirectory>{};
@@ -264,6 +349,7 @@ final class GroupChannel {
     List<Uint8List> packages = const [],
   }) => _run(() async {
     _check(local.account == owner && !pending && expectedEpoch == epoch);
+    if (!ephemeral) _check(await _vault.read(key: _journalKey) == null);
     _mediaRevision.value++;
     _check(packages.length <= 31 && packages.every((b) => b.length <= 32768));
     final snapshot = packages.map(Uint8List.fromList).toList();
@@ -333,9 +419,7 @@ final class GroupChannel {
           payload.length <= 32768 &&
           (welcome?.length ?? 0) <= 32768,
     );
-    _proposed = target;
-    _failed = false;
-    _out = {
+    final out = <String, dynamic>{
       'dm_id': dmId,
       'group_id': groupId,
       'device_id': local.device,
@@ -345,6 +429,10 @@ final class GroupChannel {
       'payload': base64Encode(payload),
       if (welcome != null) 'welcome': base64Encode(welcome),
     };
+    if (kind == 'commit' && !ephemeral) await _recordChange(target, out);
+    _proposed = target;
+    _out = out;
+    _failed = false;
     await _flush();
   }
 
@@ -357,7 +445,10 @@ final class GroupChannel {
       _mediaEpochConflict = true;
       _mediaRevision.value++;
       if (out['kind'] == 'commit') {
+        _failed = true;
         await engine.clearPendingCommit(groupIdBytes: _id!);
+        if (!ephemeral) await _vault.delete(key: _journalKey);
+        _failed = false;
       }
       _out = null;
       _proposed = null;
@@ -414,6 +505,7 @@ final class GroupChannel {
     required int through,
   }) => _run(() async {
     _check(_id == null && expectedEpoch > 0 && through > 0);
+    if (!ephemeral) _check(await _vault.read(key: _journalKey) == null);
     final target = await _verified();
     final id = base64Decode(expectedGroup);
     _check(
@@ -597,6 +689,9 @@ final class GroupChannel {
       _current = target;
     }
     _check((await _verified()).same(target));
+    if (commit && author == local && !ephemeral) {
+      await _vault.delete(key: _journalKey);
+    }
     _cursor = e['seq'] as int;
     _failed = false;
     return text;

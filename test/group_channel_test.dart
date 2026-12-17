@@ -36,6 +36,7 @@ void main() {
       addTearDown(() => home.delete(recursive: true));
       final events = <Map<String, dynamic>>[];
       var lose = false;
+      var offline = false;
       var exclude = false;
       SecureRequest relay(String user) => (type, fields) async {
         expect(jsonEncode(fields), isNot(contains('marker-private')));
@@ -47,6 +48,7 @@ void main() {
           };
         }
         expect(type, 'secure_group_send');
+        if (offline) throw const HttpException('before publish');
         if (exclude) return {'type': 'error', 'code': 'EPOCH_CONFLICT'};
         final matching = events.where((e) => e['op_id'] == fields['op_id']);
         if (matching.isEmpty) {
@@ -73,7 +75,9 @@ void main() {
       final c = await open('alice', 'c');
       var alice = await a.makePrimary(await a.request());
       final bob = await b.makePrimary(await b.request());
-      var roster = GroupRoster([alice, bob]);
+      final d = await open('dana', 'd');
+      final dana = await d.makePrimary(await d.request());
+      var roster = GroupRoster([alice, bob, dana]);
 
       final keys = <String, Uint8List>{};
       final engines = <MlsEngine>{};
@@ -112,19 +116,40 @@ void main() {
         expect(events, isEmpty);
         return;
       }
-      final first = await peer(a);
+      var first = await peer(a);
+      final fourth = await peer(d);
+      Future<void> restartOwner() async {
+        engines.remove(first.engine);
+        await first.engine.close();
+        first = await peer(a);
+      }
+
       var second = await peer(b);
       final third = await peer(c);
       Future<void> latest(GroupChannel peer) async =>
           peer.receive((await peer.page()).single);
-      await first.change(
-        expectedEpoch: 0,
-        packages: [await second.keyPackage()],
-      );
+      offline = true;
+      final packages = [await second.keyPackage(), await fourth.keyPackage()];
+      final creating = first.change(expectedEpoch: 0, packages: packages);
+      await expectLater(first.change(expectedEpoch: 0), throwsStateError);
+      await expectLater(creating, throwsA(isA<HttpException>()));
+      expect(events, isEmpty);
+      final createdGroup = first.groupId;
+      await restartOwner();
+      offline = false;
+      await first.restoreChange();
+      expect(first.groupId, createdGroup);
+      await first.retry();
       expect(first.pending, isTrue);
       await latest(first);
       final intro = (await second.page(invitation: first.groupId)).single;
       await second.join(
+        intro,
+        expectedGroup: first.groupId!,
+        expectedFingerprint: await first.fingerprint(),
+        expectedEpoch: 1,
+      );
+      await fourth.join(
         intro,
         expectedGroup: first.groupId!,
         expectedFingerprint: await first.fingerprint(),
@@ -173,7 +198,7 @@ void main() {
         checkedFingerprint: alice.primary.fingerprint,
         checkedHead: alice.head,
       );
-      roster = GroupRoster([alice, bob]);
+      roster = GroupRoster([alice, bob, dana]);
       await expectLater(
         first.sendText('marker-private'),
         throwsFormatException,
@@ -183,10 +208,21 @@ void main() {
         throwsA(anything),
       );
       expect(events.length, 1);
-      await first.change(
-        expectedEpoch: 1,
-        packages: [await third.keyPackage()],
+      lose = true;
+      final addDevice = [await third.keyPackage()];
+      await expectLater(
+        first.change(expectedEpoch: 1, packages: addDevice),
+        throwsA(isA<HttpException>()),
       );
+      lose = false;
+      await restartOwner();
+      await expectLater(
+        first.restoreChange(previous: roster),
+        throwsFormatException,
+      );
+      await first.restoreChange(previous: original);
+      await first.retry();
+      expect(events.length, 2);
       await latest(first);
       await latest(second);
       await third.join(
@@ -230,9 +266,11 @@ void main() {
       await expectLater(first.roomKey('call'), throwsFormatException);
       exclude = false;
       await expectLater(first.change(expectedEpoch: 1), throwsFormatException);
+      await fourth.receive(events[1]);
+      expect(await fourth.receive(events[2]), 'marker-private');
       final before = roster;
       alice = await a.revoke(enrollment, expectedHead: alice.head);
-      roster = GroupRoster([alice, bob]);
+      roster = GroupRoster([alice, bob, dana]);
       await expectLater(third.roomKey('call'), throwsFormatException);
       await expectLater(
         second.sendText('marker-private'),
@@ -290,6 +328,10 @@ void main() {
         ),
         throwsA(anything),
       );
+      // A third account catches up after the latest membership change offline.
+      await fourth.receive(events[3]);
+      expect(await fourth.receive(events[4]), 'marker-private after removal');
+      expect(await fourth.fingerprint(), await first.fingerprint());
       roster = before;
       await expectLater(
         second.sendText('marker-private stale'),
