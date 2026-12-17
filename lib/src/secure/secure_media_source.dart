@@ -54,10 +54,17 @@ class SecureVideoSource {
       var end = length - 1;
       final range = request.headers.value(HttpHeaders.rangeHeader);
       if (range != null) {
-        final match = RegExp(r'^bytes=([0-9]{1,10})-([0-9]{0,10})$')
-            .firstMatch(range);
-        start = int.tryParse(match?[1] ?? '') ?? -1;
-        end = min(end, int.tryParse(match?[2] ?? '') ?? end);
+        // A decoder may probe the trailing MP4 index before seeking.
+        // Accept a single bounded range only, including a suffix request.
+        final suffix = RegExp(r'^bytes=-([0-9]{1,10})$').firstMatch(range);
+        if (suffix != null) {
+          start = max(0, length - int.parse(suffix[1]!));
+        } else {
+          final match = RegExp(r'^bytes=([0-9]{1,10})-([0-9]{0,10})$')
+              .firstMatch(range);
+          start = int.tryParse(match?[1] ?? '') ?? -1;
+          end = min(end, int.tryParse(match?[2] ?? '') ?? end);
+        }
         if (start < 0 || start > end) {
           response.statusCode = HttpStatus.requestedRangeNotSatisfiable;
           response.headers.set(

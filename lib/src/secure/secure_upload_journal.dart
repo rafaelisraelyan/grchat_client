@@ -37,10 +37,19 @@ extension SecureUploadJournal on SecureDm {
     SecureProgress? progress,
     void Function()? onQueued,
   }) async {
+    // A prior operation or directory sync can delay this send.
+    if (files != null && files.length > secureAlbumLimit) {
+      throw const FormatException('Invalid secure attachment');
+    }
+    final selection = files == null
+        ? null
+        : List<SecureUpload>.unmodifiable(files);
     Object? localFailure;
     await _run(() async {
       await _sync();
-      if (!supportsStaging || pending || (files == null) != hasStagedUpload) {
+      if (!supportsStaging ||
+          pending ||
+          (selection == null) != hasStagedUpload) {
         throw const _ObsoleteAction();
       }
       final group = groupId!;
@@ -59,12 +68,12 @@ extension SecureUploadJournal on SecureDm {
             peerDevice == peer,
         progress: progress,
       );
-      if (files != null) {
+      if (selection != null) {
         final title = caption?.trim() ?? '';
         if (utf8.encode(title).length > 4096) throw const _ObsoleteAction();
         final _Map manifest;
         try {
-          manifest = await transfer.stage(files, _spool);
+          manifest = await transfer.stage(selection, _spool);
         } catch (error) {
           await _dropSpool();
           localFailure = error;
@@ -73,7 +82,7 @@ extension SecureUploadJournal on SecureDm {
         _data['staged_upload'] = <String, dynamic>{
           'id': newClientRequestId(),
           'media': manifest,
-          'caption': title.isEmpty ? 'Вложения · ${files.length}' : title,
+          'caption': title.isEmpty ? 'Вложения · ${selection.length}' : title,
           'group': group,
           'sender': sender,
           'peer': peer,

@@ -211,4 +211,70 @@ void main() {
     }
     expect(data.every((b) => b == 0), isTrue);
   }, skip: !Platform.isWindows);
+  test('Staging freezes the selected album before opening the spool', () async {
+    final files = [SecureUpload.memory(data, 'chosen.mp4').asCircle(true)];
+    final staging = transfer().stage(files, File('${directory.path}/album'));
+    files[0] = SecureUpload.memory(data, 'other.mp4');
+    final staged = SecureAttachment.parse(await staging).single;
+    expect(staged.name, 'chosen.mp4');
+    expect(staged.kind, SecureMediaKind.circle);
+  });
+
+  test('Upload cannot switch a later file during the first PUT', () async {
+    final files = [fixture, SecureUpload.memory(data, 'chosen.wav')];
+    late MediaRecord manifest;
+    await transfer(
+      progress: (_) {
+        files[1] = SecureUpload.memory(data, 'other.wav');
+      },
+    ).upload(files, (record, queued) async {
+      manifest = record;
+      queued();
+    });
+    expect(SecureAttachment.parse(manifest).last.name, 'chosen.wav');
+  });
+
+  test('Oversized selection fails before touching the spool', () async {
+    final spool = File('${directory.path}/album');
+    final invalid = SecureUpload(fixture.file, 'large', secureFileLimit + 1);
+    await expectLater(
+      transfer().stage([invalid], spool),
+      throwsFormatException,
+    );
+    expect(await spool.exists(), isFalse);
+  });
+
+  test('Loopback video seeks by suffix for trailing MP4 metadata', () async {
+    final source = await SecureVideoSource.open(data);
+    final client = HttpClient()..findProxy = (_) => 'DIRECT';
+    try {
+      for (final suffix in [1, 200, data.length + 1]) {
+        final request = await client.getUrl(source.uri);
+        request.headers.set('Range', 'bytes=-$suffix');
+        final response = await request.close();
+        final start = (data.length - suffix).clamp(0, data.length);
+        expect(response.statusCode, 206);
+        expect(
+          response.headers.value('content-range'),
+          'bytes $start-${data.length - 1}/${data.length}',
+        );
+        expect(await response.expand((b) => b).toList(), data.sublist(start));
+      }
+      for (final range in [
+        'bytes=-0',
+        'bytes=-',
+        'bytes=6-2',
+        'bytes=0-4,9-20',
+      ]) {
+        final request = await client.getUrl(source.uri);
+        request.headers.set('Range', range);
+        final response = await request.close();
+        expect(response.statusCode, 416);
+        expect(await response.expand((b) => b).toList(), isEmpty);
+      }
+    } finally {
+      client.close(force: true);
+      await source.close();
+    }
+  }, skip: !Platform.isWindows);
 }

@@ -225,17 +225,21 @@ class SecureMediaTransfer {
     }
   }
 
+  // Freeze descriptors before any await. The caller still owns each source
+  // buffer until staging completes; do not duplicate an entire album in RAM.
+  static List<SecureUpload> _selection(List<SecureUpload> files) {
+    _validate(files.isNotEmpty && files.length <= secureAlbumLimit);
+    final selected = List<SecureUpload>.unmodifiable(files);
+    _validate(selected.every((f) => f.size > 0 && f.size <= secureFileLimit));
+    _validate(secureAlbumParts(selected.map((item) => item.size)) <= 4096);
+    return selected;
+  }
+
   Future<void> _encrypt(
     List<SecureUpload> files,
     List<MediaRecord> manifest,
     Future<void> Function(SecureAttachment, int, Uint8List, int) write,
   ) async {
-    _validate(
-      files.isNotEmpty &&
-          files.length <= secureAlbumLimit &&
-          files.every((f) => f.size > 0 && f.size <= secureFileLimit),
-    );
-    _validate(secureAlbumParts(files.map((item) => item.size)) <= 4096);
     for (final source in files) {
       _check();
       final key = await _cipher.newSecretKey();
@@ -285,10 +289,11 @@ class SecureMediaTransfer {
   /// The returned resume record belongs exclusively in the protected vault.
   Future<MediaRecord> stage(List<SecureUpload> files, File spool) async {
     _check();
+    final selected = _selection(files);
     final manifest = <MediaRecord>[];
     final handle = await spool.open(mode: FileMode.writeOnly);
     try {
-      await _encrypt(files, manifest, (_, _, bytes, _) async {
+      await _encrypt(selected, manifest, (_, _, bytes, _) async {
         await handle.writeFrom(bytes);
       });
       _check();
@@ -356,12 +361,14 @@ class SecureMediaTransfer {
     List<SecureUpload> files,
     Future<void> Function(MediaRecord media, void Function() queued) publish,
   ) async {
-    final total = files.fold<int>(0, (amount, f) => amount + f.size);
+    _check();
+    final selected = _selection(files);
+    final total = selected.fold<int>(0, (amount, f) => amount + f.size);
     var sent = 0;
     var queued = false;
     final manifest = <MediaRecord>[];
     try {
-      await _encrypt(files, manifest, (item, index, bytes, count) async {
+      await _encrypt(selected, manifest, (item, index, bytes, count) async {
         final result = await _part('secure_blob_put', {
           'blob_id': item.id,
           'part': index,
