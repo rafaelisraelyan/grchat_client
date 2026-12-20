@@ -1,7 +1,27 @@
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 
 import '../../app/theme.dart';
+import '../../media/video_thumbnail.dart';
 import '../models.dart';
+
+/// A fresh history response decodes the same poster into a new byte list.
+/// Flutter's default MemoryImage key uses list identity. Reuse an existing
+/// decode only for an exact match of the validated, immutable 128px JPEG.
+/// The existing image cache still owns eviction and all storage limits.
+final class VideoThumbnailImage extends MemoryImage {
+  VideoThumbnailImage(VideoNoteThumbnail thumbnail) : super(thumbnail.jpeg);
+
+  @override
+  late final int hashCode = Object.hash(scale, Object.hashAll(bytes));
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is VideoThumbnailImage &&
+          other.scale == scale &&
+          listEquals(other.bytes, bytes));
+}
 
 /// A bounded still supplied with an ordinary video. Never requests the clip.
 class VideoAttachmentPreview extends StatelessWidget {
@@ -13,15 +33,15 @@ class VideoAttachmentPreview extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = GrchatColors.of(context);
-    final jpeg = file.thumbnail?.jpeg;
+    final thumbnail = file.thumbnail;
     return ColoredBox(
       color: colors.surfaceElevated,
       child: Stack(
         fit: StackFit.expand,
         children: [
-          if (jpeg != null)
-            Image.memory(
-              jpeg,
+          if (thumbnail != null)
+            Image(
+              image: VideoThumbnailImage(thumbnail),
               key: ValueKey(
                 '${compact ? 'index' : 'chat'}.thumbnail.${file.fileId}',
               ),
@@ -33,14 +53,14 @@ class VideoAttachmentPreview extends StatelessWidget {
             child: DecoratedBox(
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
-                color: jpeg == null
+                color: thumbnail == null
                     ? colors.surfaceHover
                     : Colors.black.withValues(alpha: .64),
               ),
               child: Icon(
                 Icons.play_arrow_rounded,
                 size: compact ? 22 : 46,
-                color: jpeg == null ? colors.accent : Colors.white,
+                color: thumbnail == null ? colors.accent : Colors.white,
               ),
             ),
           ),

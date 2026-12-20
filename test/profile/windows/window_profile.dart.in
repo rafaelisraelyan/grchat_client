@@ -1,0 +1,430 @@
+import 'dart:io';
+import 'dart:ui' as ui;
+import 'dart:convert';
+import 'dart:developer' show Service, Timeline;
+import 'dart:isolate' show Isolate;
+
+import 'package:grchat_client/src/media/media_playback.dart';
+import 'package:window_manager/window_manager.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:grchat_client/main.dart' show GrchatApp;
+import 'package:grchat_client/src/app/appearance.dart';
+import 'package:grchat_client/src/chat/home_state.dart';
+
+import 'redesign_demo.dart';
+import 'redesign_demo_data.dart';
+
+import 'dart:ffi' as ffi;
+
+import 'package:flutter/rendering.dart';
+
+final markNative = ffi.DynamicLibrary.process()
+    .lookupFunction<ffi.Int64 Function(ffi.Int64), int Function(int)>(
+      'grchat_mark',
+    );
+
+class Instrumentation extends SingleChildRenderObjectWidget {
+  const Instrumentation({required super.child});
+  @override
+  RenderObject createRenderObject(BuildContext context) => _MeasuredRoot();
+}
+
+final layout = <List<int>>[], paintSamples = <List<int>>[];
+bool measuring = false;
+
+class _MeasuredRoot extends RenderProxyBox {
+  @override
+  void performLayout() {
+    if (!measuring) return super.performLayout();
+    final t = Timeline.now;
+    super.performLayout();
+    layout.add([t, Timeline.now - t, size.width.round(), size.height.round()]);
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    if (!measuring) return super.paint(context, offset);
+    final t = Timeline.now;
+    super.paint(context, offset);
+    paintSamples.add([t, Timeline.now - t]);
+  }
+}
+
+class MetricsObserver extends WidgetsBindingObserver {
+  MetricsObserver(this.view);
+  final ui.FlutterView view;
+  final events = <List<num>>[];
+  @override
+  void didChangeMetrics() {
+    if (measuring)
+      events.add([
+        Timeline.now,
+        view.physicalSize.width,
+        view.physicalSize.height,
+        view.devicePixelRatio,
+      ]);
+  }
+}
+
+class VmMemory {
+  String? isolateId;
+  Uri? endpoint;
+  final client = HttpClient()
+    ..findProxy = ((_) => 'DIRECT')
+    ..connectionTimeout = const Duration(seconds: 2);
+  Future<void> start() async {
+    final server = (await Service.getInfo()).serverUri;
+    if (server == null ||
+        server.scheme != 'http' ||
+        !{'127.0.0.1', '::1'}.contains(server.host))
+      return;
+    endpoint = server;
+    isolateId = Service.getIsolateId(Isolate.current);
+  }
+
+  Future<Map<String, dynamic>?> rpc(String method, {bool gc = false}) async {
+    final uri = endpoint;
+    final id = isolateId;
+    if (uri == null || id == null) return null;
+    try {
+      final request = await client.getUrl(
+        uri
+            .resolve(method)
+            .replace(queryParameters: {'isolateId': id, if (gc) 'gc': 'true'}),
+      );
+      request.followRedirects = false;
+      final response = await request.close().timeout(
+        const Duration(seconds: 3),
+      );
+      final payload = await response.transform(utf8.decoder).join();
+      if (response.statusCode != 200) return null;
+      return jsonDecode(payload)['result'] as Map<String, dynamic>?;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<Map<String, dynamic>> read({bool gc = false}) async {
+    final result = <String, dynamic>{};
+    if (gc) {
+      final profile = await rpc('getAllocationProfile', gc: true);
+      if (profile != null) {
+        result['gc'] = profile['dateLastServiceGC'];
+        final members = List<Map<String, dynamic>>.from(
+          profile['members'] ?? [],
+        );
+        members.sort(
+          (a, b) =>
+              (b['bytesCurrent'] as int).compareTo(a['bytesCurrent'] as int),
+        );
+        result['top'] = members
+            .take(30)
+            .map(
+              (m) => [
+                m['class']['name'],
+                m['instancesCurrent'],
+                m['bytesCurrent'],
+              ],
+            )
+            .toList();
+      }
+    }
+    final usage = await rpc('getMemoryUsage');
+    if (usage != null) {
+      for (final key in ['heapUsage', 'heapCapacity', 'externalUsage']) {
+        result[key] = usage[key];
+      }
+    }
+    return result;
+  }
+}
+
+Future<void> main(List<String> args) async {
+  if (!const bool.fromEnvironment('GRCHAT_ATLAS31_DEMO') || args.length < 3)
+    throw StateError('Expected demo mode');
+  final out = File(args[0]);
+  final start = int.parse(args[1]);
+  final cycles = int.parse(args[2]);
+  final diagnostic = args.contains('etw');
+  final vm = VmMemory();
+  final tracking = cycles > 10;
+  final binding = WidgetsFlutterBinding.ensureInitialized();
+  markNative(-1);
+  if (tracking) await vm.start();
+  final errors = <String>[];
+  FlutterError.onError = (error) {
+    if (errors.length < 10) errors.add(error.exception.runtimeType.toString());
+  };
+  await windowManager.ensureInitialized();
+  const wide = Size(1480, 940);
+  await windowManager.setSize(wide);
+  SharedPreferences.setMockInitialValues({});
+  final data = DemoConnection();
+  await data.seedMedia();
+  final container = await createDemoContainer(
+    data,
+    preferences: await loadAppearancePreferences(),
+  );
+  final timed = <List<int>>[];
+  final marks = <String, int>{};
+  final rss = <List<int>>[];
+  final details = <String, dynamic>{};
+  final watch = Stopwatch()..start();
+  final align = <List<int>>[],
+      sizes = <List<int>>[],
+      sample = <Map<String, dynamic>>[];
+  final view = binding.platformDispatcher.views.first;
+  final observer = MetricsObserver(view);
+  binding.addObserver(observer);
+  var tracing = false, includeFrames = true;
+  void syncClocks() {
+    final start = Timeline.now;
+    final qpc = markNative(-6);
+    align.add([start, qpc, Timeline.now]);
+  }
+
+  Future<void> readMemory(int index, {bool gc = false}) async {
+    if (!tracking) return;
+    final a = await vm.read(gc: gc);
+    final image = PaintingBinding.instance.imageCache;
+    final files = container.read(fileCacheProvider);
+    final playback = container.read(mediaPlaybackProvider);
+    markNative(index);
+    sample.add({
+      'index': index,
+      'timeMs': watch.elapsedMilliseconds,
+      'images': image.currentSize,
+      'imageBytes': image.currentSizeBytes,
+      'imagesLive': image.liveImageCount,
+      'imagesPending': image.pendingImageCount,
+      'fileCount': files.length,
+      'fileBytes': files.values.fold<int>(0, (n, b) => n + b.length),
+      'mediaPhase': playback.phase.name,
+      'videoController': playback.videoController != null,
+      'rss': ProcessInfo.currentRss,
+      ...a,
+    });
+  }
+
+  void mark(String phase) {
+    marks[phase] = Timeline.now;
+    stderr.writeln('phase $phase ${ProcessInfo.currentRss}');
+  }
+
+  binding.addTimingsCallback((batch) {
+    if (!includeFrames) return;
+    for (final t in batch) {
+      timed.add([
+        t.timestampInMicroseconds(ui.FramePhase.buildStart),
+        t.buildDuration.inMicroseconds,
+        t.rasterDuration.inMicroseconds,
+        t.totalSpan.inMicroseconds,
+      ]);
+    }
+  });
+  final key = GlobalKey();
+  runApp(
+    UncontrolledProviderScope(
+      container: container,
+      child: KeyedSubtree(
+        key: key,
+        child: const Instrumentation(
+          child: GrchatApp(enableDesktopIntegrations: false),
+        ),
+      ),
+    ),
+  );
+  await binding.waitUntilFirstFrameRasterized;
+  final cold = DateTime.now().millisecondsSinceEpoch - start;
+  Future<void> wait(int ms) => Future.delayed(Duration(milliseconds: ms));
+  void dump() {
+    out.writeAsStringSync(
+      jsonEncode({
+        'coldMs': cold,
+        'hz': view.display.refreshRate,
+        'dpr': view.devicePixelRatio,
+        'frames': timed,
+        'marks': marks,
+        'rss': rss,
+        'fixture': 'local-synthetic',
+        'cycles': cycles,
+        'errors': errors,
+        'details': details,
+        'etwRequested': diagnostic,
+        'qpc': align,
+        'layout': layout,
+        'paint': paintSamples,
+        'metrics': observer.events,
+        'sizeCalls': sizes,
+        'memory': sample,
+      }),
+    );
+  }
+
+  await wait(800);
+
+  final app = container.read(homeStateProvider.notifier);
+  Future<void> open(String name, int ms) async {
+    await app.openByKey(name);
+    await wait(ms);
+    final state = container.read(homeStateProvider);
+    if (state.scope?.key != name) throw StateError('failed to open $name');
+    details[name] = state.messages.length;
+  }
+
+  Future<void> scroll(String name) async {
+    ScrollPosition? pos;
+    void scan(Element e) {
+      if (e is StatefulElement && e.state is ScrollableState) {
+        final s = (e.state as ScrollableState).position;
+        if (s.hasContentDimensions &&
+            s.axis == Axis.vertical &&
+            s.maxScrollExtent - s.minScrollExtent >
+                (pos == null ? 0 : pos!.maxScrollExtent - pos!.minScrollExtent))
+          pos = s;
+      }
+      e.visitChildren(scan);
+    }
+
+    scan(key.currentContext! as Element);
+    final p = pos!;
+    if (name == 'history') {
+      p.pointerScroll(p.extentBefore > p.extentAfter ? -900 : 900);
+      await wait(350);
+    }
+    final end = p.maxScrollExtent;
+    final begin = p.minScrollExtent;
+    details['$name extent'] = end - begin;
+    final start = p.pixels;
+    final dest = (start + (start > (begin + end) / 2 ? -16000 : 16000)).clamp(
+      begin,
+      end,
+    );
+    mark(name);
+    if (name == 'history') {
+      for (var i = 0; i < 80; i++) {
+        p.pointerScroll((dest - start) / 80);
+        await wait(16);
+      }
+    } else {
+      await p.animateTo(
+        dest,
+        duration: const Duration(milliseconds: 1650),
+        curve: Curves.linear,
+      );
+    }
+    details['$name distance'] = (p.pixels - start).abs();
+    if (name == 'history') {
+      for (var i = 0; i < 80; i++) {
+        p.pointerScroll((start - dest) / 80);
+        await wait(16);
+      }
+    } else {
+      await p.animateTo(
+        start,
+        duration: const Duration(milliseconds: 1650),
+        curve: Curves.linear,
+      );
+    }
+    await wait(150);
+  }
+
+  try {
+    syncClocks();
+    markNative(9000);
+    if (cycles == 0) {
+      markNative(-5);
+      dump();
+      exit(0);
+    }
+    mark('switch');
+    for (int i = 0; i < 5; i++) {
+      await open('d:lena', 325);
+      await open('c:journal', 325);
+      await open('c:main', 325);
+    }
+    if (diagnostic) {
+      tracing = true;
+      markNative(-2);
+    }
+    markNative(9001);
+    markNative(-3);
+    measuring = true;
+    syncClocks();
+    mark('resize');
+    final widths = <double>[];
+    for (int i = 0; i < 96; i++) {
+      final d = (24 - (i % 48 - 24).abs());
+      final startSize = Timeline.now;
+      await windowManager.setSize(Size(1480 - d * 32, 940 - d * 8));
+      sizes.add([startSize, Timeline.now, 1480 - d * 32, 940 - d * 8]);
+      await wait(27);
+      widths.add(view.physicalSize.width / view.devicePixelRatio);
+    }
+    details['nativeWidths'] = widths.toSet().length;
+    await windowManager.setSize(wide);
+    await wait(480);
+    mark('seed');
+    syncClocks();
+    measuring = false;
+    markNative(9002);
+    markNative(-4);
+    tracing = false;
+    details['size'] = [view.physicalSize.width, view.physicalSize.height];
+    if (cycles < 0) {
+      if (markNative(-5) != 1) errors.add('native');
+      dump();
+      exit(errors.isEmpty ? 0 : 1);
+    }
+    data.extendPublicationFixture();
+    data.seedHistoryPerf(single: cycles == 1);
+    mark('historyLoad');
+    await open('c:routes', 550);
+    for (int i = 1; i < (cycles == 1 ? 100 : 20); i++) {
+      if (await app.loadOlder() != 50) throw StateError('page $i');
+      await wait(60);
+    }
+    await wait(500);
+    details['c:routes'] = container.read(homeStateProvider).messages.length;
+    await scroll('history');
+    mark('mediaLoad');
+    await open('c:journal', 550);
+    await scroll('media');
+    mark('soak');
+    if (tracking) includeFrames = false;
+    markNative(9003);
+    await readMemory(0);
+    if (tracking) await readMemory(9900, gc: true);
+    for (int i = 0; i < cycles; i++) {
+      await open('d:lena', 340);
+      await open('c:journal', 340);
+      await open('c:main', 340);
+      rss.add([watch.elapsedMilliseconds, ProcessInfo.currentRss]);
+      if ((i + 1) % 20 == 0) {
+        await readMemory(i + 1);
+        if (tracking) dump();
+      }
+    }
+    mark('idle');
+    await wait(1400);
+    await readMemory(9901);
+    if (tracking) {
+      await readMemory(9902, gc: true);
+      await wait(3000);
+      await readMemory(9903);
+      await wait(5000);
+      await readMemory(9904);
+    }
+    syncClocks();
+  } catch (e) {
+    errors.add('failure ${e.runtimeType}');
+  } finally {
+    if (tracing) markNative(-4);
+    if (markNative(-5) != 1) errors.add('native');
+    vm.client.close(force: true);
+    dump();
+  }
+  exit(errors.isEmpty ? 0 : 1);
+}

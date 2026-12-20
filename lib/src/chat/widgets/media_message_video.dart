@@ -14,6 +14,7 @@ import '../../app/theme.dart';
 import '../../media/media_playback.dart';
 import '../../media/video_note_previews.dart';
 import '../models.dart';
+import 'media_thumbnail.dart';
 
 /// Attaches a circular viewport to the existing decoder. Resizing keeps the
 /// same controller, playback cursor and volume.
@@ -242,8 +243,8 @@ class _VideoNoteMessageBubbleState
     );
     final Widget poster = thumbnail == null
         ? placeholder
-        : Image.memory(
-            thumbnail.jpeg,
+        : Image(
+            image: VideoThumbnailImage(thumbnail),
             key: const ValueKey('video-note-thumbnail'),
             fit: BoxFit.cover,
             excludeFromSemantics: true,
