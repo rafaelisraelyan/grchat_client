@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 
 import '../call/call_diagnostics.dart';
+import 'request_budget.dart';
 import 'server_sign.dart';
 
 /// Transport state for the UI banner.
@@ -105,6 +106,10 @@ class GrchatConnection {
   Socket? _socket;
   StreamSubscription<String>? _sub;
   final _pending = <String, _PendingReq>{};
+  // A timed-out reply can still arrive on this socket. Reuse an explicit
+  // id only after that reply was discarded or the socket was replaced.
+  final _expired = <String>{};
+  final _requests = RequestBudget();
   final _pushes = StreamController<Map<String, dynamic>>.broadcast();
   final _statusCtl = StreamController<ConnStatus>.broadcast();
   Timer? _keepalive;
@@ -142,6 +147,32 @@ class GrchatConnection {
   /// for diagnostics and for the resume flow, which must not act on a socket
   /// that has already been retired.
   int get socketGeneration => isOpen ? _socketGen : 0;
+
+  int? _featuresGeneration;
+  Map<String, dynamic>? _features;
+
+  /// Capabilities describe a server connection, never account access. Keep
+  /// actual liveness/confirmation probes on request('ping') and never cache
+  /// failures, signatures or request identifiers. Demo transports without a
+  /// socket generation continue to supply their own response for every probe.
+  Future<Map<String, dynamic>> serverFeatures() async {
+    final generation = socketGeneration;
+    if (generation == 0) return request('ping');
+    final cached = _features;
+    if (_featuresGeneration == generation && cached != null) return cached;
+    final reply = await request('ping');
+    if (socketGeneration != generation) {
+      throw StateError('connection changed during capability check');
+    }
+    if (reply['type'] != 'pong') return reply;
+    _featuresGeneration = generation;
+    return _features = Map.unmodifiable({
+      'type': 'pong',
+      for (final entry in reply.entries)
+        if (entry.key.endsWith('_v') && entry.value is int)
+          entry.key: entry.value,
+    });
+  }
 
   /// First attempt is awaited and its failure is rethrown (certificate or
   /// handshake problems must reach the UI). Retries continue in background.
@@ -206,10 +237,12 @@ class GrchatConnection {
           onError: (_) => _onDone(sock),
         );
     _keepalive?.cancel();
-    _keepalive = Timer.periodic(const Duration(seconds: 45), (_) {
-      final s = _socket;
-      if (s != null) {
-        _send(s, {'v': 1, 'type': 'ping', 'req_id': '__ka${_seq++}'});
+    _keepalive = Timer.periodic(const Duration(seconds: 45), (_) async {
+      if (!identical(sock, _socket)) return;
+      try {
+        await request('ping', reqId: '__ka${_seq++}');
+      } catch (_) {
+        // Socket teardown owns recovery. Never replay a keepalive on a new one.
       }
     });
     _lastConnectError = null;
@@ -255,6 +288,28 @@ class GrchatConnection {
     String? reqId,
     Map<String, dynamic> fields = const {},
   }) {
+    if (_socket == null) {
+      return Future.error(
+        NotConnectedException('cannot send "$type": no live connection'),
+      );
+    }
+    if (reqId != null &&
+        (_pending.containsKey(reqId) || _expired.contains(reqId))) {
+      return Future.error(StateError('request id is still in use'));
+    }
+    return _requests.request(
+      type,
+      reqId: reqId,
+      fields: fields,
+      send: _requestWire,
+    );
+  }
+
+  Future<Map<String, dynamic>> _requestWire(
+    String type, {
+    String? reqId,
+    required Map<String, dynamic> fields,
+  }) {
     final sock = _socket;
     if (sock == null) {
       // Fail fast: an unsent request must not masquerade as a slow server.
@@ -262,10 +317,10 @@ class GrchatConnection {
         NotConnectedException('cannot send "$type": no live connection'),
       );
     }
-    final id = reqId ?? 'r${_seq++}';
+    final id = reqId ?? _nextId();
     final msg = <String, dynamic>{'v': 1, 'type': type, 'req_id': id}
       ..addAll(fields);
-    if (_pending.containsKey(id)) {
+    if (_pending.containsKey(id) || _expired.contains(id)) {
       return Future.error(StateError('request already pending: $id'));
     }
     final c = Completer<Map<String, dynamic>>();
@@ -282,10 +337,26 @@ class GrchatConnection {
     return c.future.timeout(
       const Duration(seconds: 15),
       onTimeout: () {
-        if (identical(_pending[id], pending)) _pending.remove(id);
+        if (identical(_pending[id], pending)) {
+          _pending.remove(id);
+          _expired.add(id);
+          // Prefer normal reconnect to evicting an ambiguous id.
+          if (_expired.length >= 512) _onDone(sock);
+        }
         throw TimeoutException('no response for $id');
       },
     );
+  }
+
+  String _nextId() {
+    while (true) {
+      final id = 'r${_seq++}';
+      if (!_pending.containsKey(id) &&
+          !_expired.contains(id) &&
+          !_requests.hasExplicitId(id)) {
+        return id;
+      }
+    }
   }
 
   bool _send(Socket sock, Map<String, dynamic> msg) {
@@ -345,17 +416,17 @@ class GrchatConnection {
       } catch (_) {
         return;
       }
-      final id = msg['req_id']?.toString();
-      final waiter = id == null ? null : _pending.remove(id);
-      if (waiter != null && !waiter.completer.isCompleted) {
-        // Only complete a request that belongs to THIS generation; a late
-        // answer from a retired socket must not satisfy a newer request.
-        if (waiter.gen == gen) {
-          waiter.completer.complete(msg);
-        }
-      } else {
-        _pushes.add(msg);
+      if (msg.containsKey('req_id')) {
+        final id = msg['req_id'];
+        if (id is! String || _expired.remove(id)) return;
+        final waiter = _pending[id];
+        if (waiter == null || waiter.gen != gen) return;
+        _pending.remove(id);
+        waiter.completer.complete(msg);
+        return;
       }
+      _requests.invalidateReads();
+      _pushes.add(msg);
     } catch (e) {
       // A decode/verify failure must not stall the ordered chain.
       dlog('envelope dispatch failed - dropped: ${e.runtimeType}');
@@ -381,10 +452,14 @@ class GrchatConnection {
     _socket = null;
     _sub = null;
     _inbound = null;
+    _requests.reset();
+    _featuresGeneration = null;
+    _features = null;
     _keepalive?.cancel();
     _keepalive = null;
     final pending = _pending.values.toList();
     _pending.clear();
+    _expired.clear();
     for (final request in pending) {
       request.completer.completeError(StateError('connection closed'));
     }
