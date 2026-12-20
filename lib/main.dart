@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:window_manager/window_manager.dart';
 
@@ -27,6 +28,16 @@ Future<void> main() async {
   if (isDesktop) {
     try {
       await windowManager.ensureInitialized();
+      if (Platform.isWindows && !isolatedStartupCheck) {
+        try {
+          const window = MethodChannel('grchat/window');
+          await window.invokeMethod<bool>('restorePlacement');
+        } on MissingPluginException {
+          // Older Windows runners use their default placement.
+        } on PlatformException {
+          // Placement failure must not disable the tray or title.
+        }
+      }
       await windowManager.setPreventClose(!isolatedStartupCheck);
       await windowManager.setTitle('GRChat');
     } catch (_) {}
