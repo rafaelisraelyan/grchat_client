@@ -97,8 +97,19 @@ using System.Windows.Forms;
 public static class BetaBuild {
   [STAThread] public static void Main() {
     using (var window = new Form { Text = "GRChat Update Fixture" })
-    using (var timer = new Timer { Interval = 6000 }) {
-      timer.Tick += (sender, args) => window.Close();
+    using (var timer = new Timer { Interval = 100 }) {
+      var root = System.IO.Directory.GetParent(Application.StartupPath).FullName;
+      var busy = System.IO.Path.Combine(root, "fixture.busy");
+      var start = DateTime.UtcNow;
+      window.FormClosing += (sender, args) => {
+        if (System.IO.File.Exists(busy)) {
+          System.IO.File.WriteAllText(System.IO.Path.Combine(root, "unexpected-close"), "closed");
+        }
+      };
+      timer.Tick += (sender, args) => {
+        var elapsed = (DateTime.UtcNow - start).TotalSeconds;
+        if (elapsed > 30 || (elapsed > 6 && !System.IO.File.Exists(busy))) window.Close();
+      };
       timer.Start();
       Application.Run(window);
     }
@@ -315,6 +326,8 @@ Compress-Archive -Path (Join-Path $new '*') -DestinationPath (Join-Path $Root 's
           .writeAsString('synthetic profile');
       final beta = await updater('beta');
       await runCheck(beta, ['-StageOnly'], 0);
+      final busy = await File(path('fixture.busy'))
+          .writeAsString('active call');
       await runCheck(beta, [], 0);
       expect(
         File(path('$install.grchat-backup-beta\\old.marker')).existsSync(),
@@ -330,7 +343,26 @@ Compress-Archive -Path (Join-Path $new '*') -DestinationPath (Join-Path $Root 's
         installed: '2.0.0-beta.2+2',
       );
       await runCheck(stable, ['-StageOnly'], 0);
+      try {
+        final held = await runCheck(stable, [], 1);
+        expect(
+          held,
+          contains('Another instance is still using the installation'),
+        );
+        expect(File(path('unexpected-close')).existsSync(), isFalse);
+        expect(
+          Directory(path('$install.grchat-backup-stable')).existsSync(),
+          isFalse,
+        );
+        expect(
+          File(path('$install.grchat-stage-stable\\$exe')).existsSync(),
+          isTrue,
+        );
+      } finally {
+        await busy.delete();
+      }
       await runCheck(stable, [], 0);
+      expect(File(path('unexpected-close')).existsSync(), isFalse);
       expect(
         File(path('stable\\apply.log')).readAsStringSync(),
         contains('OK retained previous version'),

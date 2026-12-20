@@ -310,6 +310,16 @@ void main() {
       expect(s, contains('Wait-Process -Id \$pid0'));
       expect(s, contains('Get-InstallProcesses'));
       expect(s, contains('CloseMainWindow'));
+      expect(s, isNot(contains(r'$process.CloseMainWindow()')));
+      expect(s, contains(r'$started.CloseMainWindow()'));
+      expect(s, contains('while (Get-InstallProcesses)'));
+      expect(s, contains(r'$drain.ElapsedMilliseconds -ge 5000'));
+      final afterWait = s.substring(
+        s.indexOf('while (Get-InstallProcesses)'),
+        s.indexOf(r'[IO.Directory]::Move($install, $backup)'),
+      );
+      expect(afterWait, contains(r'Assert-OriginalVersion $entry'));
+      expect(afterWait, contains(r'$authorizedFiles -cne (Get-StageDigests)'));
       expect(s, contains('Assert-StagedBundle'));
       expect(s, contains('Restore-Backup'));
       expect(s, contains(r'[IO.Directory]::Move($install, $backup)'));

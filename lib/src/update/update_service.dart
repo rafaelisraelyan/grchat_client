@@ -722,18 +722,31 @@ try {
   }
   Assert-StagedBundle
   Assert-OriginalVersion $entry
-  if ([IO.File]::ReadAllText($stageManifest) -cne (Get-StageDigests)) {
+  $authorizedFiles = [IO.File]::ReadAllText($stageManifest)
+  if ($authorizedFiles -cne (Get-StageDigests)) {
     throw 'Staged files changed before activation'
   }
   try { Wait-Process -Id $pid0 -Timeout 20 -ErrorAction Stop }
   catch {
     if (Get-Process -Id $pid0 -ErrorAction SilentlyContinue) { throw 'Application is still running' }
   }
-  foreach ($process in (Get-InstallProcesses)) {
-    if (!$process.CloseMainWindow() -or !$process.WaitForExit(5000)) {
+  # A separate instance may have an active call, recording or upload. Give
+  # instances already exiting a bounded grace period, without asking any
+  # other window to close. Recheck the installation path before the swap.
+  $drain = [Diagnostics.Stopwatch]::StartNew()
+  while (Get-InstallProcesses) {
+    if ($drain.ElapsedMilliseconds -ge 5000) {
       throw 'Another instance is still using the installation'
     }
+    Start-Sleep -Milliseconds 100
   }
+  # Repeat both checks after waiting, against the snapshot held in memory.
+  Assert-OriginalVersion $entry
+  Assert-StagedBundle
+  if ($authorizedFiles -cne (Get-StageDigests)) {
+    throw 'Staged files changed while waiting for the application'
+  }
+  if (Get-InstallProcesses) { throw 'Another instance is still using the installation' }
   $started = $null
   try {
     [IO.Directory]::Move($install, $backup)
