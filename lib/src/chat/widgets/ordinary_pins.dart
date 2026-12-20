@@ -49,6 +49,7 @@ final ordinaryPinsProvider = FutureProvider.autoDispose
           case 'member_removed':
           case 'member_muted':
           case 'member_unmuted':
+          case 'forward_privacy_changed':
           case 'social_changed':
             ref.invalidateSelf();
         }

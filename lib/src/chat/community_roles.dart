@@ -60,7 +60,7 @@ class CommunityRoleRepository {
   final Session _session;
 
   Future<bool> supported() async {
-    final response = await _connection.request('ping');
+    final response = await _connection.serverFeatures();
     return response['type'] == 'pong' && response['community_roles_v'] == 1;
   }
 

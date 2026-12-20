@@ -9,6 +9,7 @@ class _DemoAccountState {
     'allow_social': true,
     'share_activity': false,
     'show_presence': true,
+    'forward_visibility': 'nobody',
   };
   final sessions = <String, DateTime>{
     'atlas2-synthetic': DateTime.now().toUtc().subtract(
@@ -117,7 +118,24 @@ extension _DemoAccount on DemoConnection {
         if (!profileAvatars.containsKey(fields['avatar'])) {
           return {'type': 'error', 'code': 'BAD_AVATAR'};
         }
+        final visibility = fields['forward_visibility'];
+        if (visibility != null &&
+            !const {'everyone', 'friends', 'nobody'}.contains(visibility)) {
+          return {'type': 'error', 'code': 'BAD_REQUEST'};
+        }
+        if (visibility != null &&
+            visibility != account.profile['forward_visibility']) {
+          if (visibility != 'everyone') {
+            for (final m in _messages.values.expand((items) => items)) {
+              if (m['forward_origin']?['author_id'] == DemoConnection.selfId) {
+                m.remove('forward_origin');
+              }
+            }
+          }
+          _events.add({'type': 'forward_privacy_changed'});
+        }
         account.profile.addAll({
+          'forward_visibility': ?visibility,
           'display_name': name,
           'avatar': fields['avatar'],
           for (final field in [

@@ -81,10 +81,11 @@ void main() {
       origin: source.id,
     );
     final copy = (await chat.historyChannel('main')).last;
-    expect(copy.action.origin?.type, 'dm');
+    expect(copy.action.origin, isNull);
     final context = await chat.messageContext(copy.id, channelId: 'main');
     final file = context.last.attachments.single;
     expect(file.filename, 'map.txt');
+    expect(file.fileId, isNot(source.attachments.single.fileId));
     expect(await files.download(file.fileId), bytes);
     final feed = await chat.messageContext('post1', channelId: 'journal');
     expect(feed.first.isPost, isTrue);
@@ -201,7 +202,18 @@ void main() {
     expect(await pins(), isEmpty);
   });
 
-  test('forward keeps a copy and a navigable source while available', () async {
+  test('forward keeps a copy and only the permitted author profile', () async {
+    final auth = AuthRepository(demo);
+    session = await auth.login(login: 'demo', password: 'atlas');
+    chat = ChatRepository(demo, session);
+    await auth.accountRequest('account_set', {
+      'display_name': 'Мира',
+      'avatar': '',
+      'allow_social': true,
+      'share_activity': false,
+      'show_presence': true,
+      'forward_visibility': 'everyone',
+    });
     await chat.messageAction(
       'message_forward',
       dmId: 'lena',
@@ -212,10 +224,17 @@ void main() {
     expect(copy.action.forwarded, isTrue);
     final origin = copy.action.origin!;
     expect(origin.author, DemoConnection.selfName);
-    expect(origin.type, 'room');
-    expect(origin.channelId, 'main');
-    final context = await chat.messageContext(origin.id, channelId: 'main');
-    expect(context.last.text, copy.text);
+    expect(origin.authorId, DemoConnection.selfId);
+    final profile = await chat.forwardProfile('d:lena', copy.id);
+    expect(profile?.author, DemoConnection.selfName);
+    await expectLater(
+      chat.forwardProfile('d:team', copy.id),
+      throwsA(isA<GrchatException>()),
+    );
+    expect(
+      (await chat.messageContext('camp3', channelId: 'main')).last.text,
+      copy.text,
+    );
     await chat.deleteMessage('camp3');
     final orphan = (await chat.historyDm('lena')).last;
     expect(orphan.text, copy.text);
@@ -228,8 +247,12 @@ void main() {
       origin: 'team1',
     );
     final group = (await chat.historyChannel('routes')).last.action.origin!;
-    expect(group.type, 'group');
-    expect(group.dmId, 'team');
+    expect(
+      group.authorId,
+      (await chat.historyDm('team'))
+          .firstWhere((m) => m.id == 'team1')
+          .authorId,
+    );
   });
 
   test('context, replies and read marks reject a different thread', () async {

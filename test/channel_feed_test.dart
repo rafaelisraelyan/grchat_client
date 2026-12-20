@@ -2,7 +2,9 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:grchat_client/src/app/theme.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:grchat_client/src/chat/home_state.dart';
 import 'package:grchat_client/src/chat/models.dart';
 import 'package:grchat_client/src/chat/widgets/channel_feed.dart';
 
@@ -19,10 +21,15 @@ Message _post({String? editedAt}) => Message(
 
 Future<void> _pump(WidgetTester t, Message m, bool canModerate) async {
   await t.pumpWidget(
-    MaterialApp(
-      theme: grchatDark,
-      home: Scaffold(
-        body: PostCard(message: m, canModerate: canModerate),
+    ProviderScope(
+      overrides: [
+        messageFeaturesProvider.overrideWith((ref) async => const <String>{}),
+      ],
+      child: MaterialApp(
+        theme: grchatDark,
+        home: Scaffold(
+          body: PostCard(message: m, canModerate: canModerate),
+        ),
       ),
     ),
   );

@@ -188,7 +188,7 @@ final discoveryCapabilitiesProvider =
           status != null && status != ConnStatus.connected) {
         return (social: false, search: false);
       }
-      final pong = await ref.watch(connectionProvider).request('ping');
+      final pong = await ref.watch(connectionProvider).serverFeatures();
       return (
         social: pong['type'] == 'pong' && pong['social_v'] == 1,
         search: pong['type'] == 'pong' && pong['content_search_v'] == 1,

@@ -233,6 +233,9 @@ void main() {
       Finder key(String value) => find.byKey(ValueKey(value));
       Future<void> tap(Finder f) async {
         await t.ensureVisible(f);
+        // Recompute global coordinates after moving the settings viewport.
+        await t.pumpAndSettle();
+        expect(f.hitTestable(), findsOneWidget);
         await t.tap(f);
         await t.pumpAndSettle();
       }
@@ -251,7 +254,13 @@ void main() {
       await t.pumpAndSettle();
       await tap(key('account.tab.privacy'));
       await tap(key('privacy.allow_social'));
+      expect(key('privacy.forward.sample'), findsOneWidget);
+      await tap(key('privacy.forward.friends'));
       await tap(key('privacy.save'));
+      expect(
+        (await auth.accountRequest('account_get'))['forward_visibility'],
+        'friends',
+      );
       expect(
         (await auth.accountRequest('account_get'))['display_name'],
         'Мира',
@@ -267,6 +276,7 @@ void main() {
       expect(find.byTooltip('Завершить сеанс'), findsNothing);
       final profile = await auth.accountRequest('account_get');
       expect(profile['allow_social'], false);
+      expect(profile['forward_visibility'], 'friends');
       expect(profile['display_name'], 'Мира Т.');
       expect(t.takeException(), isNull);
       await t.pumpWidget(const SizedBox.shrink());

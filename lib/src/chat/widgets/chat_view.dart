@@ -56,6 +56,8 @@ import 'package:window_manager/window_manager.dart';
 
 import 'channel_feed.dart';
 import 'dialogs.dart';
+import 'forward_composer.dart';
+import 'saved_messages.dart';
 
 final _secureLocalStateProvider = FutureProvider.autoDispose
     .family<bool, (String, String, String)>((ref, scope) {
@@ -73,10 +75,12 @@ class ChatView extends ConsumerStatefulWidget {
     super.key,
     required this.onToggleMembers,
     required this.onInvite,
+    this.short = false,
   });
 
   final VoidCallback onToggleMembers;
   final VoidCallback onInvite;
+  final bool short;
 
   @override
   ConsumerState<ChatView> createState() => ChatViewState();
@@ -280,7 +284,7 @@ class ChatViewState extends ConsumerState<ChatView>
       }
     }
 
-    if (position.pixels > 200) return;
+    if (position.extentBefore > 200) return;
     if (data.loadingOlder || !data.hasMore || data.messages.isEmpty) return;
     final home = ref.read(homeStateProvider.notifier);
     if (key != null) {
@@ -393,12 +397,15 @@ class ChatViewState extends ConsumerState<ChatView>
       final messages = ref.read(homeStateProvider).messages;
       final index = messages.indexWhere((m) => m.id == id);
       if (index < 0) {
+        if (ref.read(homeStateProvider).error == HomeState.historyFrameError) {
+          return;
+        }
         Toast.show(context, 'Не удалось найти сообщение в переписке.');
         return;
       }
       // Lazy groups can have very different heights. Estimate the first
       // movement by index, then narrow the interval using laid-out rows.
-      var low = 0.0;
+      var low = double.negativeInfinity;
       var high = double.infinity;
       for (var step = 0; step < 24; step++) {
         await WidgetsBinding.instance.endOfFrame;
@@ -430,12 +437,19 @@ class ChatViewState extends ConsumerState<ChatView>
               low = position.pixels;
             }
           }
+          // Both ends are estimates until laid out. Never freeze a provisional
+          // minScrollExtent as a proven bound while seeking an older page.
+          final lower = low.isFinite ? low : position.minScrollExtent;
           final limit = high.isFinite ? high : position.maxScrollExtent;
-          final estimated = position.maxScrollExtent * index / messages.length;
+          final estimated =
+              position.minScrollExtent +
+              (position.maxScrollExtent - position.minScrollExtent) *
+                  index /
+                  messages.length;
           offset =
-              (step == 0 && estimated > low && estimated < limit
+              (step == 0 && estimated > lower && estimated < limit
                       ? estimated
-                      : (low + limit) / 2)
+                      : (lower + limit) / 2)
                   .clamp(position.minScrollExtent, position.maxScrollExtent);
         }
         if (step < 2 && !MediaQuery.disableAnimationsOf(context)) {
@@ -501,6 +515,10 @@ class ChatViewState extends ConsumerState<ChatView>
   }
 
   void _watchHistory(HomeData? before, HomeData after) {
+    if (after.error == HomeState.historyFrameError &&
+        before?.error != after.error) {
+      Toast.error(context, HomeState.historyFrameError);
+    }
     final scope = after.scope;
     final changedScope = before?.scope?.key != scope?.key;
     if (changedScope) {
@@ -1006,7 +1024,9 @@ class ChatViewState extends ConsumerState<ChatView>
           child: Row(
             children: [
               if (scope != null) ...[
-                if (scope is DmScope)
+                if (isSavedScope(scope))
+                  _DestinationIcon(icon: Icons.bookmark_rounded)
+                else if (scope is DmScope)
                   Avatar(scope.title, radius: 17)
                 else
                   _DestinationIcon(icon: Icons.tag_rounded),
@@ -1030,7 +1050,12 @@ class ChatViewState extends ConsumerState<ChatView>
                         letterSpacing: -.4,
                       ),
                     ),
-                    if (scope is DmScope && !scope.thread.isGroup)
+                    if (scope is DmScope && scope.thread.isSaved)
+                      Text(
+                        'Личное пространство',
+                        style: TextStyle(fontSize: 12, color: colors.textMuted),
+                      )
+                    else if (scope is DmScope && !scope.thread.isGroup)
                       _DmHeaderStatus(scope: scope),
                     if (scope is ChannelScope && scope.community != null)
                       Text(
@@ -1067,7 +1092,7 @@ class ChatViewState extends ConsumerState<ChatView>
                   onPressed: widget.onInvite,
                 ).labelOnly,
               ],
-              if (scope is DmScope) ...[
+              if (scope is DmScope && !scope.thread.isSaved) ...[
                 if (!scope.thread.isGroup) _secureAction(scope),
                 IconButton(
                   tooltip: 'Позвонить',
@@ -1081,13 +1106,14 @@ class ChatViewState extends ConsumerState<ChatView>
                 ).labelOnly,
               ],
               if (scope != null &&
+                  !isSavedScope(scope) &&
                   ref
                           .watch(messageFeaturesProvider)
                           .value
                           ?.contains('notifications_v') ==
                       true)
                 _notificationMenu(scope),
-              if (scope != null)
+              if (scope != null && !isSavedScope(scope))
                 IconButton(
                   tooltip: scope is DmScope && !scope.thread.isGroup
                       ? 'Профиль'
@@ -1107,6 +1133,20 @@ class ChatViewState extends ConsumerState<ChatView>
                 ? const Center(child: CircularProgressIndicator())
                 : data.scope == null
                 ? const Center(child: Text('Выберите диалог или канал'))
+                : isSavedScope(scope)
+                ? SavedHistory(
+                    key: ValueKey(scope!.key),
+                    data: data,
+                    history: data.messages.isEmpty
+                        ? Center(
+                            child: Text(
+                              'Сохраните сообщение или напишите заметку',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(color: colors.textSecondary),
+                            ),
+                          )
+                        : _messageHistory(context, data),
+                  )
                 : data.messages.isEmpty
                 ? EmptyChat(
                     scope: data.scope!,
@@ -1156,19 +1196,23 @@ class ChatViewState extends ConsumerState<ChatView>
                       ],
                     ),
                   ),
-                UnifiedMediaComposer(
-                  readingArea: _readingArea,
-                  key: ValueKey(scope.key),
+                ForwardComposerSlot(
                   scope: scope,
-                  canRecord:
-                      _uploading == null &&
-                      ref.watch(editingMessageProvider) == null &&
-                      ref.watch(replyingMessageProvider) == null,
-                  showRecorder:
-                      ref.watch(editingMessageProvider) == null &&
-                      ref.watch(replyingMessageProvider) == null,
-                  textBuilder: (context, recordActions) =>
-                      _textComposer(context, scope, recordActions),
+                  short: widget.short,
+                  child: UnifiedMediaComposer(
+                    readingArea: _readingArea,
+                    key: ValueKey(scope.key),
+                    scope: scope,
+                    canRecord:
+                        _uploading == null &&
+                        ref.watch(editingMessageProvider) == null &&
+                        ref.watch(replyingMessageProvider) == null,
+                    showRecorder:
+                        ref.watch(editingMessageProvider) == null &&
+                        ref.watch(replyingMessageProvider) == null,
+                    textBuilder: (context, recordActions) =>
+                        _textComposer(context, scope, recordActions),
+                  ),
                 ),
               ],
             ),
@@ -1221,7 +1265,9 @@ class ChatViewState extends ConsumerState<ChatView>
                     minLines: 1,
                     maxLines: 4,
                     decoration: InputDecoration(
-                      hintText: scope is DmScope
+                      hintText: isSavedScope(scope)
+                          ? 'Написать заметку…'
+                          : scope is DmScope
                           ? 'Написать сообщение…'
                           : 'Написать в ${scope.title}…',
                       filled: false,
@@ -2304,38 +2350,42 @@ class ChatViewState extends ConsumerState<ChatView>
       final account = ref.watch(sessionProvider)?.userId;
       final hasTools =
           ref.watch(channelPostToolsSupportedProvider).value == true;
-      return BroadcastComposer(
-        readingArea: _readingArea,
-        key: ValueKey((account, ch.id)),
+      return ForwardComposerSlot(
         scope: scope,
-        accountId: account,
-        onPublish: (text, attachment) =>
-            _publishBroadcast(scope, account, text, attachment),
-        onQuietFiles: (text, attachment) =>
-            _publishBroadcast(scope, account, text, attachment, silent: true),
-        onScheduleFiles:
-            hasTools &&
-                ref
-                        .watch(messageFeaturesProvider)
-                        .value
-                        ?.contains('schedule_files_v') ==
-                    true
-            ? (text, file, silent) =>
-                  _schedulePost(scope, text, silent: silent, attachment: file)
-            : null,
-        onQuietSchedule: hasTools
-            ? (text) => _schedulePost(scope, text, silent: true)
-            : null,
-        onSchedule: hasTools ? (text) => _schedulePost(scope, text) : null,
-        onQueue: hasTools
-            ? () => showDialog<void>(
-                context: context,
-                builder: (context) => PublicationQueueDialog(
-                  channelId: ch.id,
-                  canManage: ch.canManageRoles,
-                ),
-              )
-            : null,
+        short: widget.short,
+        child: BroadcastComposer(
+          readingArea: _readingArea,
+          key: ValueKey((account, ch.id)),
+          scope: scope,
+          accountId: account,
+          onPublish: (text, attachment) =>
+              _publishBroadcast(scope, account, text, attachment),
+          onQuietFiles: (text, attachment) =>
+              _publishBroadcast(scope, account, text, attachment, silent: true),
+          onScheduleFiles:
+              hasTools &&
+                  ref
+                          .watch(messageFeaturesProvider)
+                          .value
+                          ?.contains('schedule_files_v') ==
+                      true
+              ? (text, file, silent) =>
+                    _schedulePost(scope, text, silent: silent, attachment: file)
+              : null,
+          onQuietSchedule: hasTools
+              ? (text) => _schedulePost(scope, text, silent: true)
+              : null,
+          onSchedule: hasTools ? (text) => _schedulePost(scope, text) : null,
+          onQueue: hasTools
+              ? () => showDialog<void>(
+                  context: context,
+                  builder: (context) => PublicationQueueDialog(
+                    channelId: ch.id,
+                    canManage: ch.canManageRoles,
+                  ),
+                )
+              : null,
+        ),
       );
     }
     if (ch.role.isNotEmpty && ch.role != 'owner') {

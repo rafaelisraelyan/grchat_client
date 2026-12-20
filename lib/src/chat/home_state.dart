@@ -15,6 +15,7 @@ import '../voice/voice_state.dart';
 import 'chat_repository.dart';
 import 'community_roster.dart';
 import 'file_api.dart';
+import 'forward_access.dart';
 import 'models.dart';
 import 'pending_operations.dart';
 import '../transport/client_request_id.dart';
@@ -311,7 +312,7 @@ final messageFeaturesProvider = FutureProvider<Set<String>>((ref) async {
   try {
     ref.watch(connStatusProvider);
     if (session == null || !connection.isOpen) return const {};
-    final result = await connection.request('ping');
+    final result = await connection.serverFeatures();
     if (result['type'] != 'pong') throw StateError('Expected pong');
     return {
       for (final key in result.keys)
@@ -388,6 +389,11 @@ class HomeState extends Notifier<HomeData> {
   int? _preferencesGeneration;
   bool _settingsUnconfirmed = true;
 
+  (int, int) get _forwardRevision => (
+    ref.read(forwardAccessProvider),
+    ref.read(connectionProvider).socketGeneration,
+  );
+
   // Domain pushes are hints. A lost push on a healthy socket must converge too.
   // Never reselect the chat here: that resets history anchors, drafts and edit mode.
   Future<void> checkSnapshots() async {
@@ -400,13 +406,15 @@ class HomeState extends Notifier<HomeData> {
             true) {
       return;
     }
+    final attribution = _forwardRevision;
     final gen = conn.socketGeneration,
         revision = _resyncEpoch,
         epoch = _scopeEpoch;
     bool valid() =>
         _isCurrentAccount(account) &&
         conn.socketGeneration == gen &&
-        revision == _resyncEpoch;
+        revision == _resyncEpoch &&
+        attribution == _forwardRevision;
     _checkingSnapshot = true;
     try {
       final scope = state.scope;
@@ -440,9 +448,9 @@ class HomeState extends Notifier<HomeData> {
         }
         state = state.copyWith(scope: ChannelScope(current, channel));
       } else if (scope is DmScope) {
-        final thread = state.dms
-            .where((d) => d.id == scope.thread.id)
-            .firstOrNull;
+        final thread = scope.thread.isSaved
+            ? scope.thread
+            : state.dms.where((d) => d.id == scope.thread.id).firstOrNull;
         if (thread == null) {
           _clearUnavailableScope(scope);
           return;
@@ -543,13 +551,17 @@ class HomeState extends Notifier<HomeData> {
     Future<List<Message>> Function() fetch,
   ) async {
     while (_isCurrentScope(epoch)) {
+      final revision = _forwardRevision;
       final page = await fetch();
       if (!_isCurrentScope(epoch)) return;
       if (_overflow) {
         _startPage();
         continue;
       }
-      final merged = mergeHistoryPage(page, state.messages);
+      final merged = mergeHistoryPage(
+        revision == _forwardRevision ? page : redactForwards(page),
+        state.messages,
+      );
       final changes = _duringLoad.toList();
       _startPage();
       state = state.copyWith(messages: merged, loading: false);
@@ -563,6 +575,7 @@ class HomeState extends Notifier<HomeData> {
 
   int _accessEpoch = 0;
   int _dmEpoch = 0;
+  Timer? _dmPreviewTimer;
   int _settingsEpoch = 0;
   Timer? _settingsTimer;
   final _preferences = <String, bool>{};
@@ -789,6 +802,13 @@ class HomeState extends Notifier<HomeData> {
   @override
   HomeData build() {
     ref.watch(sessionProvider.select((session) => session?.userId));
+    ref.listen(forwardAccessProvider, (_, _) {
+      if (!ref.mounted) return;
+      final rows = redactForwards(state.messages);
+      if (!identical(rows, state.messages)) {
+        state = state.copyWith(messages: rows);
+      }
+    });
     _scopeEpoch++;
     lastTextScope = null;
     ref.onDispose(() {
@@ -797,6 +817,8 @@ class HomeState extends Notifier<HomeData> {
       _startPage();
       firstUnread.clear();
       _settingsTimer?.cancel();
+      _dmPreviewTimer?.cancel();
+      _dmPreviewTimer = null;
       _snapshotTimer?.cancel();
       _settingsUnconfirmed = true;
       _preferencesGeneration = null;
@@ -1101,7 +1123,9 @@ class HomeState extends Notifier<HomeData> {
           await selectChannel(comms.first, chs.first);
         }
       } else if (scope is DmScope) {
-        final threads = state.dms.where((d) => d.id == scope.thread.id);
+        final threads = scope.thread.isSaved
+            ? [scope.thread]
+            : state.dms.where((d) => d.id == scope.thread.id);
         if (threads.isEmpty) {
           _scopeEpoch++;
           state = state.copyWith(
@@ -1169,7 +1193,7 @@ class HomeState extends Notifier<HomeData> {
       }
     } catch (e) {
       if (_isCurrentScope(epoch)) {
-        state = state.copyWith(loading: false, error: e.toString());
+        state = state.copyWith(loading: false, error: _historyError(e));
       }
     }
   }
@@ -1213,7 +1237,9 @@ class HomeState extends Notifier<HomeData> {
   Future<void> reselectLastText() async {
     final last = lastTextScope;
     if (last is DmScope) {
-      final threads = state.dms.where((d) => d.id == last.thread.id);
+      final threads = last.thread.isSaved
+          ? [last.thread]
+          : state.dms.where((d) => d.id == last.thread.id);
       if (threads.isNotEmpty) {
         await selectDm(threads.first);
       }
@@ -1263,7 +1289,7 @@ class HomeState extends Notifier<HomeData> {
       );
     } catch (e) {
       if (_isCurrentScope(epoch)) {
-        state = state.copyWith(loading: false, error: e.toString());
+        state = state.copyWith(loading: false, error: _historyError(e));
       }
     }
     // 1-1 peer presence, best effort: a missing snapshot leaves the
@@ -1307,6 +1333,33 @@ class HomeState extends Notifier<HomeData> {
     );
   }
 
+  // Move the id index only across immutable prepends. A push, edit, snapshot
+  // or account change supplies a different list and cannot reuse stale ids.
+  // An Expando does not keep a retired history alive.
+  final _pageIds = Expando<Set<String>>();
+
+  static const historyFrameError =
+      'Сервер не смог передать даже уменьшенную страницу истории. '
+      'Объём данных превышает допустимый размер.';
+
+  static String _historyError(Object error) =>
+      error is GrchatException && error.code == 'FRAME_TOO_LARGE'
+      ? historyFrameError
+      : error.toString();
+
+  int _olderLimit(bool textChat) {
+    final messages = state.messages;
+    if (!textChat || messages.length < 100) return 50;
+    final features = ref.read(messageFeaturesProvider).asData?.value;
+    if (features?.contains('history_page_v') != true) return 50;
+    final plain = messages
+        .take(100)
+        .every(
+          (m) => m.kind == 'text' && m.attachments.isEmpty && m.media == null,
+        );
+    return plain ? 100 : 50;
+  }
+
   /// Loads an older page above the current first message.
   /// Returns how many messages were prepended.
   Future<int> loadOlder() async {
@@ -1321,27 +1374,52 @@ class HomeState extends Notifier<HomeData> {
     state = state.copyWith(loadingOlder: true);
     try {
       final repo = ref.read(chatRepositoryProvider);
+      final revision = _forwardRevision;
       final beforeId = state.messages.first.id;
+      final limit = _olderLimit(
+        scope is DmScope ||
+            scope is ChannelScope && scope.channel.type == 'text',
+      );
       late final List<Message> older;
       if (scope is ChannelScope) {
-        older = await repo.historyChannel(scope.channel.id, beforeId: beforeId);
+        older = await repo.historyChannel(
+          scope.channel.id,
+          beforeId: beforeId,
+          limit: limit,
+        );
       } else if (scope is DmScope) {
-        older = await repo.historyDm(scope.thread.id, beforeId: beforeId);
+        older = await repo.historyDm(
+          scope.thread.id,
+          beforeId: beforeId,
+          limit: limit,
+        );
       } else {
         state = state.copyWith(loadingOlder: false);
         return 0;
       }
       if (!_isCurrentScope(epoch)) return 0;
-      final known = state.messages.map((m) => m.id).toSet();
-      final fresh = older.where((m) => !known.contains(m.id)).toList();
+      final current = state.messages;
+      final known = _pageIds[current] ?? current.map((m) => m.id).toSet();
+      final page = revision == _forwardRevision ? older : redactForwards(older);
+      final fresh = page.where((m) => known.add(m.id)).toList();
+      final merged = fresh.isEmpty ? current : [...fresh, ...current];
+      _pageIds[current] = null;
+      _pageIds[merged] = known;
       state = state.copyWith(
-        messages: [...fresh, ...state.messages],
+        messages: merged,
         loadingOlder: false,
-        hasMore: older.length >= 50,
+        hasMore: fresh.isNotEmpty && older.length >= limit,
       );
       return fresh.length;
-    } catch (_) {
-      if (_isCurrentScope(epoch)) state = state.copyWith(loadingOlder: false);
+    } catch (error) {
+      if (_isCurrentScope(epoch)) {
+        state = state.copyWith(
+          loadingOlder: false,
+          error: error is GrchatException && error.code == 'FRAME_TOO_LARGE'
+              ? historyFrameError
+              : null,
+        );
+      }
       return 0;
     }
   }
@@ -1459,22 +1537,6 @@ class HomeState extends Notifier<HomeData> {
       }
       return;
     }
-    // Hide stale attributions until a server read can confirm the viewer's new rights.
-    if (const {
-          'community_channel_acl_changed',
-          'role_changed',
-          'member_removed',
-          'member_banned',
-          'social_changed',
-        }.contains(type) &&
-        state.messages.any((m) => m.action.origin != null)) {
-      state = state.copyWith(
-        messages: [
-          for (final m in state.messages)
-            m.action.origin == null ? m : m.withAction(m.action.hideOrigin()),
-        ],
-      );
-    }
     switch (type) {
       case 'subscription_removed':
         if (scope is ChannelScope && scope.channel.id == ev['channel_id']) {
@@ -1509,6 +1571,7 @@ class HomeState extends Notifier<HomeData> {
           if (state.messages.any((m) => m.id == msg.id)) return;
           state = state.copyWith(messages: [...state.messages, msg]);
         }
+        if (ev['is_saved'] == true) return;
         if (tracked) {
           _syncAfterPush(ev);
         } else if (scope?.key != key) {
@@ -1517,7 +1580,7 @@ class HomeState extends Notifier<HomeData> {
               ..update(key, (v) => v + 1, ifAbsent: () => 1),
           );
         }
-        if (msg.dmId != null) refreshDms();
+        if (msg.dmId != null) _scheduleDmPreviews();
         if (ev['silent'] != true || ev['kind'] != 'post') {
           _maybeNotify(msg, key);
         }
@@ -1582,9 +1645,7 @@ class HomeState extends Notifier<HomeData> {
           messages: [
             for (final m in state.messages)
               if (m.id != deletedId)
-                deletedId != null && m.action.origin?.id == deletedId
-                    ? m.withAction(m.action.hideOrigin())
-                    : deletedId != null && m.action.replyTo == deletedId
+                deletedId != null && m.action.replyTo == deletedId
                     ? m.withAction(m.action.originalChanged(null))
                     : m,
           ],
@@ -1646,13 +1707,33 @@ class HomeState extends Notifier<HomeData> {
               dm.lastMessageId == id ||
               dm.lastMessageId == null && dm.id == event['dm_id'],
         )) {
-      unawaited(refreshDms());
+      _scheduleDmPreviews();
     }
+  }
+
+  // Forwarded batches and rapid edits change the same inbox snapshots. Use
+  // a fixed window so a continuous conversation cannot starve the preview.
+  // Access, mute and pin notifications still trigger an immediate refresh.
+  void _scheduleDmPreviews() {
+    if (_dmPreviewTimer != null) return;
+    final generation = ref.read(connectionProvider).socketGeneration;
+    final session = ref.read(sessionProvider);
+    _dmPreviewTimer = Timer(const Duration(milliseconds: 300), () {
+      _dmPreviewTimer = null;
+      if (!ref.mounted ||
+          ref.read(sessionProvider) != session ||
+          ref.read(connectionProvider).socketGeneration != generation) {
+        return;
+      }
+      unawaited(refreshDms());
+    });
   }
 
   // A full refresh and a push can overlap on the same connection. Never let
   // an older response undo a newer pin or resurrect a previous account's mute.
   Future<List<DmThread>?> _readDms(ChatRepository repo) async {
+    _dmPreviewTimer?.cancel();
+    _dmPreviewTimer = null;
     final request = ++_dmEpoch;
     final settings = _settingsEpoch;
     final generation = ref.read(connectionProvider).socketGeneration;

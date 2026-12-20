@@ -15,7 +15,12 @@ import 'account_photo.dart';
 
 enum _Tab { profile, privacy, devices }
 
-const _privacyFields = {'allow_social', 'share_activity', 'show_presence'};
+const _privacyFields = {
+  'forward_visibility',
+  'allow_social',
+  'share_activity',
+  'show_presence',
+};
 const _profileFields = {'display_name', 'avatar'};
 
 class AccountPanel extends ConsumerStatefulWidget {
@@ -50,6 +55,7 @@ class _AccountPanelState extends ConsumerState<AccountPanel> {
   bool _profilePending = false;
   bool _sessionsPending = false;
   String? _nextCursor;
+  String? _forwardVisibility;
   bool _social = false;
   bool _activity = false;
   bool _presence = false;
@@ -168,6 +174,13 @@ class _AccountPanelState extends ConsumerState<AccountPanel> {
       _name.text = data['display_name'] as String;
     }
     if (!_changed.contains('avatar')) _avatar = data['avatar'] as String;
+    if (!_changed.contains('forward_visibility')) {
+      final visibility = data['forward_visibility'];
+      _forwardVisibility =
+          const {'everyone', 'friends', 'nobody'}.contains(visibility)
+          ? visibility as String
+          : null;
+    }
     if (!_changed.contains('allow_social')) {
       _social = data['allow_social'] as bool;
     }
@@ -238,7 +251,13 @@ class _AccountPanelState extends ConsumerState<AccountPanel> {
         // unsaved drafts in the other tab entirely local.
         final remote = await _loadProfile(api);
         if (!_current) return;
+        if (changes.contains('forward_visibility') &&
+            remote['forward_visibility'] == null) {
+          throw GrchatException('NO_PERMISSION');
+        }
         final local = {
+          if (changes.contains('forward_visibility'))
+            'forward_visibility': _forwardVisibility,
           'display_name': _name.text.trim(),
           'avatar': _avatar,
           'allow_social': _social,
@@ -766,6 +785,99 @@ class _AccountPanelState extends ConsumerState<AccountPanel> {
                   ),
                 ),
             ]),
+            if (_forwardVisibility != null) ...[
+              const SizedBox(height: 18),
+              heading('Пересылаемые сообщения'),
+              group([
+                const Text(
+                  'Кто видит моё имя и ссылку на профиль при пересылке?',
+                  style: TextStyle(fontSize: 15),
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  children: [
+                    for (final (value, label) in const [
+                      ('everyone', 'Все'),
+                      ('friends', 'Друзья'),
+                      ('nobody', 'Никто'),
+                    ])
+                      ChoiceChip(
+                        key: ValueKey('privacy.forward.$value'),
+                        label: Text(
+                          label,
+                          style: TextStyle(
+                            color: _forwardVisibility == value
+                                ? colors.accent
+                                : colors.textSecondary,
+                          ),
+                        ),
+                        checkmarkColor: colors.accent,
+                        visualDensity: VisualDensity.standard,
+                        materialTapTargetSize: MaterialTapTargetSize.padded,
+                        selected: _forwardVisibility == value,
+                        selectedColor: colors.accentMuted,
+                        onSelected: _busy
+                            ? null
+                            : (on) {
+                                if (on) {
+                                  _edit(
+                                    'forward_visibility',
+                                    () => _forwardVisibility = value,
+                                  );
+                                }
+                              },
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                if (_forwardVisibility != 'everyone') ...[
+                  Text(
+                    _forwardVisibility == 'nobody'
+                        ? 'Так увидят пересылку все получатели'
+                        : 'Так увидят пересылку те, кто не в друзьях',
+                    style: TextStyle(color: colors.textSecondary, fontSize: 13),
+                  ),
+                  const SizedBox(height: 8),
+                  Container(
+                    key: const ValueKey('privacy.forward.sample'),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: colors.surface,
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Пересланное сообщение',
+                          style: TextStyle(
+                            color: colors.textSecondary,
+                            fontSize: 13,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        const Text('Встречаемся у павильона.'),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'Без имени и ссылки на профиль. Исходный диалог остаётся закрытым.',
+                    style: TextStyle(color: colors.textSecondary),
+                  ),
+                ],
+                Text(
+                  'Уже увиденные или сохранённые сведения отозвать нельзя.',
+                  style: TextStyle(color: colors.textSecondary, fontSize: 13),
+                ),
+              ]),
+            ],
             save(_Tab.privacy, _privacyDirty),
             const SizedBox(height: 20),
             heading('Блокировки'),

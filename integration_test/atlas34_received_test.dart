@@ -9,11 +9,13 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:grchat_client/src/app/providers.dart';
 import 'package:grchat_client/src/app/theme.dart';
 import 'package:grchat_client/src/chat/home_state.dart';
 import 'package:grchat_client/src/chat/widgets/message_list.dart';
+import 'package:grchat_client/src/chat/widgets/forward_composer.dart';
 import 'package:grchat_client/src/media/media_playback.dart';
 
 import 'media_fixture.dart';
@@ -25,6 +27,7 @@ void main() {
   testWidgets(
     'received file_offer image and video in Windows gallery',
     (t) async {
+      SharedPreferences.setMockInitialValues({});
       final config = jsonDecode(
         await File('$_fixtureRoot/ready.json').readAsString(),
       ) as Map<String, dynamic>;
@@ -69,10 +72,26 @@ void main() {
           child: MaterialApp(
             theme: GrchatTheme.atlas.darkTheme,
             home: Scaffold(
-              body: MessageList(
-                messages: messages,
-                myId: b.read(sessionProvider)!.userId,
-                controller: scroll,
+              body: Consumer(
+                builder: (_, ref, _) {
+                  final current = ref.watch(homeStateProvider);
+                  final scope = current.scope!;
+                  return Column(
+                    children: [
+                      Expanded(
+                        child: MessageList(
+                          messages: current.messages,
+                          myId: b.read(sessionProvider)!.userId,
+                          controller: scroll,
+                        ),
+                      ),
+                      ForwardComposerSlot(
+                        scope: scope,
+                        child: const SizedBox.shrink(),
+                      ),
+                    ],
+                  );
+                },
               ),
             ),
           ),
@@ -166,7 +185,29 @@ void main() {
       ) {
         await t.pump(const Duration(milliseconds: 90));
       }
+      await waitFor(key('forward.send').hitTestable());
+      expect(b.read(homeStateProvider).scope?.key, 'd:$dest');
+      expect(await repo.historyDm(dest), isEmpty);
+      await t.tap(key('forward.send'));
+      for (
+        var i = 0;
+        i < 80 && key('forward.send').evaluate().isNotEmpty;
+        i++
+      ) {
+        await t.pump(const Duration(milliseconds: 90));
+      }
+      expect(key('forward.send'), findsNothing);
       final copies = await third.read(chatRepositoryProvider).historyDm(dest);
+      expect(copies.single.action.forwarded, isTrue);
+      expect(copies.single.action.origin, isNull);
+      await expectLater(
+        third.read(chatRepositoryProvider).historyDm(dm),
+        throwsA(isA<Exception>()),
+      );
+      await expectLater(
+        third.read(fileApiProvider).download(image.fileId),
+        throwsA(isA<Exception>()),
+      );
       expect(copies.single.authorId, b.read(sessionProvider)!.userId);
       final copy = copies.single.attachments.single;
       expect(copy.fileId, isNot(image.fileId));

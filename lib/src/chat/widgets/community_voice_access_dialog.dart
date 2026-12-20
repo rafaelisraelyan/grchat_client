@@ -13,7 +13,7 @@ final communityVoiceAccessSupportedProvider = FutureProvider<bool>((ref) async {
       (status != null && status != ConnStatus.connected)) {
     return false;
   }
-  final response = await ref.watch(connectionProvider).request('ping');
+  final response = await ref.watch(connectionProvider).serverFeatures();
   return response['type'] == 'pong' && response['community_voice_acl_v'] == 1;
 });
 

@@ -25,6 +25,8 @@ import 'package:grchat_client/src/call/call_state.dart';
 import 'package:grchat_client/src/chat/home_state.dart';
 import 'package:grchat_client/src/chat/models.dart';
 import 'package:grchat_client/src/chat/widgets/chat_view.dart';
+import 'package:grchat_client/src/chat/widgets/dialogs.dart'
+    show showForwardCopy;
 import 'package:grchat_client/src/chat/widgets/channel_feed.dart';
 import 'package:grchat_client/src/chat/widgets/broadcast_composer.dart';
 import 'package:grchat_client/src/chat/widgets/post_engagement.dart';
@@ -130,11 +132,15 @@ void main() {
     container
         .read(sessionProvider.notifier)
         .set(
-          Session(
-            userId: DemoConnection.selfId,
-            nick: DemoConnection.selfName,
-            token: 'local-demo',
-          ),
+          const bool.fromEnvironment('GRCHAT_ATLAS324')
+              ? await container
+                    .read(authRepositoryProvider)
+                    .login(login: 'demo', password: 'atlas')
+              : Session(
+                  userId: DemoConnection.selfId,
+                  nick: DemoConnection.selfName,
+                  token: 'local-demo',
+                ),
         );
     await _settle(tester);
     final state = container.read(homeStateProvider.notifier);
@@ -142,6 +148,10 @@ void main() {
     expect(home.communities, hasLength(2));
     expect(find.text('Экспедиция'), findsWidgets);
     await capture.save('community', 'dark');
+    if (const bool.fromEnvironment('GRCHAT_ATLAS325')) {
+      await _workspaceMatrix(tester, capture, container, home);
+      return;
+    }
     if (const bool.fromEnvironment('GRCHAT_ATLAS4')) {
       tester.view.physicalSize = const Size(1440, 900);
       await _settle(tester);
@@ -1150,7 +1160,25 @@ class AtlasEvidence {
         'actions.reply',
 
         'forward.search',
+        'dest.saved',
+        'saved.filter.all',
+        'saved.filter.media',
+        'privacy.forward.sample',
         'forward.confirm',
+        'forward.preview',
+        'forward.send',
+        'forward.settings',
+        'forward.author',
+        'forward.caption',
+        'forward.apply',
+        'forward.file.sketch',
+        'forward.comment',
+        'forward.cancel',
+        'saved.open',
+        'saved.search',
+        'privacy.forward.nobody',
+        'privacy.forward.friends',
+        'privacy.forward.everyone',
         'viewer.frame',
         'viewer.close',
         'quote.body',
@@ -1249,6 +1277,21 @@ class AtlasEvidence {
       final bounds = tester.getRect(entry.value);
       final render = entry.value.evaluate().single.findRenderObject();
       final button =
+          const {
+            'saved.open',
+            'saved.search',
+            'dest.saved',
+            'forward.preview',
+            'forward.send',
+            'forward.apply',
+            'forward.author',
+            'forward.caption',
+            'forward.comment',
+            'forward.search',
+          }.contains(entry.key) ||
+          entry.key.startsWith('saved.filter.') ||
+          entry.key.startsWith('privacy.forward.') &&
+              entry.key != 'privacy.forward.sample' ||
           entry.key == 'folders.new' ||
           entry.key.endsWith('.more') ||
           entry.key.endsWith('.save') ||
@@ -1329,6 +1372,55 @@ class AtlasEvidence {
     'width': rect.width,
     'height': rect.height,
   };
+}
+
+Future<void> _workspaceMatrix(
+  WidgetTester t,
+  AtlasEvidence cap,
+  ProviderContainer container,
+  HomeData data,
+) async {
+  final state = container.read(homeStateProvider.notifier);
+  final appearance = container.read(appearanceProvider.notifier);
+  addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+  Future<void> size(
+    double width,
+    double height,
+    String name, {
+    double scale = 1,
+    bool light = false,
+  }) async {
+    t.platformDispatcher.textScaleFactorTestValue = scale;
+    t.view.devicePixelRatio = scale;
+    t.view.physicalSize = Size(width * scale, height * scale);
+    await _settle(t);
+    expect(t.takeException(), isNull);
+    await cap.save(name, light ? 'light' : 'dark');
+  }
+
+  await size(1440, 900, 'server4');
+  await size(900, 720, 'tablet-rooms');
+  await size(768, 600, 'tablet-min');
+  await size(1280, 720, 'desktop-rooms');
+  await state.selectDm(data.dms.firstWhere((dm) => dm.id == 'lena'));
+  await _settle(t);
+  await size(1280, 720, 'dm');
+  final field = find
+      .descendant(of: find.byType(ChatView), matching: find.byType(TextField))
+      .first;
+  const draft = 'Черновик у причала';
+  await t.enterText(field, draft);
+  await size(900, 720, 'tablet-dm');
+  await size(400, 600, 'mobile-chat');
+  await size(1024, 720, 'desktop-min');
+  await size(1280, 800, 'desktop-scaled', scale: 1.5);
+  await appearance.select(GrchatTheme.light);
+  await size(1440, 900, 'desktop-light', light: true);
+  await size(920, 720, 'tablet-light', light: true);
+  await appearance.select(GrchatTheme.defaultTheme);
+  await size(1440, 900, 'desktop-return');
+  expect(container.read(homeStateProvider).scope?.key, 'd:lena');
+  expect(t.widget<TextField>(field).controller?.text, draft);
 }
 
 Future<void> _atlas33(
@@ -1482,11 +1574,58 @@ Future<void> _atlas34(
   const matrix = String.fromEnvironment('GRCHAT_ATLAS34_STAGE') == 'matrix';
   Future<void> resize(String scene) async {
     if (!matrix) return;
-    for (final width in [560, 680, 900, 1024, 1280, 1600, 1920, 1280]) {
+    for (final width in [
+      if (const bool.fromEnvironment('GRCHAT_ATLAS324')) 400,
+      560,
+      680,
+      900,
+      1024,
+      1280,
+      1600,
+      1920,
+      1280,
+    ]) {
       t.view.physicalSize = Size(width.toDouble(), width < 900 ? 600 : 720);
       await _settle(t);
-      if (width == 560 || width == 1024 || width == 1920) {
+      if (width == 400 || width == 560 || width == 1024 || width == 1920) {
         await cap.save('$scene-$width', 'dark');
+      }
+    }
+    if (scene == 'forward' || scene == 'preview') {
+      t.view.physicalSize = const Size(400, 600);
+      t.platformDispatcher.textScaleFactorTestValue = 2;
+      t.view.viewInsets = const FakeViewPadding(bottom: 280);
+      try {
+        await _settle(t);
+        final error = t.takeException();
+        if (error != null) {
+          for (final box in t.allRenderObjects.whereType<RenderFlex>()) {
+            if (!box.hasSize || box.direction != Axis.vertical) continue;
+            final last = box.lastChild;
+            if (last == null || !last.hasSize) continue;
+            final offset = (last.parentData! as FlexParentData).offset;
+            if (offset.dy + last.size.height > box.size.height + 0.1) {
+              debugPrint(
+                'Overflow in $scene ${box.constraints} ${box.debugCreator}',
+              );
+            }
+          }
+        }
+        expect(error, isNull);
+        if (scene == 'preview') {
+          final author = find.byKey(const ValueKey('forward.author'));
+          await t.ensureVisible(author);
+          await _settle(t);
+          expect(author.hitTestable(), findsOneWidget);
+          expect(
+            find.byKey(const ValueKey('forward.apply')).hitTestable(),
+            findsOneWidget,
+          );
+        }
+        await cap.save('$scene-keyboard', 'dark');
+      } finally {
+        t.view.resetViewInsets();
+        t.platformDispatcher.clearTextScaleFactorTestValue();
       }
     }
     t.view.devicePixelRatio = 1.5;
@@ -1505,6 +1644,10 @@ Future<void> _atlas34(
     await cap.save(name, 'dark');
     if (const {
       'forward',
+      'draft',
+      'preview',
+      'notes',
+      'privacy',
       'context',
       'clip',
       'editor',
@@ -1531,6 +1674,78 @@ Future<void> _atlas34(
     await cap.tapAndSave('forward.open', 'destinations');
     await t.tap(field('dest.d:team'));
     await save('forward');
+    if (const bool.fromEnvironment('GRCHAT_ATLAS324')) {
+      final repo = container.read(chatRepositoryProvider);
+      final previous = await repo.historyDm('team');
+      await t.tap(field('forward.confirm'));
+      await save('draft');
+      expect(container.read(homeStateProvider).scope?.key, 'd:team');
+      expect((await repo.historyDm('team')).length, previous.length);
+      expect(field('forward.send'), findsOneWidget);
+      await t.tap(field('forward.preview'));
+      await save('preview');
+      await t.tap(field('forward.apply'));
+      await _settle(t);
+      await t.enterText(
+        field('forward.comment'),
+        'Посмотрите маршрут до встречи',
+      );
+      await save('comment');
+      await t.tap(field('forward.send'));
+      await save('confirmed');
+      final sent = await repo.historyDm('team');
+      expect(sent, hasLength(previous.length + 2));
+      expect(sent[sent.length - 2].action.forwarded, isTrue);
+      expect(sent.last.text, 'Посмотрите маршрут до встречи');
+      await state.selectDm(data.dms.firstWhere((d) => d.id == 'lena'));
+      await _settle(t);
+      final media = container
+          .read(homeStateProvider)
+          .messages
+          .firstWhere((m) => m.id == 'dm3');
+      final selection = showForwardCopy(
+        t.element(find.byType(ChatView).last),
+        media,
+      );
+      await _settle(t);
+      await t.tap(field('dest.saved'));
+      await _settle(t);
+      await t.tap(field('forward.confirm'));
+      await _settle(t);
+      await selection;
+      await t.tap(field('forward.preview'));
+      await save('media-preview');
+      expect(field('forward.file.sketch'), findsOneWidget);
+      await t.tap(field('forward.caption'));
+      await t.tap(field('forward.author'));
+      await _settle(t);
+      await t.tap(field('forward.apply'));
+      await _settle(t);
+      expect(await repo.historyDm('saved'), isEmpty);
+      await t.tap(field('forward.send'));
+      await _settle(t);
+      final photo = (await repo.historyDm('saved')).single;
+      expect(photo.text, isEmpty);
+      expect(photo.action.origin, isNull);
+      expect(photo.attachments.single.fileId, isNot('sketch'));
+      await state.selectDm(data.dms.firstWhere((d) => d.id == 'lena'));
+      await _settle(t);
+      await t.tap(field('saved.open'));
+      await save('shelf');
+      expect(container.read(homeStateProvider).scope?.title, 'Избранное');
+      await repo.sendDm('saved', 'Подготовить отчёт по маршруту');
+      await save('notes');
+      await t.tap(findActionHint('Настройки').first);
+      await _settle(t);
+      await t.tap(find.text('Аккаунт').first);
+      await _settle(t);
+      await t.tap(field('account.tab.privacy'));
+      await _settle(t);
+      await t.ensureVisible(field('privacy.forward.nobody'));
+      await save('privacy');
+      expect(t.takeException(), isNull);
+      return;
+    }
     await t.sendKeyEvent(LogicalKeyboardKey.escape);
     await _settle(t);
     await mouse.moveTo(t.getCenter(field('dm1')));

@@ -39,7 +39,7 @@ class ScheduledPost {
 
 extension PostPublicationTools on PostRepository {
   Future<bool> supportsPublicationTools() async {
-    final reply = await _connection.request('ping');
+    final reply = await _connection.serverFeatures();
     return reply['type'] == 'pong' && reply['channel_post_tools_v'] == 1;
   }
 

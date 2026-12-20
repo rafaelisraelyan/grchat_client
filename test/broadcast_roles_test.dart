@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:grchat_client/src/app/providers.dart';
 import 'package:grchat_client/src/app/theme.dart';
 import 'package:grchat_client/src/auth/auth_repository.dart';
+import 'package:grchat_client/src/chat/home_state.dart';
 import 'package:grchat_client/src/chat/models.dart';
 import 'package:grchat_client/src/chat/widgets/channel_feed.dart';
 import 'package:grchat_client/src/chat/widgets/dialogs.dart';
@@ -211,14 +212,19 @@ void main() {
       kind: 'post',
     );
     await tester.pumpWidget(
-      MaterialApp(
-        theme: grchatDark,
-        home: Scaffold(
-          body: PostCard(
-            message: message,
-            canModerate: role.canModerate,
-            canEdit: role.canEditPost(isOwn: false),
-            canDelete: role.canDeletePost(isOwn: false),
+      ProviderScope(
+        overrides: [
+          messageFeaturesProvider.overrideWith((ref) async => const <String>{}),
+        ],
+        child: MaterialApp(
+          theme: grchatDark,
+          home: Scaffold(
+            body: PostCard(
+              message: message,
+              canModerate: role.canModerate,
+              canEdit: role.canEditPost(isOwn: false),
+              canDelete: role.canDeletePost(isOwn: false),
+            ),
           ),
         ),
       ),

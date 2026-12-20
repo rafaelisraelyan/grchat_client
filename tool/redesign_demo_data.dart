@@ -328,6 +328,8 @@ class DemoConnection extends GrchatConnection {
           'message_quote_v': 1,
           'message_reaction_v': 1,
           'message_forward_v': 1,
+          'forward_privacy_v': 1,
+          'saved_messages_v': 1,
           'forward_attribution_v': 1,
           'message_pins_v': 1,
           'read_state_v': 1,
@@ -385,6 +387,14 @@ class DemoConnection extends GrchatConnection {
         }
         _events.add({'type': 'dms_changed'});
         return {'type': 'dm_pinned', 'dm_id': id, 'pinned': pinned};
+      case 'saved_open':
+        return {
+          'type': 'saved_opened',
+          'dm_id': 'saved',
+          'is_saved': true,
+          'is_group': false,
+          'members': [_people.first],
+        };
       case 'dm_list':
         return {
           'dms': [

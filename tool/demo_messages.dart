@@ -6,6 +6,8 @@ class _DemoMessageState {
   final preferences = <String, bool>{'d:sasha': true};
   final pinnedDms = <String>{'lena'};
   final pins = <String, List<_Json>>{};
+  final copySources = <String, String>{};
+  final fingerprints = <(String, String, String), String>{};
   final sent = <(String, String, String), _Json>{};
 }
 
@@ -33,6 +35,8 @@ extension _DemoMessages on DemoConnection {
         return null;
       case 'message_send':
         if (fields['reply_to_id'] == null) return null;
+      case 'forward_preview':
+      case 'forward_profile':
       case 'message_forward':
       case 'message_react':
       case 'message_pins':
@@ -71,15 +75,34 @@ extension _DemoMessages on DemoConnection {
       };
     }
     if (dm != null) {
-      if (!_direct.any((thread) => thread['dm_id'] == dm)) {
+      if (dm != 'saved' && !_direct.any((thread) => thread['dm_id'] == dm)) {
         return DemoConnection._missing;
       }
-    } else if (![...DemoConnection._communities, ..._demoCommunities]
-        .expand((group) => (group['channels'] as List).cast<_Json>())
-        .any((room) => room['channel_id'] == key && room['type'] == 'text')) {
+    } else if (!(key == 'journal' &&
+            const {
+              'message_forward',
+              'forward_preview',
+              'forward_profile',
+            }.contains(type)) &&
+        ![...DemoConnection._communities, ..._demoCommunities]
+            .expand((group) => (group['channels'] as List).cast<_Json>())
+            .any(
+              (room) => room['channel_id'] == key && room['type'] == 'text',
+            )) {
       return DemoConnection._missing;
     }
-    if (type == 'message_send' || type == 'message_forward') {
+    if (type == 'forward_profile') {
+      if (index < 0 || _blockedDirect(dm)) return DemoConnection._missing;
+      final profile = messages[index]['forward_origin'];
+      if (profile is! _Json || _demoBlocked.contains(profile['author_id'])) {
+        return DemoConnection._missing;
+      }
+      return {'type': 'forward_profile', ...profile};
+    }
+    if (type == 'message_forward' || type == 'forward_preview') {
+      return _forwardDemoMessages(type, fields, key, dm != null);
+    }
+    if (type == 'message_send') {
       return _deliverDemoMessage(type, fields, key, dm != null, messages);
     }
     if (index < 0 && type != 'message_pins') return DemoConnection._missing;
@@ -188,6 +211,151 @@ extension _DemoMessages on DemoConnection {
     };
   }
 
+  _Json _forwardDemoMessages(
+    String type,
+    _Json fields,
+    String key,
+    bool direct,
+  ) {
+    final ids = fields['source_message_ids'] ?? [fields['source_message_id']];
+    if (ids is! List ||
+        ids.isEmpty ||
+        ids.length > 7 ||
+        ids.toSet().length != ids.length) {
+      return DemoConnection._missing;
+    }
+    final request = fields['request_id'] as String?;
+    final operation = (type, key, request ?? '');
+    final versions = fields['expected_edited_at'];
+    final fingerprint = jsonEncode([
+      direct,
+      ids,
+      versions,
+      fields['hide_author'],
+      fields['remove_caption'],
+      fields['comment'],
+    ]);
+    if (request != null && _demoMessages.sent.containsKey(operation)) {
+      if (_demoMessages.fingerprints[operation] != fingerprint) {
+        return {'type': 'error', 'code': 'REQUEST_CONFLICT'};
+      }
+      return _demoMessages.sent[operation]!;
+    }
+    final sources = <_Json>[];
+    final origins = <_Json?>[];
+    for (final id in ids) {
+      final source = _messages.values
+          .expand((items) => items)
+          .where((m) => m['message_id'] == id)
+          .firstOrNull;
+      if (source == null || source['kind'] == 'call') {
+        return DemoConnection._missing;
+      }
+      if (_blockedDirect(source['dm_id']) || _blockedDirect(fields['dm_id'])) {
+        return DemoConnection._denied;
+      }
+      if (versions != null &&
+          (versions is! List ||
+              versions.length != ids.length ||
+              versions[sources.length] != source['edited_at'])) {
+        return {'type': 'error', 'code': 'VERSION_CONFLICT'};
+      }
+      if (sources.isNotEmpty &&
+          (source['dm_id'] != sources.first['dm_id'] ||
+              source['channel_id'] != sources.first['channel_id'])) {
+        return DemoConnection._denied;
+      }
+      sources.add(source);
+      final origin = source['forwarded'] == true
+          ? source['forward_origin'] as _Json?
+          : <String, dynamic>{
+              'author_id': source['author_id'],
+              'author_nick': source['author_nick'],
+            };
+      final visible =
+          origin != null &&
+          !_demoBlocked.contains(origin['author_id']) &&
+          (origin['author_id'] != DemoConnection.selfId ||
+              _demoAccount.profile['forward_visibility'] == 'everyone');
+      origins.add(visible ? origin : null);
+    }
+    final allowed = !origins.contains(null);
+    if (type == 'forward_preview') {
+      return {'type': type, 'can_show_author': allowed};
+    }
+    final copies = <_Json>[];
+    final now = DateTime.now().toUtc();
+    _Json create(String text, String kind) =>
+        _message(
+            _id('message'),
+            DemoConnection.selfId,
+            text,
+            key,
+            now.hour,
+            now.minute,
+            direct: direct,
+            kind: key == 'journal' ? 'post' : kind,
+          )
+          ..['created_at'] = now
+              .add(Duration(microseconds: copies.length))
+              .toIso8601String();
+    for (final (i, source) in sources.indexed) {
+      final files = <_Json>[];
+      for (final file
+          in (source['attachments'] as List? ?? const []).cast<_Json>()) {
+        final old = file['file_id'] as String;
+        final id = _id('forward');
+        final data = _files[old];
+        if (data != null) _files[id] = data;
+        _mime[id] = file['mime'] as String;
+        files.add({...file, 'file_id': id});
+      }
+      final text = fields['remove_caption'] == true && files.isNotEmpty
+          ? ''
+          : source['text'] as String;
+      final copy = create(
+        text,
+        source['media'] == null ? 'text' : source['kind'] as String,
+      );
+      copy.addAll({
+        'forwarded': true,
+        if (allowed && fields['hide_author'] != true)
+          'forward_origin': origins[i],
+        if (files.isNotEmpty) 'attachments': files,
+        if (source['media'] != null) 'media': source['media'],
+      });
+      _demoMessages.copySources[copy['message_id'] as String] =
+          source['message_id'] as String;
+      copies.add(copy);
+    }
+    final comment = fields['comment'] as String?;
+    if (comment != null && comment.trim().isNotEmpty) {
+      copies.add(create(comment.trim(), 'text'));
+    }
+    (_messages[key] ??= []).addAll(copies);
+    for (final m in copies) {
+      _events.add({
+        ...m,
+        'type': 'message_new',
+        if (key == 'saved') 'is_saved': true,
+      });
+    }
+    final result = <String, dynamic>{
+      'type': 'message_sent',
+      'message_id': copies.first['message_id'],
+      'message_ids': [
+        for (final m in copies.take(sources.length)) m['message_id'],
+      ],
+      if (copies.length > sources.length)
+        'comment_id': copies.last['message_id'],
+    };
+    if (request != null) {
+      _demoMessages.sent[operation] = result;
+      _demoMessages.fingerprints[operation] = fingerprint;
+    }
+    return result;
+  }
+
   _Json _deliverDemoMessage(
     String type,
     _Json fields,
@@ -200,15 +368,10 @@ extension _DemoMessages on DemoConnection {
       final previous = _demoMessages.sent[(type, key, request)];
       if (previous != null) return previous;
     }
-    final forward = type == 'message_forward';
-    final originId = fields[forward ? 'source_message_id' : 'reply_to_id'];
-    final candidates = forward ? _messages.values.expand((m) => m) : messages;
-    final source = candidates
+    final originId = fields['reply_to_id'];
+    final source = messages
         .where((m) => m['message_id'] == originId)
         .firstOrNull;
-    if (forward && _blockedDirect(source?['dm_id'])) {
-      return DemoConnection._denied;
-    }
     if (source == null ||
         source['kind'] == 'post' ||
         source['kind'] == 'call') {
@@ -218,29 +381,13 @@ extension _DemoMessages on DemoConnection {
     final message = _message(
       _id('message'),
       DemoConnection.selfId,
-      (forward ? source['text'] : fields['text']) as String,
+      fields['text'] as String,
       key,
       now.hour,
       now.minute,
       direct: direct,
     )..['created_at'] = now.toIso8601String();
-    if (forward) {
-      final dm = source['dm_id'];
-      final group = _direct.any(
-        (t) => t['dm_id'] == dm && t['is_group'] == true,
-      );
-      message.addAll({
-        'forwarded': true,
-        'forward_origin': {
-          'message_id': originId,
-          'author_nick': source['author_nick'],
-          'source_type': dm == null ? 'room' : (group ? 'group' : 'dm'),
-          if (dm != null) 'dm_id': dm else 'channel_id': source['channel_id'],
-        },
-        if (source['attachments'] != null) 'attachments': source['attachments'],
-        if (source['media'] != null) 'media': source['media'],
-      });
-    } else {
+    {
       message['reply_to_id'] = originId;
       final selected = fields['quote_text'] as String?;
       if (selected != null &&
@@ -280,7 +427,8 @@ extension _DemoMessages on DemoConnection {
       _demoMessages.read.remove(id);
     }
     for (final message in _messages.values.expand((thread) => thread)) {
-      if (text == null && message['forward_origin']?['message_id'] == id) {
+      if (text == null &&
+          _demoMessages.copySources[message['message_id']] == id) {
         message.remove('forward_origin');
       }
       if (message['reply_to_id'] != id) continue;

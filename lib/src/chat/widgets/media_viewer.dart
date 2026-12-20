@@ -577,13 +577,11 @@ class _ViewerState extends ConsumerState<_Viewer> {
         owner != null && home.messages.any((m) => m.id == owner.id);
     final serverForward =
         owner != null &&
-        !owner.isPost &&
-        !owner.isCall &&
-        ref
-                .watch(messageFeaturesProvider)
-                .value
-                ?.contains('message_forward_v') ==
-            true;
+        widget.privateBytes == null &&
+        canForwardMessage(
+          owner,
+          ref.watch(messageFeaturesProvider).asData?.value,
+        );
     final colors = GrchatColors.of(context);
     final compact = MediaQuery.sizeOf(context).width < 740;
     final showTimes =
@@ -750,8 +748,8 @@ class _ViewerState extends ConsumerState<_Viewer> {
                           ),
                         if (owner != null &&
                             widget.scope == home.scope?.key &&
-                            ((inHistory && canForwardCopy(owner)) ||
-                                (serverForward && (inHistory || _verified))))
+                            serverForward &&
+                            (inHistory || _verified))
                           _button(Icons.forward_rounded, 'Переслать', () async {
                             if (_id != null) await _player.pauseMessage(_id!);
                             if (context.mounted &&

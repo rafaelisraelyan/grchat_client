@@ -1,6 +1,136 @@
 part of 'chat_repository.dart';
 
 extension MessageOperations on ChatRepository {
+  Future<DmThread> openSaved() async {
+    final r = await _conn.request('saved_open', fields: _auth);
+    _throwIfError(r);
+    final id = r['dm_id'];
+    final members = r['members'];
+    if (r['type'] != 'saved_opened' ||
+        r['is_saved'] != true ||
+        id is! String ||
+        id.isEmpty ||
+        r['is_group'] == true ||
+        members is! List ||
+        members.length != 1 ||
+        members.first['user_id'] != _session.userId) {
+      throw GrchatException('NO_PERMISSION');
+    }
+    return DmThread(
+      id: id,
+      isGroup: false,
+      isSaved: true,
+      members: [DmMember(userId: _session.userId, nick: _session.nick)],
+    );
+  }
+
+  Map<String, String> _forwardTarget(String target) {
+    if (target.length <= 2 ||
+        !(target.startsWith('d:') || target.startsWith('c:'))) {
+      throw ArgumentError('Invalid destination');
+    }
+    return {
+      target.startsWith('d:') ? 'dm_id' : 'channel_id': target.substring(2),
+    };
+  }
+
+  Future<ForwardOrigin?> forwardProfile(String target, String messageId) async {
+    final r = await _conn.request(
+      'forward_profile',
+      fields: {..._auth, ..._forwardTarget(target), 'message_id': messageId},
+    );
+    _throwIfError(r);
+    if (r['type'] != 'forward_profile') return null;
+    return ForwardOrigin.parse({
+      'author_id': r['author_id'],
+      'author_nick': r['author_nick'],
+    });
+  }
+
+  Map<String, dynamic> _forwardSources(List<Message> messages) {
+    final ids = messages.map((m) => m.id).toList(growable: false);
+    if (ids.isEmpty ||
+        ids.length > 7 ||
+        ids.toSet().length != ids.length ||
+        messages.any(
+          (m) =>
+              m.id.isEmpty ||
+              m.isCall ||
+              m.dmId != messages.first.dmId ||
+              m.channelId != messages.first.channelId,
+        )) {
+      throw ArgumentError('Invalid forward selection');
+    }
+    // Avoid the legacy single-ID shape, which could silently discard privacy flags.
+    return {
+      'source_message_ids': ids,
+      'expected_edited_at': [for (final m in messages) m.editedAt],
+    };
+  }
+
+  Future<bool> previewForward(String target, List<Message> messages) async {
+    final r = await _conn.request(
+      'forward_preview',
+      fields: {
+        ..._auth,
+        ..._forwardTarget(target),
+        ..._forwardSources(messages),
+      },
+    );
+    _throwIfError(r);
+    if (r['type'] != 'forward_preview' || r['can_show_author'] is! bool) {
+      throw GrchatException('BAD_RESPONSE');
+    }
+    return r['can_show_author'] == true;
+  }
+
+  Future<void> forwardBatch({
+    required String target,
+    required List<Message> messages,
+    required String requestId,
+    required bool hideAuthor,
+    required bool removeCaption,
+    required String comment,
+    bool directSave = false,
+  }) async {
+    final dest = _forwardTarget(target);
+    final payload = {
+      ..._forwardSources(messages),
+      'hide_author': hideAuthor,
+      'remove_caption': removeCaption,
+      if (comment.trim().isNotEmpty) 'comment': comment.trim(),
+    };
+    final generation = _conn.socketGeneration;
+    final result = await _pending.run(
+      scope: _pendingScope(dest['channel_id'], dest['dm_id']),
+      action: 'message_forward',
+      origin: messages.first.id,
+      // PendingOperations persists only the digest, scoped to endpoint/account/destination.
+      // A retry of the one-click bookmark keeps the same receipt even if
+      // the preview permission changed during an ambiguous network failure.
+      // The server rejects a changed payload rather than sending a duplicate.
+      text: jsonEncode(
+        directSave
+            ? {...payload, 'hide_author': null, 'direct_save': true}
+            : payload,
+      ),
+      proposed: requestId,
+      send: (id) {
+        if (generation != _conn.socketGeneration) {
+          throw GrchatException('OPERATION_PENDING');
+        }
+        return _conn.request(
+          'message_forward',
+          fields: {..._auth, ...dest, ...payload, 'request_id': id},
+        );
+      },
+    );
+    _throwIfError(result);
+    if (result['type'] != 'message_sent' || result['message_id'] is! String) {
+      throw GrchatException('OPERATION_PENDING');
+    }
+  }
+
   Future<Map<String, dynamic>> ordinaryPins({
     required String key,
     String? messageId,

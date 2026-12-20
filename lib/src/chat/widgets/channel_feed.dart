@@ -16,6 +16,9 @@ import '../models.dart';
 import '../post_state.dart';
 import '../post_repository.dart';
 import 'message_list.dart';
+import 'forward_composer.dart';
+import 'saved_messages.dart';
+import 'dialogs.dart';
 import 'publication_tools.dart';
 import 'media_viewer.dart' show isGalleryItem;
 
@@ -72,7 +75,20 @@ class _PostCardState extends ConsumerState<PostCard> {
             ),
           )
         : null;
+    final flags = ref.watch(messageFeaturesProvider).asData?.value;
     final actions = [
+      if (canForwardMessage(message, flags)) ...[
+        const PopupMenuItem(value: 'forward', child: Text('Переслать')),
+        if (message.channelId != null &&
+            ref.watch(homeStateProvider.select((h) => h.scope?.key)) ==
+                'c:${message.channelId}')
+          const PopupMenuItem(
+            value: 'forward-many',
+            child: Text('Выбрать несколько'),
+          ),
+        if (flags?.contains('saved_messages_v') == true)
+          const PopupMenuItem(value: 'saved', child: Text('В избранное')),
+      ],
       if (pin != null)
         PopupMenuItem(
           value: 'pin',
@@ -81,7 +97,7 @@ class _PostCardState extends ConsumerState<PostCard> {
             pin.pinned ? 'Открепить публикацию' : 'Закрепить публикацию',
           ),
         ),
-      if (_canEdit)
+      if (_canEdit && !message.action.forwarded)
         const PopupMenuItem(value: 'edit', child: Text('Редактировать')),
       if (_canDelete)
         const PopupMenuItem(value: 'delete', child: Text('Удалить')),
@@ -136,6 +152,8 @@ class _PostCardState extends ConsumerState<PostCard> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
+                              if (message.action.forwarded)
+                                ForwardLabel(message),
                               if (!widget.inChannel)
                                 Text(
                                   message.authorNick,
@@ -225,6 +243,12 @@ class _PostCardState extends ConsumerState<PostCard> {
   Future<void> _run(String action) async {
     final m = widget.message;
     switch (action) {
+      case 'forward':
+        await showForwardCopy(context, m);
+      case 'forward-many':
+        await selectForwardMessages(context, ref, m);
+      case 'saved':
+        await saveMessage(context, ref, m);
       case 'pin':
         final channelId = widget.moderationChannel;
         if (channelId == null || !widget.canModerate) return;

@@ -429,6 +429,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                                                     !_social,
                                                                 child: ChatView(
                                                                   key: _chatKey,
+                                                                  short:
+                                                                      constraints
+                                                                          .maxHeight <
+                                                                      420,
                                                                   onToggleMembers:
                                                                       _toggleInspector,
                                                                   onInvite: () =>

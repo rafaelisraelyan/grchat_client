@@ -23,6 +23,7 @@ import 'community_channel_layout.dart';
 import 'community_settings_dialog.dart';
 import 'community_voice_access_dialog.dart';
 import 'dialogs.dart';
+import 'saved_messages.dart';
 import 'members_panel.dart';
 
 /// Middle column: community channels or DM list, depending on rail context.
@@ -1061,6 +1062,7 @@ class UserPanel extends ConsumerWidget {
               onPressed: onPlaces,
               icon: const Icon(Icons.swap_horiz),
             ),
+          const SavedButton(),
           IconButton(
             tooltip: 'Настройки',
             style: IconButton.styleFrom(minimumSize: const Size.square(44)),

@@ -8,6 +8,7 @@ import '../../app/theme.dart';
 import '../../widgets/esc_pop.dart';
 import '../../widgets/toast.dart';
 import '../chat_repository.dart';
+import '../forward_access.dart';
 import '../home_state.dart';
 import '../models.dart';
 import 'message_list.dart';
@@ -23,6 +24,7 @@ Future<void> showMessageContext(
   final session = ref.read(sessionProvider);
   final transport = ref.read(connectionProvider);
   final generation = transport.socketGeneration;
+  final access = ref.read(forwardAccessProvider);
   final anchor = GlobalKey();
   try {
     final features = await ref.read(messageFeaturesProvider.future);
@@ -36,6 +38,7 @@ Future<void> showMessageContext(
         transport.socketGeneration != generation) {
       return;
     }
+    if (ref.read(forwardAccessProvider) != access) return;
     if (!initial.any((m) => m.id == messageId)) throw StateError('context');
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (anchor.currentContext case final current?) {
@@ -62,12 +65,16 @@ Future<void> showMessageContext(
         'member_banned',
         'role_changed',
         'account_changed',
+        'forward_privacy_changed',
+        'social_changed',
         'channel_role_changed',
         'subscription_removed',
         'recheck',
       }.contains(type)) {
         return;
       }
+      if (!context.mounted) return;
+      final revision = ref.read(forwardAccessProvider);
       final current = ++ticket;
       if (type != 'recheck') snapshot.value = null;
       try {
@@ -79,7 +86,8 @@ Future<void> showMessageContext(
         if (current == ticket &&
             transport.socketGeneration == generation &&
             context.mounted &&
-            ref.read(sessionProvider) == session) {
+            ref.read(sessionProvider) == session &&
+            ref.read(forwardAccessProvider) == revision) {
           latest = page;
           snapshot.value = page;
         }

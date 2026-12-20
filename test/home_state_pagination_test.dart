@@ -124,4 +124,24 @@ void main() {
     expect(await loading, 0);
     expect(container.read(homeStateProvider).messages, isEmpty);
   });
+
+  test('duplicate pages cannot insert duplicates or trap the cursor', () async {
+    final first = home.loadOlder();
+    expect(await home.loadOlder(), 0);
+    repo.loads.single.complete([
+      for (var i = 0; i < 48; i++) _message('id-$i'),
+      _message('id-4'),
+      _message('recent'),
+    ]);
+    expect(await first, 48);
+    expect(container.read(homeStateProvider).hasMore, isTrue);
+    final before = container.read(homeStateProvider).messages;
+    final second = home.loadOlder();
+    repo.loads.last.complete(List.filled(50, _message('id-4')));
+    expect(await second, 0);
+    final current = container.read(homeStateProvider);
+    expect(current.messages, same(before));
+    expect(current.hasMore, isFalse);
+    expect(current.loadingOlder, isFalse);
+  });
 }

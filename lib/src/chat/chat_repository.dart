@@ -86,40 +86,50 @@ class ChatRepository {
     String channelId, {
     int limit = 50,
     String? beforeId,
-  }) async {
-    final r = await _conn.request(
-      'history',
-      fields: {
-        ..._auth,
-        'channel_id': channelId,
-        'limit': limit,
-        if (beforeId case final id) 'before_id': id,
-      },
-    );
-    _throwIfError(r);
-    return ((r['messages'] as List?) ?? const [])
-        .map((m) => Message.fromJson(m as Map<String, dynamic>))
-        .toList();
-  }
+  }) => _history({'channel_id': channelId}, limit, beforeId);
 
   Future<List<Message>> historyDm(
     String dmId, {
     int limit = 50,
     String? beforeId,
-  }) async {
-    final r = await _conn.request(
-      'history',
-      fields: {
-        ..._auth,
-        'dm_id': dmId,
-        'limit': limit,
-        if (beforeId case final id) 'before_id': id,
-      },
-    );
-    _throwIfError(r);
-    return ((r['messages'] as List?) ?? const [])
-        .map((m) => Message.fromJson(m as Map<String, dynamic>))
-        .toList();
+  }) => _history({'dm_id': dmId}, limit, beforeId);
+
+  Future<List<Message>> _history(
+    Map<String, String> scope,
+    int limit,
+    String? beforeId,
+  ) {
+    final generation = _conn.socketGeneration;
+    Future<List<Message>> read(int size, String? cursor, int depth) async {
+      if (_conn.socketGeneration != generation) {
+        throw StateError('connection changed during history pagination');
+      }
+      final r = await _conn.request(
+        'history',
+        fields: {..._auth, ...scope, 'limit': size, 'before_id': ?cursor},
+      );
+      if (_conn.socketGeneration != generation) {
+        throw StateError('connection changed during history pagination');
+      }
+      if (r['type'] == 'error' &&
+          r['code'] == 'FRAME_TOO_LARGE' &&
+          size > 1 &&
+          depth < 2) {
+        // A short page normally means the beginning of history. Reconstruct
+        // the complete requested page before returning it, newest half first.
+        final half = size ~/ 2;
+        final newer = await read(half, cursor, depth + 1);
+        if (newer.length < half) return newer;
+        final older = await read(size - half, newer.first.id, depth + 1);
+        return [...older, ...newer];
+      }
+      _throwIfError(r);
+      return ((r['messages'] as List?) ?? const [])
+          .map((m) => Message.fromJson(m as Map<String, dynamic>))
+          .toList();
+    }
+
+    return read(limit.clamp(1, 100), beforeId, 0);
   }
 
   Future<List<MissedCall>> missedCalls() async {
@@ -352,7 +362,7 @@ class ChatRepository {
   }
 
   Future<bool> communitySetupSupported() async {
-    final response = await _conn.request('ping');
+    final response = await _conn.serverFeatures();
     return response['type'] == 'pong' && response['community_setup_v'] == 1;
   }
 

@@ -157,7 +157,7 @@ class PostRepository {
   final Session _session;
 
   Future<bool> supportsPosts() async {
-    final reply = await _connection.request('ping');
+    final reply = await _connection.serverFeatures();
     return reply['type'] == 'pong' && reply['channel_posts_v'] == 1;
   }
 

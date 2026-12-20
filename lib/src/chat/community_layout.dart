@@ -114,7 +114,7 @@ class CommunityLayoutRepository {
   final Session _session;
 
   Future<bool> supported() async {
-    final reply = await _connection.request('ping');
+    final reply = await _connection.serverFeatures();
     return reply['type'] == 'pong' && reply['community_layout_v'] == 1;
   }
 

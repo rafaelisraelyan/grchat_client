@@ -5,6 +5,7 @@ import '../community_layout.dart';
 import '../../widgets/scroll_fade.dart';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -22,7 +23,8 @@ import '../../widgets/action_hints.dart';
 import '../home_state.dart';
 import '../models.dart';
 import '../chat_repository.dart';
-import '../../transport/client_request_id.dart';
+import '../forward_access.dart';
+import '../forward_draft.dart';
 import '../workspace_folders.dart';
 import '../../widgets/avatar.dart';
 import 'community_setup.dart';
@@ -420,7 +422,7 @@ final broadcastRolesSupportedProvider = FutureProvider<bool>((ref) async {
       (status != null && status != ConnStatus.connected)) {
     return false;
   }
-  final response = await ref.watch(connectionProvider).request('ping');
+  final response = await ref.watch(connectionProvider).serverFeatures();
   return response['type'] == 'pong' && response['broadcast_roles_v'] == 1;
 });
 

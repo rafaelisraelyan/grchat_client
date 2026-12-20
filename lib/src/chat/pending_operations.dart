@@ -58,7 +58,8 @@ class PendingOperations {
   static const _prefix = 'grchat.pending.v2.';
   static const _limit = 128;
   static final _active = <String>{};
-  static Future<void> _tail = Future.value();
+  // Do not retain a completed Future (including its Zone) between batches.
+  static Future<void>? _tail;
 
   static String _hash(List<Object?> items) =>
       sha256.convert(utf8.encode(jsonEncode(items))).toString();
@@ -173,6 +174,9 @@ class PendingOperations {
           const {
             'BAD_REQUEST',
             'BAD_TEXT',
+            'BAD_MEDIA',
+            'QUOTA_EXCEEDED',
+            'VERSION_CONFLICT',
             'NOT_MEMBER',
             'NOT_FOUND',
             'RATE_LIMITED',
@@ -230,7 +234,7 @@ class PendingOperations {
     final next = Completer<void>();
     _tail = next.future;
     try {
-      await previous;
+      if (previous != null) await previous;
       final root = _root;
       if (root == null) {
         final prefs = await SharedPreferences.getInstance();
@@ -291,6 +295,7 @@ class PendingOperations {
     } on Exception {
       throw GrchatException('BATCH_NOT_SAVED');
     } finally {
+      if (identical(_tail, next.future)) _tail = null;
       next.complete();
     }
   }

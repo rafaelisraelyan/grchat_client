@@ -5,6 +5,8 @@ import 'package:flutter/gestures.dart'
     show kPrimaryMouseButton, kSecondaryMouseButton, PointerDeviceKind;
 
 import 'dialogs.dart';
+import 'forward_composer.dart';
+import 'saved_messages.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -23,6 +25,7 @@ import '../../widgets/action_hints.dart';
 import '../../app/theme.dart';
 import '../../widgets/avatar.dart';
 import '../home_state.dart';
+import '../history_rows.dart';
 import '../../widgets/esc_pop.dart';
 import '../../widgets/toast.dart';
 import '../models.dart';
@@ -200,74 +203,62 @@ class MessageListState extends State<MessageList> {
   double? scrollOffsetFor(MessageViewportAnchor anchor) =>
       messageViewportOffset(context, anchor);
 
+  final _rows = HistoryRows();
+  static const _center = ValueKey('history.current');
+
   @override
   Widget build(BuildContext context) {
-    final myId = widget.myId;
-    final items = <Widget>[];
-    DateTime? curDay;
-    List<Message> run = [];
-    void flush() {
-      if (run.isNotEmpty) {
-        items.add(
-          MessageGroup(
-            key: ValueKey(('group', run.first.id)),
-            messages: run,
-            myId: myId,
-          ),
-        );
-        run = [];
-      }
-    }
-
-    for (final m in widget.messages) {
-      final dt = DateTime.tryParse(m.createdAt)?.toLocal();
-      if (dt != null) {
-        final day = DateTime(dt.year, dt.month, dt.day);
-        if (curDay == null || day != curDay) {
-          flush();
-          curDay = day;
-          items.add(_DaySeparator(key: ValueKey(day), label: _dayLabel(day)));
-        }
-      }
-      // Call records stand alone as centered system cards.
-      if (m.isCall) {
-        flush();
-        items.add(
-          KeyedSubtree(
-            key: ValueKey(('call', m.id)),
-            child: markMessageViewport(m.id, CallCard(message: m, myId: myId)),
-          ),
-        );
-        continue;
-      }
-      // A group lays out its entire Column. Bound work even for very long
-      // uninterrupted runs so that ListView can recycle off-screen chunks.
-      if (run.length >= 12 ||
-          (run.isNotEmpty &&
-              (run.last.authorId != m.authorId || !_close(run.last, m)))) {
-        flush();
-      }
-      run.add(m);
-    }
-    flush();
-    final indexes = {
-      for (final (index, item) in items.indexed) item.key!: index,
-    };
-    return ListView.builder(
+    _rows.update(widget.messages);
+    return CustomScrollView(
       controller: widget.controller,
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      itemCount: items.length,
-      findChildIndexCallback: (key) => indexes[key],
-      itemBuilder: (ctx, i) => items[i],
+      center: _center,
+      semanticChildCount: _rows.older.length + _rows.current.length,
+      slivers: [_side(_rows.older), _side(_rows.current)],
     );
   }
 
-  bool _close(Message a, Message b) {
-    final ta = DateTime.tryParse(a.createdAt);
-    final tb = DateTime.tryParse(b.createdAt);
-    if (ta == null || tb == null) return true;
-    return tb.difference(ta).abs().inMinutes <= 5;
-  }
+  Widget _side(HistorySide side) => SliverPadding(
+    key: side.reverse ? null : _center,
+    padding: EdgeInsets.fromLTRB(
+      16,
+      side.reverse == (_rows.older.length > 0) ? 8 : 0,
+      16,
+      side.reverse ? 0 : 8,
+    ),
+    sliver: SliverList(
+      delegate: SliverChildBuilderDelegate(
+        (context, index) {
+          final row = side[index];
+          final first = row.messages.first;
+          return Column(
+            key: ValueKey(('history', row.anchorId)),
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (_rows.startsDay(side, index))
+                _DaySeparator(
+                  key: ValueKey(row.day),
+                  label: _dayLabel(row.day!),
+                ),
+              if (first.isCall)
+                markMessageViewport(
+                  first.id,
+                  CallCard(message: first, myId: widget.myId),
+                )
+              else
+                MessageGroup(messages: row.messages, myId: widget.myId),
+            ],
+          );
+        },
+        childCount: side.length,
+        findChildIndexCallback: (key) => key is ValueKey<(String, String)>
+            ? side.indexOf(key.value.$2)
+            : null,
+        semanticIndexCallback: (_, index) =>
+            side.reverse ? side.length - index - 1 : _rows.older.length + index,
+      ),
+    ),
+  );
 }
 
 class _DaySeparator extends StatelessWidget {
@@ -446,71 +437,6 @@ class MessageGroup extends ConsumerWidget {
   }
 }
 
-class _ForwardLabel extends ConsumerWidget {
-  const _ForwardLabel(this.origin);
-  final ForwardOrigin? origin;
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final colors = GrchatColors.of(context);
-    final source = origin;
-    if (source == null) {
-      return Text(
-        'Переслано',
-        style: TextStyle(color: colors.textSecondary, fontSize: 12),
-      );
-    }
-    final type = switch (source.type) {
-      'room' => 'комната',
-      'group' => 'групповой чат',
-      _ => 'личный чат',
-    };
-    return ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 560),
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(8),
-          onTap: () => showMessageContext(
-            context,
-            ref,
-            messageId: source.id,
-            dmId: source.dmId,
-            channelId: source.channelId,
-          ),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 6),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(Icons.forward_rounded, color: colors.accent, size: 17),
-                const SizedBox(width: 6),
-                Flexible(
-                  child: Text(
-                    'Переслано · ${source.author} · $type',
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: colors.accent,
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-                Icon(
-                  Icons.chevron_right_rounded,
-                  color: colors.textSecondary,
-                  size: 16,
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
 class _MessageRow extends ConsumerStatefulWidget {
   const _MessageRow({
     super.key,
@@ -575,7 +501,7 @@ class _MessageRowState extends ConsumerState<_MessageRow> {
         ref.watch(messageFeaturesProvider).value ?? const <String>{};
     final reactions =
         features.contains('message_reaction_v') && !m.isPost && !m.isCall;
-    final forward = canForwardCopy(m) || _enabled('message_forward_v');
+    final forward = canForwardMessage(m, features);
     final colors = GrchatColors.of(context);
     final showActions = _hover || _focused;
     return Focus(
@@ -595,6 +521,7 @@ class _MessageRowState extends ConsumerState<_MessageRow> {
               // Keep the touch double-tap shortcut. Mouse double click
               // belongs to SelectableText so that words can be copied.
               if (widget.mine &&
+                  !m.action.forwarded &&
                   m.mediaAttachment == null &&
                   e.kind == PointerDeviceKind.touch &&
                   e.localPosition.dx < context.size!.width - 150) {
@@ -626,7 +553,7 @@ class _MessageRowState extends ConsumerState<_MessageRow> {
                       mainAxisAlignment: MainAxisAlignment.center,
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        if (m.action.forwarded) _ForwardLabel(m.action.origin),
+                        if (m.action.forwarded) ForwardLabel(m),
                         if (m.action.replyTo != null || m.action.unavailable)
                           ConstrainedBox(
                             constraints: const BoxConstraints(maxWidth: 560),
@@ -714,7 +641,9 @@ class _MessageRowState extends ConsumerState<_MessageRow> {
                                     ref.read(recentPostReactionsProvider),
                                 onSelected: _react,
                               ),
-                            if (widget.mine && m.mediaAttachment == null)
+                            if (widget.mine &&
+                                !m.action.forwarded &&
+                                m.mediaAttachment == null)
                               _action(
                                 Icons.edit_outlined,
                                 'Изменить',
@@ -834,9 +763,14 @@ class _MessageRowState extends ConsumerState<_MessageRow> {
           pinned ? 'Открепить' : 'Закрепить',
           pinned ? Icons.push_pin : Icons.push_pin_outlined,
         ),
-      if (canForwardCopy(m) || _enabled('message_forward_v'))
+      if (_enabled('forward_privacy_v') && !m.isCall) ...[
         item('forward', 'Переслать', Icons.forward_rounded),
-      if (widget.mine && m.mediaAttachment == null)
+        item('forward-many', 'Выбрать несколько', Icons.checklist_rounded),
+        if (_enabled('saved_messages_v') &&
+            !isSavedScope(ref.read(homeStateProvider).scope))
+          item('saved', 'В избранное', Icons.bookmark_border_rounded),
+      ],
+      if (widget.mine && !m.action.forwarded && m.mediaAttachment == null)
         item('edit', 'Изменить', Icons.edit_outlined),
       if (widget.mine) item('delete', 'Удалить', Icons.delete_outline),
     ];
@@ -880,6 +814,10 @@ class _MessageRowState extends ConsumerState<_MessageRow> {
         _deleteConfirm(context);
       case 'forward':
         await showForwardCopy(context, m);
+      case 'forward-many':
+        await selectForwardMessages(context, ref, m);
+      case 'saved':
+        await saveMessage(context, ref, m);
     }
   }
 

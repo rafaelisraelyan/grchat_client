@@ -135,7 +135,11 @@ Message _message(int sequence, {String? author, String? body}) => Message(
 
 List<Message> _recent() => List.generate(36, (index) => _message(index));
 
-Future<_History> _open(WidgetTester tester, {bool legacy = false}) async {
+Future<_History> _open(
+  WidgetTester tester, {
+  bool legacy = false,
+  bool forward = false,
+}) async {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = const Size(1024, 800);
   addTearDown(tester.view.resetDevicePixelRatio);
@@ -149,7 +153,11 @@ Future<_History> _open(WidgetTester tester, {bool legacy = false}) async {
         sessionProvider.overrideWith(_Account.new),
         homeStateProvider.overrideWith(_History.new),
         messageFeaturesProvider.overrideWith(
-          (_) async => {'message_reply_v', if (!legacy) 'message_quote_v'},
+          (_) async => {
+            'message_reply_v',
+            if (!legacy) 'message_quote_v',
+            if (forward) 'forward_privacy_v',
+          },
         ),
       ],
       child: MaterialApp(
@@ -171,11 +179,11 @@ Future<_History> _open(WidgetTester tester, {bool legacy = false}) async {
 
 Finder _list() => find.descendant(
   of: find.byType(MessageList),
-  matching: find.byType(ListView),
+  matching: find.byType(CustomScrollView),
 );
 
 ScrollPosition _position(WidgetTester tester) =>
-    tester.widget<ListView>(_list()).controller!.position;
+    tester.widget<CustomScrollView>(_list()).controller!.position;
 
 ({String id, double offset}) _visibleMessage(
   WidgetTester tester,
@@ -311,7 +319,7 @@ void main() {
   testWidgets('QA A02 A03 right click has reply and forward but no quote', (
     t,
   ) async {
-    await _open(t);
+    await _open(t, forward: true);
     final target = find.byType(SelectableText).last;
     final start = t.getTopLeft(target) + const Offset(5, 9);
     await t.tapAt(
@@ -330,6 +338,21 @@ void main() {
       isTrue,
     );
   });
+  testWidgets('legacy server does not expose unprotected forwarding', (
+    t,
+  ) async {
+    await _open(t, legacy: true);
+    await t.tapAt(
+      t.getTopLeft(find.byType(SelectableText).last) + const Offset(5, 9),
+      kind: PointerDeviceKind.mouse,
+      buttons: kSecondaryMouseButton,
+    );
+    await t.pumpAndSettle();
+    expect(find.text('Ответить'), findsOneWidget);
+    expect(find.text('Переслать'), findsNothing);
+    expect(find.text('Выбрать несколько'), findsNothing);
+  });
+
   testWidgets(
     'QA A03 collapsed selection, scroll and switch discard old action',
     (t) async {
@@ -725,6 +748,47 @@ void main() {
         ),
         findsOneWidget,
       );
+    },
+  );
+
+  testWidgets(
+    'paging keeps the latest message and preserves the earlier reading anchor',
+    (tester) async {
+      final history = await _open(tester);
+      final position = _position(tester);
+      final latest = _visibleMessage(tester, _recent());
+      final earlier = <Message>[];
+      Future<void> prepend() async {
+        final page = List.generate(
+          50,
+          (index) => _message(index - earlier.length - 50),
+        );
+        earlier.insertAll(0, page);
+        history.setPaging(Completer<List<Message>>()..complete(page));
+        expect(await history.loadOlder(), 50);
+        await tester.pumpAndSettle();
+      }
+
+      for (var i = 0; i < 10; i++) {
+        await prepend();
+        _expectPosition(tester, latest);
+        expect(position.extentAfter, lessThan(1));
+      }
+      expect(position.minScrollExtent, lessThan(-5000));
+      position.jumpTo(-2400);
+      await tester.pumpAndSettle();
+      final anchor = _visibleMessage(tester, earlier);
+      final state = tester.state<MessageListState>(find.byType(MessageList));
+      expect(state.visibleAnchor(position)?.messageId, anchor.id);
+      final visible = state.visibleForRead(position);
+      expect(visible, isNotEmpty);
+      expect(visible.every((id) => id.startsWith('m--')), isTrue);
+      await prepend();
+      _expectPosition(tester, anchor);
+      expect(state.visibleForRead(position), visible);
+      await tester.tap(find.byKey(const ValueKey('history.navigator')));
+      await tester.pumpAndSettle();
+      expect(position.extentAfter, lessThan(1));
     },
   );
 

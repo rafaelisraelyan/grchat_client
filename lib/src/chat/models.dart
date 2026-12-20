@@ -199,46 +199,22 @@ class MissedCall {
   );
 }
 
-/// Present only when this viewer can read the original. Never reconstruct
-/// attribution from the destination author or a locally cached conversation.
+/// A projection for the current viewer. Legacy links into the source chat
+/// are deliberately ignored, including mixed or incomplete payloads.
 class ForwardOrigin {
-  const ForwardOrigin._(
-    this.id,
-    this.author,
-    this.type,
-    this.dmId,
-    this.channelId,
-  );
-  final String id, author, type;
-  final String? dmId, channelId;
+  const ForwardOrigin._(this.authorId, this.author);
+  final String authorId, author;
 
   static ForwardOrigin? parse(Object? value) {
-    if (value is! Map) return null;
-    final id = value['message_id'];
-    final author = value['author_nick'];
-    final type = value['source_type'];
-    final dm = value['dm_id'];
-    final channel = value['channel_id'];
+    if (value is! Map || value.length != 2) return null;
+    final id = value['author_id'], author = value['author_nick'];
     if (id is! String ||
-        id.isEmpty ||
+        id.trim().isEmpty ||
         author is! String ||
-        author.trim().isEmpty ||
-        type is! String) {
+        author.trim().isEmpty) {
       return null;
     }
-    if ((type == 'dm' || type == 'group') &&
-        dm is String &&
-        dm.isNotEmpty &&
-        channel == null) {
-      return ForwardOrigin._(id, author, type, dm, null);
-    }
-    if (type == 'room' &&
-        channel is String &&
-        channel.isNotEmpty &&
-        dm == null) {
-      return ForwardOrigin._(id, author, type, null, channel);
-    }
-    return null;
+    return ForwardOrigin._(id, author);
   }
 }
 
@@ -611,6 +587,7 @@ class DmThread {
   DmThread({
     required this.id,
     required this.isGroup,
+    this.isSaved = false,
     required this.members,
     this.lastText,
     this.lastMessageId,
@@ -624,6 +601,7 @@ class DmThread {
   });
   final String id;
   final bool isGroup;
+  final bool isSaved;
   final List<DmMember> members;
   final String? lastText;
   final String? lastMessageId;
@@ -667,6 +645,7 @@ class DmThread {
   }
 
   String title(String myId) {
+    if (isSaved) return 'Избранное';
     final others = members.where((m) => m.userId != myId).toList();
     if (others.isEmpty) return 'Заметки';
     if (!isGroup && others.length == 1) return others.first.nick;

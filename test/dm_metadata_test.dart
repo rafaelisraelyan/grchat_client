@@ -25,6 +25,7 @@ class _Wire extends DemoConnection {
   bool revoked = false;
   bool legacy = false;
   bool reject = false;
+  int dmLists = 0;
 
   @override
   Stream<_Json> get pushes => incoming.stream;
@@ -42,6 +43,7 @@ class _Wire extends DemoConnection {
       if (revoked) return {'channels': []};
     }
     if (type == 'dm_list') {
+      dmLists++;
       if (legacy) {
         return {
           'dms': [
@@ -140,6 +142,55 @@ void main() {
         hasAttachments: true,
       );
       expect(dm.preview('me'), 'Вы: $label');
+    }
+  });
+
+  testWidgets('a burst of messages updates one preview without delaying pins', (
+    t,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final wire = _Wire();
+    final c = ProviderContainer(
+      overrides: [connectionProvider.overrideWithValue(wire)],
+    );
+    try {
+      c.read(sessionProvider.notifier).set(session);
+      final home = c.read(homeStateProvider.notifier);
+      await home.init();
+      await t.pump(const Duration(seconds: 1));
+      final initial = wire.dmLists;
+      void message(int id) => wire.incoming.add({
+        'type': 'message_new',
+        'message_id': 'preview-$id',
+        'dm_id': 'sasha',
+        'author_id': session.userId,
+        'author_nick': session.nick,
+        'text': 'message',
+        'created_at': DateTime.now().toUtc().toIso8601String(),
+      });
+      for (var i = 0; i < 8; i++) {
+        message(i);
+      }
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 250));
+      expect(wire.dmLists, initial);
+      message(8);
+      await t.pump(const Duration(milliseconds: 50));
+      expect(wire.dmLists, initial + 1);
+      message(9);
+      wire.incoming.add({'type': 'dms_changed'});
+      await t.pump();
+      expect(wire.dmLists, initial + 2);
+      await t.pump(const Duration(milliseconds: 400));
+      expect(wire.dmLists, initial + 2);
+      message(10);
+      await t.pump();
+      c.read(sessionProvider.notifier).set(null);
+      await t.pump(const Duration(milliseconds: 400));
+      expect(wire.dmLists, initial + 2);
+    } finally {
+      c.dispose();
+      await wire.dispose();
     }
   });
 

@@ -7,10 +7,19 @@ enum _NavigationAction { openPlace, writeUser, openCatalog }
 typedef _NavigationAnswer = ({_NavigationAction action, String value});
 
 class _NavigationPlace {
-  const _NavigationPlace(this.scope, this.label, this.hint) : community = null;
+  const _NavigationPlace(this.scope, this.label, this.hint)
+    : community = null,
+      contact = null;
+  _NavigationPlace.contact(DiscoveryItem peer)
+    : scope = null,
+      community = null,
+      contact = peer,
+      label = peer.nick,
+      hint = 'Друг · начать переписку';
   _NavigationPlace.community(Community item)
     : scope = null,
       community = item,
+      contact = null,
       label = item.name,
       hint = 'Сервер · комнат: ${item.channels.length}';
 
@@ -31,10 +40,13 @@ class _NavigationPlace {
 
   final Scope? scope;
   final Community? community;
+  final DiscoveryItem? contact;
   final String label;
   final String hint;
 
-  String get key => scope?.key ?? 'server:${community!.id}';
+  String get key => contact != null
+      ? 'friend:${contact!.id}'
+      : scope?.key ?? (community == null ? 'saved' : 'server:${community!.id}');
 }
 
 Iterable<_NavigationPlace> _availableNavigationPlaces(
@@ -899,86 +911,225 @@ class ScopedPlaces extends ConsumerWidget {
   }
 }
 
-// message_send and file_offer deliver a new copy. No source identity or
-// fabricated forward metadata crosses the conversation boundary.
-bool canForwardCopy(Message m) =>
+bool canForwardMessage(Message m, Set<String>? features) =>
+    features?.contains('forward_privacy_v') == true &&
     !m.isCall &&
-    m.media == null &&
-    (m.attachments.isEmpty
-        ? m.text.trim().isNotEmpty
-        : m.attachments.length == 1);
+    m.id.isNotEmpty &&
+    (m.text.isNotEmpty || m.attachments.isNotEmpty);
+
 Future<void> showForwardCopy(
   BuildContext context,
   Message message, {
   ValueNotifier<bool>? galleryActive,
   bool verified = false,
+  List<Message>? selection,
 }) async {
-  final container = ProviderScope.containerOf(context);
-  final serverForward =
-      !message.isPost &&
-      !message.isCall &&
-      container
-              .read(messageFeaturesProvider)
-              .value
-              ?.contains('message_forward_v') ==
-          true;
-  if (!serverForward && !canForwardCopy(message)) return;
-  final account = container.read(sessionProvider)?.userId;
+  final container = ProviderScope.containerOf(context, listen: false);
+  final session = container.read(sessionProvider);
   final source = container.read(homeStateProvider).scope?.key;
   final connection = container.read(connectionProvider);
-  if (account == null || source == null) return;
-  final ok = await showEscDialog<bool>(
+  final access = container.read(forwardAccessProvider);
+  final generation = connection.socketGeneration;
+  final messages = selection ?? [message];
+  final flags = container.read(messageFeaturesProvider).asData?.value;
+  if (session == null ||
+      source == null ||
+      messages.isEmpty ||
+      messages.any((m) => !canForwardMessage(m, flags))) {
+    return;
+  }
+  final result = await showEscDialog<(Scope, ForwardDraft)>(
     context: context,
-    builder: (_) {
-      final dialog = _ForwardCopy(
-        message,
-        account,
-        source,
-        connection,
-        serverForward,
-        galleryActive,
-        verified,
-      );
-      if (galleryActive == null) return dialog;
-      return ValueListenableBuilder<bool>(
-        valueListenable: galleryActive,
-        builder: (context, active, _) {
-          if (active) return dialog;
-          final route = ModalRoute.of(context);
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (context.mounted && route?.isActive == true) {
-              Navigator.of(context).removeRoute(route!);
-            }
-          });
-          return const SizedBox.shrink();
-        },
-      );
-    },
+    builder: (_) => _ForwardCopy(
+      messages,
+      session.userId,
+      source,
+      connection,
+      generation,
+      access,
+      galleryActive,
+      verified,
+    ),
   );
-  if (ok == true && context.mounted) {
-    Toast.success(
-      context,
-      serverForward ? 'Сообщение переслано' : 'Копия отправлена',
-    );
+  if (result == null ||
+      !context.mounted ||
+      container.read(sessionProvider) != session ||
+      !identical(container.read(connectionProvider), connection) ||
+      container.read(forwardAccessProvider) != access ||
+      connection.socketGeneration != generation ||
+      container.read(homeStateProvider).scope?.key != source ||
+      galleryActive?.value == false) {
+    return;
+  }
+  final (scope, draft) = result;
+  if (container.read(forwardDraftsProvider).containsKey(scope.key)) {
+    Toast.warning(context, 'В этом чате уже есть пересылка.');
+    return;
+  }
+  final home = container.read(homeStateProvider.notifier);
+  container.read(forwardDraftsProvider.notifier).begin(draft);
+  // A gallery route is dismissed by its own scope listener.
+  switch (scope) {
+    case DmScope(:final thread):
+      await home.selectDm(thread);
+    case ChannelScope(:final community, :final channel):
+      if (community == null) {
+        await home.selectStandaloneChannel(channel);
+      } else {
+        await home.selectChannel(community, channel);
+      }
+  }
+}
+
+bool _sameForwardSource(Message before, Message now) =>
+    identical(before, now) ||
+    before.id == now.id &&
+        before.dmId == now.dmId &&
+        before.channelId == now.channelId &&
+        before.editedAt == now.editedAt &&
+        before.text == now.text &&
+        listEquals(
+          before.attachments.map((a) => a.fileId).toList(),
+          now.attachments.map((a) => a.fileId).toList(),
+        );
+
+void _dismissStaleForward(BuildContext context) {
+  final route = ModalRoute.of(context);
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    if (context.mounted && route?.isActive == true) {
+      Navigator.of(context).removeRoute(route!);
+    }
+  });
+}
+
+Future<void> selectForwardMessages(
+  BuildContext context,
+  WidgetRef ref,
+  Message initial,
+) async {
+  final source = ref.read(homeStateProvider).scope?.key;
+  final session = ref.read(sessionProvider);
+  final connection = ref.read(connectionProvider);
+  final generation = connection.socketGeneration;
+  final access = ref.read(forwardAccessProvider);
+  if (source == null || session == null) return;
+  final selected = {initial.id: initial};
+  final result = await showEscDialog<List<Message>>(
+    context: context,
+    builder: (_) => Consumer(
+      builder: (context, watch, _) {
+        final home = watch.watch(
+          homeStateProvider.select(
+            (h) => (source: h.scope?.key, messages: h.messages),
+          ),
+        );
+        final flags = watch.watch(messageFeaturesProvider).asData?.value;
+        final messages = home.messages
+            .where((m) => canForwardMessage(m, flags))
+            .toList(growable: false);
+        // Keep only current rows in the dialog. Losing a selected source
+        // invalidates consent to the batch, including while a route is open.
+        if (home.source != source ||
+            watch.watch(sessionProvider) != session ||
+            !identical(watch.watch(connectionProvider), connection) ||
+            watch.watch(forwardAccessProvider) != access ||
+            connection.socketGeneration != generation ||
+            messages.where((m) {
+                  final original = selected[m.id];
+                  return original != null && _sameForwardSource(original, m);
+                }).length !=
+                selected.length) {
+          _dismissStaleForward(context);
+          return const SizedBox.shrink();
+        }
+        return StatefulBuilder(
+          builder: (context, update) => AlertDialog(
+            title: Text('Переслать · ${selected.length} из 7'),
+            content: SizedBox(
+              width: 430,
+              height: 340,
+              child: ListView.builder(
+                reverse: true,
+                itemCount: messages.length,
+                itemBuilder: (_, i) {
+                  final m = messages[messages.length - i - 1];
+                  final checked = selected.containsKey(m.id);
+                  return CheckboxListTile(
+                    value: checked,
+                    title: Text(
+                      forwardSummary(m),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    subtitle: Text(
+                      m.authorNick,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    onChanged: !checked && selected.length >= 7
+                        ? null
+                        : (next) => update(() {
+                            if (next == true) {
+                              selected[m.id] = m;
+                            } else {
+                              selected.remove(m.id);
+                            }
+                          }),
+                  );
+                },
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('Отмена'),
+              ),
+              FilledButton(
+                onPressed: selected.isEmpty
+                    ? null
+                    : () => Navigator.pop(
+                        context,
+                        messages
+                            .where((m) => selected.containsKey(m.id))
+                            .toList(growable: false),
+                      ),
+                child: const Text('Получатель'),
+              ),
+            ],
+          ),
+        );
+      },
+    ),
+  );
+  if (context.mounted &&
+      result != null &&
+      result.isNotEmpty &&
+      ref.read(sessionProvider) == session &&
+      identical(ref.read(connectionProvider), connection) &&
+      connection.socketGeneration == generation &&
+      ref.read(forwardAccessProvider) == access &&
+      ref.read(homeStateProvider).scope?.key == source) {
+    await showForwardCopy(context, result.first, selection: result);
   }
 }
 
 class _ForwardCopy extends ConsumerStatefulWidget {
   const _ForwardCopy(
-    this.message,
+    this.messages,
     this.account,
     this.source,
     this.connection,
-    this.serverForward,
+    this.generation,
+    this.access,
     this.galleryActive,
     this.verified,
   );
-  final bool serverForward;
   final ValueNotifier<bool>? galleryActive;
   final bool verified;
-  final Message message;
+  final List<Message> messages;
   final String account, source;
   final Object connection;
+  final int generation, access;
   @override
   ConsumerState<_ForwardCopy> createState() => _ForwardCopyState();
 }
@@ -986,110 +1137,191 @@ class _ForwardCopy extends ConsumerStatefulWidget {
 class _ForwardCopyState extends ConsumerState<_ForwardCopy> {
   String _query = '';
   String? _target, _folder, _error;
-  final _requests = <String, String>{};
   bool _sending = false;
-  Iterable<_NavigationPlace> _places(HomeData data) =>
-      _availableNavigationPlaces(data, widget.account).where(
-        (p) =>
-            p.key != widget.source &&
-            (p.scope is DmScope ||
-                (p.scope is ChannelScope &&
-                    (p.scope as ChannelScope).community != null &&
-                    (p.scope as ChannelScope).channel.type == 'text')),
-      );
-  Scope? _resolve() {
-    if (!mounted ||
-        ref.read(sessionProvider)?.userId != widget.account ||
-        !identical(ref.read(connectionProvider), widget.connection)) {
-      return null;
+  final _contacts = <String, DiscoveryItem>{};
+  String? _nextContacts;
+  bool _loadingContacts = false, _contactsFailed = false;
+
+  Future<void> _fetchContacts() async {
+    if (_loadingContacts || !mounted) return;
+    _loadingContacts = true;
+    try {
+      final capabilities = await ref.read(discoveryCapabilitiesProvider.future);
+      if (!mounted || !capabilities.social || !_valid()) return;
+      final rows = await ref
+          .read(discoveryRepositoryProvider)
+          .feed(filter: 'friends', cursor: _nextContacts);
+      if (!_valid()) return;
+      for (final contact in rows.items) {
+        if (contact.kind == 'friend' &&
+            contact.status == 'accepted' &&
+            contact.nick.trim().isNotEmpty) {
+          _contacts[contact.id] = contact;
+        }
+      }
+      _contactsFailed = false;
+      _nextContacts = rows.cursor;
+    } catch (_) {
+      _contactsFailed = true;
+    } finally {
+      if (mounted) setState(() => _loadingContacts = false);
     }
-    final home = ref.read(homeStateProvider);
-    if (widget.galleryActive?.value == false) return null;
-    // A verified, actively viewed message may predate the local history.
-    // Only the server-authorized ID-based operation can use that exception.
-    final m = widget.message;
-    final indexed =
-        widget.serverForward &&
-        widget.verified &&
-        widget.galleryActive?.value == true &&
-        ((m.dmId != null && widget.source == 'd:${m.dmId}') ||
-            (m.channelId != null && widget.source == 'c:${m.channelId}'));
-    if (home.scope?.key != widget.source ||
-        !indexed &&
-            !home.messages.any(
-              (m) =>
-                  m.id == widget.message.id &&
-                  m.text == widget.message.text &&
-                  m.attachments.firstOrNull?.fileId ==
-                      widget.message.attachments.firstOrNull?.fileId,
-            )) {
-      return null;
-    }
-    return _places(home).where((v) => v.key == _target).firstOrNull?.scope;
   }
 
-  Future<void> _send() async {
+  @override
+  void initState() {
+    super.initState();
+    _fetchContacts();
+    widget.galleryActive?.addListener(_galleryChanged);
+  }
+
+  @override
+  void dispose() {
+    widget.galleryActive?.removeListener(_galleryChanged);
+    super.dispose();
+  }
+
+  void _galleryChanged() {
+    if (widget.galleryActive?.value == false) _dismissStaleForward(context);
+  }
+
+  Iterable<_NavigationPlace> _places(HomeData data) sync* {
+    if (ref
+                .read(messageFeaturesProvider)
+                .asData
+                ?.value
+                .contains('saved_messages_v') ==
+            true &&
+        !(data.scope is DmScope && (data.scope as DmScope).thread.isSaved)) {
+      yield const _NavigationPlace(null, 'Избранное', 'Личное пространство');
+    }
+    final known = {
+      for (final d in data.dms)
+        if (!d.isGroup)
+          for (final member in d.members)
+            if (member.userId != widget.account) member.nick.toLowerCase(),
+    };
+    for (final p in _availableNavigationPlaces(data, widget.account)) {
+      final scope = p.scope;
+      if (p.key == widget.source) continue;
+      if (scope is DmScope ||
+          scope is ChannelScope &&
+              (scope.community == null
+                  ? scope.channel.canPublish
+                  : scope.channel.type == 'text')) {
+        yield p;
+      }
+    }
+    for (final entry in _contacts.values) {
+      if (!known.contains(entry.nick.toLowerCase())) {
+        yield _NavigationPlace.contact(entry);
+      }
+    }
+  }
+
+  bool _valid() {
+    if (!mounted ||
+        ref.read(sessionProvider)?.userId != widget.account ||
+        !identical(ref.read(connectionProvider), widget.connection) ||
+        ref.read(connectionProvider).socketGeneration != widget.generation ||
+        ref.read(forwardAccessProvider) != widget.access ||
+        widget.galleryActive?.value == false ||
+        ref
+                .read(messageFeaturesProvider)
+                .asData
+                ?.value
+                .contains('forward_privacy_v') !=
+            true) {
+      return false;
+    }
+    final home = ref.read(homeStateProvider);
+    if (home.scope?.key != widget.source) return false;
+    return _sourcesPresent(home);
+  }
+
+  bool _sourcesPresent(HomeData home) {
+    return widget.messages.every((m) {
+      final matching = home.messages.where((v) => v.id == m.id).firstOrNull;
+      if (matching != null) return _sameForwardSource(m, matching);
+      return widget.verified &&
+          widget.galleryActive?.value == true &&
+          ((m.dmId != null && widget.source == 'd:${m.dmId}') ||
+              (m.channelId != null && widget.source == 'c:${m.channelId}'));
+    });
+  }
+
+  Future<void> _prepare() async {
     if (_sending) return;
     setState(() {
       _sending = true;
       _error = null;
     });
     try {
-      final m = widget.message;
-      final a = m.attachments.firstOrNull;
-      if (_resolve() == null) throw StateError('unavailable');
-      if (widget.serverForward) {
-        final dest = _resolve()!;
-        if (!ref
-            .read(messageFeaturesProvider)
-            .requireValue
-            .contains('message_forward_v')) {
-          throw StateError('unavailable');
-        }
-        await ref
-            .read(chatRepositoryProvider)
-            .messageAction(
-              'message_forward',
-              requestId: _requests.putIfAbsent(dest.key, newClientRequestId),
-              origin: m.id,
-              dmId: dest is DmScope ? dest.thread.id : null,
-              channelId: dest is ChannelScope ? dest.channel.id : null,
-            );
-      } else if (a != null) {
-        final bytes = await ref.read(fileApiProvider).download(a.fileId);
-        final dest = _resolve();
-        if (dest == null || bytes.length != a.sizeBytes) {
-          throw StateError('unavailable');
-        }
-        await ref
-            .read(fileApiProvider)
-            .upload(
-              channelId: dest is ChannelScope ? dest.channel.id : null,
-              dmId: dest is DmScope ? dest.thread.id : null,
-              filename: a.filename,
-              bytes: bytes,
-              mime: a.mime,
-              text: m.text,
-            );
+      if (!_valid()) throw GrchatException('NOT_FOUND');
+      final repo = ref.read(chatRepositoryProvider);
+      _NavigationPlace? place() =>
+          _places(ref.read(homeStateProvider))
+              .where((v) => v.key == _target)
+              .firstOrNull;
+      final selected = place();
+      if (selected == null) throw GrchatException('NO_PERMISSION');
+      final Scope dest;
+      final contact = selected.contact;
+      if (contact != null) {
+        // Only the explicit confirmation opens a thread. Do not send anything.
+        final id = await repo.openDm(contact.nick);
+        if (!_valid()) return;
+        final home = ref.read(homeStateProvider.notifier);
+        await home.refreshDms();
+        if (!_valid()) return;
+        final thread = ref
+            .read(homeStateProvider)
+            .dms
+            .where(
+              (d) =>
+                  d.id == id &&
+                  !d.isSaved &&
+                  !d.isGroup &&
+                  d.members.where((m) => m.userId != widget.account).length ==
+                      1 &&
+                  d.members.any(
+                    (m) => m.userId != widget.account && m.nick == contact.nick,
+                  ),
+            )
+            .firstOrNull;
+        if (thread == null) throw GrchatException('NOT_FOUND');
+        dest = DmScope(thread, widget.account);
+        _target = dest.key;
       } else {
-        final dest = _resolve();
-        final repo = ref.read(chatRepositoryProvider);
-        if (dest is DmScope) {
-          await repo.sendDm(dest.thread.id, m.text);
-        } else if (dest is ChannelScope) {
-          await repo.sendChannel(dest.channel.id, m.text);
-        } else {
-          throw StateError('unavailable');
-        }
+        dest =
+            selected.scope ?? DmScope(await repo.openSaved(), widget.account);
       }
-      if (mounted) Navigator.pop(context, true);
-    } catch (_) {
+      if (!_valid()) return;
+      if (ref.read(forwardDraftsProvider).containsKey(dest.key)) {
+        setState(
+          () => _error =
+              'В этом чате уже есть пересылка. Завершите её или отмените.',
+        );
+        return;
+      }
+      final allowed = await repo.previewForward(dest.key, widget.messages);
+      if (!_valid() || place() == null) throw GrchatException('NOT_FOUND');
       if (mounted) {
-        setState(() {
-          _sending = false;
-          _error = 'Не удалось отправить. Проверьте доступ к сообщению и получателю.';
-        });
+        Navigator.pop(context, (
+          dest,
+          preparedForward(dest.key, widget.messages, allowed),
+        ));
       }
+    } catch (error) {
+      if (mounted) {
+        setState(
+          () => _error = error is GrchatException
+              ? forwardFailure(error)
+              : 'Не удалось подготовить пересылку. Проверьте соединение.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _sending = false);
     }
   }
 
@@ -1098,10 +1330,11 @@ class _ForwardCopyState extends ConsumerState<_ForwardCopy> {
     final home = ref.watch(homeStateProvider);
     if (ref.watch(sessionProvider)?.userId != widget.account ||
         home.scope?.key != widget.source ||
-        !identical(ref.watch(connectionProvider), widget.connection)) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) Navigator.pop(context);
-      });
+        ref.watch(forwardAccessProvider) != widget.access ||
+        ref.watch(connectionProvider).socketGeneration != widget.generation ||
+        !identical(ref.watch(connectionProvider), widget.connection) ||
+        !_sourcesPresent(home)) {
+      _dismissStaleForward(context);
       return const SizedBox.shrink();
     }
     final folders = ref.watch(workspaceFoldersProvider);
@@ -1117,7 +1350,69 @@ class _ForwardCopyState extends ConsumerState<_ForwardCopy> {
         )
         .toList();
     final selected = places.where((v) => v.key == _target).firstOrNull;
-    final m = widget.message;
+    final m = widget.messages.first;
+    final media = MediaQuery.of(context);
+    final available =
+        media.size.height - media.viewInsets.vertical - media.padding.vertical;
+    final compact =
+        available < 460 || (available < 560 && media.textScaler.scale(16) > 24);
+    final close = IconButton(
+      tooltip: 'Закрыть',
+      onPressed: _sending ? null : () => Navigator.pop(context),
+      icon: const Icon(Icons.close),
+    );
+    final filters = folders.items.isEmpty
+        ? null
+        : SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                for (final f in folders.items)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: ChoiceChip(
+                      label: Text(
+                        f.name,
+                        style: TextStyle(
+                          color: f.id == _folder
+                              ? colors.accent
+                              : colors.textSecondary,
+                        ),
+                      ),
+                      selectedColor: colors.accentMuted,
+                      checkmarkColor: colors.accent,
+                      selected: f.id == _folder,
+                      onSelected: _sending
+                          ? null
+                          : (v) => setState(() {
+                              _folder = v ? f.id : null;
+                              _target = null;
+                            }),
+                    ),
+                  ),
+              ],
+            ),
+          );
+    final actions = <Widget>[
+      if ((_contactsFailed || _nextContacts != null) && _folder == null)
+        TextButton(
+          key: const ValueKey('forward.contacts.more'),
+          onPressed: _loadingContacts || _sending
+              ? null
+              : () {
+                  setState(() {});
+                  _fetchContacts();
+                },
+          child: Text(
+            _contactsFailed ? 'Повторить загрузку друзей' : 'Ещё друзья',
+          ),
+        ),
+      if (_error != null) Text(_error!, style: TextStyle(color: colors.danger)),
+    ];
+    // When the IME is visible, keep the same focused input and put optional
+    // controls in the scrolling list so a recipient always has room.
+    final prefix = <Widget>[if (compact) ?filters];
+    final count = places.isEmpty ? 1 : places.length;
     return PopScope(
       canPop: !_sending,
       child: Dialog(
@@ -1128,130 +1423,153 @@ class _ForwardCopyState extends ConsumerState<_ForwardCopy> {
           width: 540,
           height: 582,
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(20, 14, 20, 16),
+            padding: compact
+                ? const EdgeInsets.symmetric(horizontal: 12, vertical: 8)
+                : const EdgeInsets.fromLTRB(20, 14, 20, 16),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                if (!compact) ...[
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          widget.messages.length == 1
+                              ? 'Переслать сообщение'
+                              : 'Переслать · ${widget.messages.length}',
+                          style: Theme.of(context).textTheme.titleLarge,
+                        ),
+                      ),
+                      close,
+                    ],
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6, bottom: 14),
+                    child: Text(
+                      [
+                        for (final file in m.attachments) file.filename,
+                        m.text,
+                      ].join(' · '),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: colors.textSecondary),
+                    ),
+                  ),
+                ],
                 Row(
+                  key: const ValueKey('forward.searchRow'),
                   children: [
                     Expanded(
-                      child: Text(
-                        widget.serverForward
-                            ? 'Переслать сообщение'
-                            : 'Переслать копию',
-                        style: Theme.of(context).textTheme.titleLarge,
+                      child: TextField(
+                        key: const ValueKey('forward.search'),
+                        enabled: !_sending,
+                        autofocus: true,
+                        decoration: const InputDecoration(
+                          prefixIcon: Icon(Icons.search),
+                          hintText: 'Имя, группа или канал',
+                        ),
+                        onChanged: (v) => setState(() {
+                          _query = v.trim().toLowerCase();
+                          _target = null;
+                        }),
                       ),
                     ),
-                    IconButton(
-                      tooltip: 'Закрыть',
-                      onPressed: _sending ? null : () => Navigator.pop(context),
-                      icon: const Icon(Icons.close),
-                    ),
+                    if (compact) close,
                   ],
                 ),
-                Padding(
-                  padding: const EdgeInsets.only(top: 6, bottom: 14),
-                  child: Text(
-                    [
-                      for (final file in m.attachments) file.filename,
-                      m.text,
-                    ].join(' · '),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: colors.textSecondary),
-                  ),
-                ),
-                TextField(
-                  key: const ValueKey('forward.search'),
-                  enabled: !_sending,
-                  autofocus: true,
-                  decoration: const InputDecoration(
-                    prefixIcon: Icon(Icons.search),
-                    hintText: 'Имя, группа или канал',
-                  ),
-                  onChanged: (v) => setState(() {
-                    _query = v.trim().toLowerCase();
-                    _target = null;
-                  }),
-                ),
-                if (folders.items.isNotEmpty)
-                  SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: Row(
-                      children: [
-                        for (final f in folders.items)
-                          Padding(
-                            padding: const EdgeInsets.only(right: 6),
-                            child: ChoiceChip(
-                              label: Text(f.name),
-                              selected: f.id == _folder,
-                              onSelected: _sending
-                                  ? null
-                                  : (v) => setState(() {
-                                      _folder = v ? f.id : null;
-                                      _target = null;
-                                    }),
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-                const SizedBox(height: 8),
+                if (!compact) ?filters,
+                SizedBox(height: compact ? 4 : 8),
                 Expanded(
                   child: ScrollFoot(
                     color: colors.surfaceElevated,
-                    child: places.isEmpty
-                        ? const Center(child: Text('Нет доступных получателей'))
-                        : ListView.builder(
-                            padding: const EdgeInsets.only(bottom: 18),
-                            itemCount: places.length,
-                            itemBuilder: (_, i) {
-                              final p = places[i];
-                              return ListTile(
-                                key: ValueKey('dest.${p.key}'),
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(14),
-                                ),
-                                selectedTileColor: colors.accentMuted,
-                                selected: p == selected,
-                                leading: Avatar(p.label, radius: 18),
-                                title: Text(
-                                  p.label,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                                subtitle: Text(
-                                  p.hint,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                                trailing: p == selected
-                                    ? Icon(
-                                        Icons.check_circle,
-                                        color: colors.accent,
-                                      )
-                                    : null,
-                                onTap: _sending
-                                    ? null
-                                    : () => setState(() => _target = p.key),
-                              );
-                            },
+                    child: ListView.builder(
+                      keyboardDismissBehavior:
+                          ScrollViewKeyboardDismissBehavior.onDrag,
+                      padding: const EdgeInsets.only(bottom: 18),
+                      itemCount:
+                          prefix.length +
+                          count +
+                          (compact ? actions.length : 0),
+                      itemBuilder: (_, index) {
+                        if (index < prefix.length) return prefix[index];
+                        final i = index - prefix.length;
+                        if (i >= count) return actions[i - count];
+                        if (places.isEmpty) {
+                          return const Center(
+                            child: Text('Нет доступных получателей'),
+                          );
+                        }
+                        final p = places[i];
+                        return ListTile(
+                          key: ValueKey('dest.${p.key}'),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
                           ),
+                          selectedTileColor: colors.accentMuted,
+                          selected: p == selected,
+                          leading: p.key == 'saved'
+                              ? Icon(
+                                  Icons.bookmark_outline,
+                                  color: colors.accent,
+                                )
+                              : Avatar(p.label, radius: 18),
+                          title: Text(
+                            p.label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          subtitle: Text(
+                            p.hint,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          trailing: p == selected
+                              ? Icon(Icons.check_circle, color: colors.accent)
+                              : null,
+                          onTap: _sending
+                              ? null
+                              : () {
+                                  if (compact) FocusScope.of(context).unfocus();
+                                  setState(() => _target = p.key);
+                                },
+                        );
+                      },
+                    ),
                   ),
                 ),
-                if (_error != null)
-                  Text(_error!, style: TextStyle(color: colors.danger)),
-                const SizedBox(height: 10),
+                if (!compact) ...actions,
+                SizedBox(height: compact ? 4 : 10),
                 Row(
                   children: [
                     Expanded(
-                      child: Text(
-                        selected == null
-                            ? 'Без имени автора'
-                            : '${selected.label}\nБез имени автора',
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                      ),
+                      child: selected == null
+                          ? const Text(
+                              'Выберите получателя',
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                            )
+                          : Tooltip(
+                              message: '${selected.label}\nОткроется черновик',
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    selected.label,
+                                    key: const ValueKey('forward.destination'),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                  Text(
+                                    compact
+                                        ? 'В черновик'
+                                        : 'Откроется черновик',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ],
+                              ),
+                            ),
                     ),
                     const SizedBox(width: 8),
                     FilledButton.icon(
@@ -1260,9 +1578,9 @@ class _ForwardCopyState extends ConsumerState<_ForwardCopy> {
                         visualDensity: VisualDensity.standard,
                         minimumSize: const Size(100, 44),
                       ),
-                      onPressed: selected == null || _sending ? null : _send,
-                      icon: const Icon(Icons.send_rounded, size: 17),
-                      label: Text(_sending ? 'Отправка…' : 'Отправить'),
+                      onPressed: selected == null || _sending ? null : _prepare,
+                      icon: const Icon(Icons.arrow_forward_rounded, size: 17),
+                      label: Text(_sending ? 'Проверка…' : 'Далее'),
                     ),
                   ],
                 ),

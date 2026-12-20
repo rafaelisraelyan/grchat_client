@@ -5,6 +5,8 @@ import 'dart:math';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:grchat_client/src/app/providers.dart';
+import 'package:grchat_client/src/chat/home_state.dart';
+import 'package:grchat_client/src/chat/pending_operations.dart';
 import 'package:grchat_client/src/media/media_cache_provider.dart';
 import 'package:grchat_client/src/media/media_disk_cache.dart';
 import 'package:grchat_client/src/transport/grchat_connection.dart';
@@ -16,6 +18,13 @@ Future<ProviderContainer> openMediaFixtureAccount(
 ) async {
   final container = ProviderContainer(
     overrides: [
+      pendingOperationsProvider.overrideWith((ref) {
+        final root = Directory.systemTemp.createTemp('grchat_fixture_pending_');
+        ref.onDispose(
+          () => unawaited(root.then((d) => d.delete(recursive: true))),
+        );
+        return PendingOperations.profile(() => root);
+      }),
       mediaDiskCacheProvider.overrideWith((ref) {
         Directory? cacheRoot;
         ref.onDispose(() {

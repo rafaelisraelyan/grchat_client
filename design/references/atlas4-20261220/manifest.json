@@ -1,0 +1,128 @@
+[
+  {
+    "file": "svg/01-tablet-navigation.svg",
+    "title": "Планшет · постоянная навигация",
+    "description": "В двухпанельном режиме разделы находятся над аккаунтом. Без дублирующей шторки.",
+    "width": 1080,
+    "height": 760
+  },
+  {
+    "file": "svg/02-navigation-icon-geometry.svg",
+    "title": "Desktop · навигационные кнопки",
+    "description": "Счётчик снизу справа от иконки; одинаковая геометрия, симметричный активный фон.",
+    "width": 370,
+    "height": 724
+  },
+  {
+    "file": "svg/03-desktop-sidebar-expanded.svg",
+    "title": "Desktop · обычная ширина сайдбара",
+    "description": "Полный список диалогов, невидимая граница между сайдбаром и чатом.",
+    "width": 1440,
+    "height": 900
+  },
+  {
+    "file": "svg/04-desktop-sidebar-collapsed.svg",
+    "title": "Desktop · компактный сайдбар",
+    "description": "Только аватары, без имён, превью и счётчиков строк. Глобальные разделы остаются доступны.",
+    "width": 1440,
+    "height": 900
+  },
+  {
+    "file": "svg/05-sidebar-resize-hover.svg",
+    "title": "Atlas Adaptive Sidebar · наведение",
+    "description": "Невидимая зона захвата 6–8 dp. Акцент и курсор ↔ только при наведении или перетаскивании.",
+    "width": 960,
+    "height": 720
+  },
+  {
+    "file": "svg/06-window-minimum-mobile-layout.svg",
+    "title": "Windows · компактный формат 400 × 600 dp",
+    "description": "Минимальный размер предварительный, проверить DPI и системный декор. Однопанельная навигация.",
+    "width": 400,
+    "height": 600
+  },
+  {
+    "file": "svg/07-saved-messages.svg",
+    "title": "Избранное · личное пространство",
+    "description": "Кнопка закладки рядом с настройками. Личное хранилище заметок, сообщений и файлов.",
+    "width": 1120,
+    "height": 760
+  },
+  {
+    "file": "svg/08-forward-draft.svg",
+    "title": "Пересылка · черновик у получателя",
+    "description": "После выбора получателя открыт его чат. Отправки ещё нет. Черновик над полем ввода.",
+    "width": 1120,
+    "height": 760
+  },
+  {
+    "file": "svg/09-forward-preview-settings.svg",
+    "title": "Пересылка · предпросмотр",
+    "description": "Предпросмотр только выбранного сообщения, имя автора и подпись управляются раздельно.",
+    "width": 1000,
+    "height": 760
+  },
+  {
+    "file": "svg/10-forward-privacy.svg",
+    "title": "Конфиденциальность · пересылка",
+    "description": "Настройка автора обязательна на сервере; если запрещено, заголовок анонимен и некликабелен.",
+    "width": 960,
+    "height": 650
+  },
+  {
+    "file": "svg/11-titlebar-update-hover.svg",
+    "title": "Desktop Shell · иконка обновления и hover",
+    "description": "Иконка расширяется влево, системные кнопки окна остаются неподвижными.",
+    "width": 900,
+    "height": 218
+  },
+  {
+    "file": "svg/12-dynamic-status-priority.svg",
+    "title": "Atlas Dynamic Status · приоритеты",
+    "description": "Потеря сети > вызов > музыка/голос > передача > обычные события. Центральный статус меняется, правые индикаторы компактны.",
+    "width": 1040,
+    "height": 380
+  },
+  {
+    "file": "svg/13-global-media-player.svg",
+    "title": "Global Media Player · компактный и расширенный",
+    "description": "Центральный плеер активной записи; раскрытие очереди аудиозаписей исходного диалога.",
+    "width": 1080,
+    "height": 760
+  },
+  {
+    "file": "svg/14-social-home-expanded.svg",
+    "title": "Social Home · развёрнутая лента",
+    "description": "Один переключатель плотности в заголовке, рядом социальные уведомления. Истории и статусы над публикациями.",
+    "width": 1280,
+    "height": 920
+  },
+  {
+    "file": "svg/15-social-home-compact.svg",
+    "title": "Social Home · компактная лента",
+    "description": "Один переключатель плотности в заголовке, рядом социальные уведомления. Истории и статусы над публикациями.",
+    "width": 1280,
+    "height": 920
+  },
+  {
+    "file": "svg/16-social-notification-center.svg",
+    "title": "Social Notification Center",
+    "description": "Заявки и приглашения находятся в отдельном центре, не занимают ленту публикаций.",
+    "width": 1120,
+    "height": 760
+  },
+  {
+    "file": "svg/17-status-and-stories.svg",
+    "title": "Status & Stories · создание и просмотр",
+    "description": "Пользователь выбирает текст/медиа, длительность и аудиторию. Приватность и истечение срока проверяются сервером.",
+    "width": 1000,
+    "height": 650
+  },
+  {
+    "file": "svg/18-server-room-hierarchy.svg",
+    "title": "Сервер · структурная иерархия",
+    "description": "Текстовые комнаты, категории и голосовые участники сохраняют имена и привычную структуру. Не сворачиваются до аватаров.",
+    "width": 1060,
+    "height": 730
+  }
+]

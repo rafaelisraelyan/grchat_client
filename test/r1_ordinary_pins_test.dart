@@ -68,37 +68,46 @@ class _Connection extends GrchatConnection {
 }
 
 void main() {
-  test(
-    'attribution requires server-approved scope and survives a reaction',
-    () {
-      final fields = <String, dynamic>{
-        'message_id': 'original',
+  test('only a server projected author survives a reaction, legacy source links fail closed', () {
+    final fields = <String, dynamic>{
+      'author_id': 'anna',
+      'author_nick': 'Анна',
+    };
+    final action = MessageActionState.fromJson({
+      'forwarded': true,
+      'forward_origin': fields,
+    });
+    expect(action.origin?.authorId, 'anna');
+    expect(
+      action.reactionChanged({'reaction_version': 1}).origin?.author,
+      'Анна',
+    );
+    expect(action.hideOrigin().origin, isNull);
+    expect(action.hideOrigin().forwarded, isTrue);
+    for (final forbidden in [
+      'message_id',
+      'channel_id',
+      'dm_id',
+      'source_type',
+      'url',
+    ]) {
+      expect(ForwardOrigin.parse({...fields, forbidden: 'hidden'}), isNull);
+    }
+    expect(
+      ForwardOrigin.parse({
         'author_nick': 'Анна',
         'source_type': 'room',
         'channel_id': 'channel',
-      };
-      final action = MessageActionState.fromJson({
-        'forwarded': true,
-        'forward_origin': fields,
-      });
-      expect(action.origin?.channelId, 'channel');
-      expect(
-        action.reactionChanged({'reaction_version': 1}).origin?.id,
-        'original',
-      );
-      expect(action.hideOrigin().origin, isNull);
-      expect(action.hideOrigin().forwarded, isTrue);
-      expect(ForwardOrigin.parse({...fields, 'dm_id': 'other'}), isNull);
-      expect(
-        ForwardOrigin.parse({...fields, 'source_type': 'unknown'}),
-        isNull,
-      );
-      expect(
-        MessageActionState.fromJson({'forward_origin': fields}).origin,
-        isNull,
-      );
-    },
-  );
+        'message_id': 'original',
+      }),
+      isNull,
+    );
+    expect(ForwardOrigin.parse({...fields, 'author_id': ''}), isNull);
+    expect(
+      MessageActionState.fromJson({'forward_origin': fields}).origin,
+      isNull,
+    );
+  });
 
   for (final enabled in [true, false]) {
     testWidgets('pin list at 150% scaling with capability $enabled', (
