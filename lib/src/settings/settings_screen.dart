@@ -11,7 +11,7 @@ import '../app/providers.dart';
 import '../auth/auth_screen.dart' show requestPasswordResetOnLogin;
 import '../app/theme.dart';
 import '../call/call_state.dart';
-import '../call/group_call.dart' show groupCallProvider;
+import '../call/group_call.dart' show GroupPhase, groupCallProvider;
 import '../call/reconnect_watch.dart';
 import '../desktop/autostart.dart';
 import '../desktop/desktop.dart';
@@ -65,6 +65,7 @@ class _MediaDevicesSectionState extends ConsumerState<_MediaDevicesSection> {
   List<MediaDeviceInfo>? _cameras;
   List<MediaDeviceInfo>? _mics;
   bool _loading = false;
+  bool _selecting = false;
 
   @override
   void initState() {
@@ -111,44 +112,79 @@ class _MediaDevicesSectionState extends ConsumerState<_MediaDevicesSection> {
     }
   }
 
-  /// A camera pick pressed while some call/room is live switches the
-  /// capture NOW (P2P via replaceTrack, LiveKit rooms via
-  /// setVideoInputDevice). Empty id = Сбросить выбор → the default rule
-  /// (first physical camera). Returns true when a live session applied it.
-  /// [auto] = the «Автоматически» branch: no device was named, so the P2P
-  /// path may land on another WORKING camera instead of failing when the
-  /// default is held by another program (§dial-camera-walk).
-  Future<bool> _applyCameraLive(String id, {bool auto = false}) async {
+  /// Use the same device list that produced the user's choice. Pick exactly
+  /// one live session before awaiting a native switch. A failed operation
+  /// cannot change the saved preference or try the device in another room.
+  Future<void> _selectDevice(String? requested, {required bool camera}) async {
+    final automatic = requested == null || requested.isEmpty;
+    final entries = (camera ? _cameras : _mics) ?? const <MediaDeviceInfo>[];
+    final target = automatic
+        ? MediaPrefs.defaultDeviceIdFrom(
+            entries.map((e) => (id: e.deviceId, label: e.label)).toList(),
+          )
+        : requested;
+    if (_selecting) return;
+    if (target == null) {
+      Toast.error(context, 'Устройство недоступно. Обновите список.');
+      return;
+    }
+    setState(() => _selecting = true);
+    var saving = false;
     try {
-      if (await ref
-          .read(callStateProvider.notifier)
-          .switchCamera(id, auto: auto)) {
-        return true;
+      final call = ref.read(callStateProvider);
+      final direct =
+          call?.phase == CallPhase.active &&
+          (!camera || (call!.video && !call.sharingScreen));
+      String? selection = automatic ? null : requested;
+      if (direct) {
+        final session = ref.read(callStateProvider.notifier);
+        final applied = camera
+            ? await session.switchCamera(target, auto: automatic)
+            : await session.switchMicrophone(target);
+        if (!applied) throw StateError('device switch failed');
+        if (camera && automatic && session.activeCameraId != target) {
+          selection = session.activeCameraId;
+        }
+      } else if (ref.read(groupCallProvider)?.phase == GroupPhase.active) {
+        final session = ref.read(groupCallProvider.notifier);
+        final applied = camera
+            ? await session.switchVideoDevice(target)
+            : await session.switchMicDevice(target);
+        if (!applied) throw StateError('device switch failed');
+      } else if (ref.read(voiceSessionProvider) != null) {
+        final session = ref.read(voiceSessionProvider.notifier);
+        final applied = camera
+            ? await session.switchVideoDevice(target)
+            : await session.switchMicDevice(target);
+        if (!applied) throw StateError('device switch failed');
       }
-      if (await ref.read(groupCallProvider.notifier).switchVideoDevice(id)) {
-        return true;
+      saving = true;
+      if (camera) {
+        await MediaPrefs.setCameraDeviceId(selection);
+      } else {
+        await MediaPrefs.setMicDeviceId(selection);
       }
-      if (await ref.read(voiceSessionProvider.notifier).switchVideoDevice(id)) {
-        return true;
+      await _loadSelection();
+      if (mounted && (camera ? _cameraId : _micId) != selection) {
+        throw StateError('device preference not saved');
       }
-    } catch (_) {}
-    return false;
-  }
-
-  /// Same for the microphone pick (replaceTrack / setAudioInputDevice).
-  Future<bool> _applyMicLive(String id) async {
-    try {
-      if (await ref.read(callStateProvider.notifier).switchMicrophone(id)) {
-        return true;
+    } catch (_) {
+      if (mounted) {
+        Toast.error(
+          context,
+          saving
+              ? 'Не удалось сохранить выбор устройства.'
+              : (camera
+                    ? 'Не удалось сменить камеру.'
+                    : 'Не удалось сменить микрофон.'),
+        );
       }
-      if (await ref.read(groupCallProvider.notifier).switchMicDevice(id)) {
-        return true;
+    } finally {
+      if (mounted) {
+        setState(() => _selecting = false);
+        await _refresh();
       }
-      if (await ref.read(voiceSessionProvider.notifier).switchMicDevice(id)) {
-        return true;
-      }
-    } catch (_) {}
-    return false;
+    }
   }
 
   @override
@@ -161,19 +197,7 @@ class _MediaDevicesSectionState extends ConsumerState<_MediaDevicesSection> {
           entries: _cameras,
           currentId: _cameraId,
           virtualLabels: true,
-          onChange: (id) async {
-            await MediaPrefs.setCameraDeviceId(id);
-            // Live application: first P2P, then LiveKit rooms; «Автомати
-            // чески» resolves the default rule (first physical camera).
-            if (id == null || id.isEmpty) {
-              final def = await MediaPrefs.defaultCameraId();
-              if (def != null) await _applyCameraLive(def, auto: true);
-            } else {
-              await _applyCameraLive(id);
-            }
-            await _loadSelection();
-            await _refresh();
-          },
+          onChange: (id) => _selectDevice(id, camera: true),
         ),
         _pickRow(
           icon: Icons.mic,
@@ -181,17 +205,7 @@ class _MediaDevicesSectionState extends ConsumerState<_MediaDevicesSection> {
           entries: _mics,
           currentId: _micId,
           virtualLabels: false,
-          onChange: (id) async {
-            await MediaPrefs.setMicDeviceId(id);
-            if (id == null || id.isEmpty) {
-              final def = await MediaPrefs.defaultMicId();
-              if (def != null) await _applyMicLive(def);
-            } else {
-              await _applyMicLive(id);
-            }
-            await _loadSelection();
-            await _refresh();
-          },
+          onChange: (id) => _selectDevice(id, camera: false),
         ),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
@@ -262,7 +276,7 @@ class _MediaDevicesSectionState extends ConsumerState<_MediaDevicesSection> {
                       ),
                     ),
                 ],
-                onChanged: (v) => onChange(v),
+                onChanged: _selecting ? null : (v) => onChange(v),
               ),
             ),
     );
