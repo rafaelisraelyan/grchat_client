@@ -1,5 +1,37 @@
 enum WorkspaceRail { hidden, compact, expanded }
 
+/// Width of the expanded list is retained independently from the compact flag.
+/// A narrow viewport or a visit to a room tree never overwrites either.
+typedef SidebarSize = ({double? width, bool compact});
+
+abstract final class SidebarGeometry {
+  static const defaults = (width: null, compact: false);
+  static const collapsed = 76.0;
+  static const minimum = 240.0;
+  static const maximum = 480.0;
+  static const hideAt = 196.0;
+  static const showAt = 224.0;
+  static const step = 24.0;
+
+  static SidebarSize drag(
+    SidebarSize old,
+    double pointerWidth, {
+    required double budget,
+    required bool rooms,
+  }) {
+    if (!pointerWidth.isFinite || !budget.isFinite || budget < minimum) {
+      return old;
+    }
+    if (!rooms && pointerWidth < (old.compact ? showAt : hideAt)) {
+      return (width: old.width, compact: true);
+    }
+    return (
+      width: pointerWidth.clamp(minimum, budget.clamp(minimum, maximum)),
+      compact: rooms && old.compact,
+    );
+  }
+}
+
 /// Widths in logical pixels for the navigation, conversation and inspector.
 /// Entry uses spare space beyond the safe minimum to keep docks from flickering.
 class AdaptiveWorkspaceLayout {
@@ -7,6 +39,8 @@ class AdaptiveWorkspaceLayout {
     required this.railMode,
     required this.railExtent,
     required this.sidebar,
+    required this.expandedSidebar,
+    required this.avatarsOnly,
     required this.dockDetails,
     required this.canDockDetails,
     required this.readingMinimum,
@@ -17,7 +51,7 @@ class AdaptiveWorkspaceLayout {
   static const expandedRailWidth = 84.0;
   static const frameInset = 10.0;
   static const preferredSidebar = 370.0;
-  static const minimumSidebar = 190.0;
+  static const minimumSidebar = SidebarGeometry.minimum;
   static const detailsWidth = 230.0;
   static const _entryMargin = 24.0;
 
@@ -28,6 +62,10 @@ class AdaptiveWorkspaceLayout {
       (scale - 1).clamp(0.0, 1.0) * 62;
 
   final double sidebar;
+
+  /// The width that toggling out of avatars will actually restore.
+  final double expandedSidebar;
+  final bool avatarsOnly;
   final bool dockDetails;
   final bool canDockDetails;
   final double readingMinimum;
@@ -44,6 +82,8 @@ class AdaptiveWorkspaceLayout {
     required bool publication,
     required bool detailsRequested,
     AdaptiveWorkspaceLayout? previous,
+    SidebarSize preference = SidebarGeometry.defaults,
+    bool rooms = false,
   }) {
     final extra = ((textScale - 1).clamp(0.0, 1.0) * 112).toDouble();
     final reading = (width < 1024 ? 460.0 : 560.0) + extra * 1.35;
@@ -62,15 +102,23 @@ class AdaptiveWorkspaceLayout {
       _ => 0.0,
     };
     final inner = width - rail - (rail > 0 ? 40 : 0);
-    final sidebarBudget = (inner - reading).clamp(0.0, preferredSidebar);
+    final sidebarBudget = (inner - reading).clamp(0.0, SidebarGeometry.maximum);
     final target = width >= 1211
         ? (width * .254).roundToDouble().clamp(300.0, preferredSidebar)
         : 305.0;
     final tablet = rail == 0 && width >= 768 && sidebarBudget >= 277;
+    final avatars = rail > 0 && !rooms && preference.compact;
+    final desired = preference.width;
+    final expanded = desired != null && desired.isFinite
+        ? desired.clamp(minimumSidebar, SidebarGeometry.maximum)
+        : target;
+    final expandedSidebar = expanded.clamp(0.0, sidebarBudget);
     final sidebar = tablet
         ? (width * .36).clamp(277.0, sidebarBudget.clamp(277.0, 320.0))
+        : avatars
+        ? SidebarGeometry.collapsed
         : rail > 0
-        ? target.clamp(0.0, sidebarBudget)
+        ? expandedSidebar
         : 0.0;
     final canDockDetails =
         !publication &&
@@ -86,6 +134,8 @@ class AdaptiveWorkspaceLayout {
           ? expandedWidth
           : compactWidth,
       sidebar: sidebar,
+      expandedSidebar: expandedSidebar,
+      avatarsOnly: avatars,
       dockDetails: detailsRequested && canDockDetails,
       canDockDetails: canDockDetails,
       readingMinimum: reading,

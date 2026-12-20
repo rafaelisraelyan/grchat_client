@@ -20,10 +20,10 @@ const collectionIcons = [
 ];
 
 const systemIcons = {
-  SystemCollection.all: Icons.dashboard_rounded,
-  SystemCollection.personal: Icons.forum_rounded,
-  SystemCollection.servers: Icons.dns_rounded,
-  SystemCollection.channels: Icons.campaign_rounded,
+  SystemCollection.all: Icons.dashboard_outlined,
+  SystemCollection.personal: Icons.forum_outlined,
+  SystemCollection.servers: Icons.dns_outlined,
+  SystemCollection.channels: Icons.campaign_outlined,
 };
 Future<void> editWorkspaceFolders(BuildContext context, WidgetRef ref) =>
     Navigator.of(context).push(

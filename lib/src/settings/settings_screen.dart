@@ -399,6 +399,8 @@ enum _SettingsSection {
 class SettingsScreen extends ConsumerStatefulWidget {
   const SettingsScreen({super.key}) : _initialSection = null;
 
+  const SettingsScreen.account({super.key})
+    : _initialSection = _SettingsSection.account;
   const SettingsScreen.folders({super.key})
     : _initialSection = _SettingsSection.folders;
   const SettingsScreen.audioVideo({super.key})

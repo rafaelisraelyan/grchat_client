@@ -14,6 +14,7 @@ import '../../widgets/toast.dart';
 import '../community_layout.dart';
 import '../home_state.dart';
 import '../models.dart';
+import 'server_panel_style.dart';
 
 class CommunityChannelLayoutView extends ConsumerStatefulWidget {
   const CommunityChannelLayoutView({
@@ -105,7 +106,7 @@ class _CommunityChannelLayoutViewState
             onPressed: canEdit
                 ? () => setState(() => _editing = !_editing)
                 : null,
-            icon: const Icon(Icons.edit_outlined, size: 15),
+            icon: const Icon(Icons.edit_outlined, size: 17),
             label: Text(editing ? 'Завершить' : 'Управление каналами'),
             style: TextButton.styleFrom(
               foregroundColor: GrchatColors.of(context).textSecondary,
@@ -113,7 +114,7 @@ class _CommunityChannelLayoutViewState
                   ? GrchatColors.of(context).surfaceSelected
                   : null,
               padding: const EdgeInsets.symmetric(horizontal: 8),
-              textStyle: const TextStyle(fontSize: 11),
+              textStyle: ServerPanelStyle.management,
             ),
           ),
         if (editing) ...[
@@ -173,16 +174,26 @@ class _CommunityChannelLayoutViewState
       ],
     );
     if (widget.management || !showControls) return list;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8),
-          child: controls,
-        ),
-        divider,
-        Expanded(child: list),
-      ],
+
+    // Scrolling rooms must not hide the edit/finish action. If a keyboard
+    // or a large text scale leaves little height, allow the actions to
+    // scroll independently and keep room for the channel list itself.
+    return LayoutBuilder(
+      builder: (context, box) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: box.maxHeight * .55),
+            child: SingleChildScrollView(
+              primary: false,
+              padding: const EdgeInsets.fromLTRB(8, 4, 8, 0),
+              child: controls,
+            ),
+          ),
+          if (box.maxHeight >= 32) divider,
+          Expanded(child: list),
+        ],
+      ),
     );
   }
 
@@ -275,14 +286,14 @@ class _CommunityChannelLayoutViewState
               icon: const Icon(Icons.add, size: 17),
             ).labelOnly
           : null,
-      height: 32,
+      height: ServerPanelStyle.categoryHeight(context),
       lead: editing
           ? _LayoutDragHandle(
               data: _LayoutDrag(_DragKind.category, category.id),
               label: label,
               hint: 'Перетащить категорию',
               enabled: canEdit,
-              height: 32,
+              height: ServerPanelStyle.categoryHeight(context),
             )
           : null,
       child: Semantics(
@@ -313,7 +324,7 @@ class _CommunityChannelLayoutViewState
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: widget.management ? 13 : 11,
+                        fontSize: ServerPanelStyle.category,
                         color: GrchatColors.of(context).textSecondary,
                         fontWeight: FontWeight.w600,
                         letterSpacing: widget.management ? 0 : .35,
@@ -396,7 +407,7 @@ class _CommunityChannelLayoutViewState
         enabled: canEdit,
         showMenu: true,
         editing: editing,
-        height: widget.management ? 56 : 36,
+        height: widget.management ? 56 : ServerPanelStyle.roomHeight(context),
         tooltip: 'Действия канала ${channel.name}',
         lead: editing
             ? _LayoutDragHandle(
@@ -404,7 +415,9 @@ class _CommunityChannelLayoutViewState
                 label: channel.name,
                 hint: 'Перетащить канал',
                 enabled: canEdit,
-                height: widget.management ? 56 : 36,
+                height: widget.management
+                    ? 56
+                    : ServerPanelStyle.roomHeight(context),
               )
             : null,
         onSelected: (action) => _channelMenu(

@@ -32,6 +32,7 @@
 ## Документы проекта
 
 - [Направление](direction.md), [внешний вид](appearance.md), [движение](motion.md) и [проверка](review.md).
+- [Адаптивные разделы и список](adaptive.md) уточняют правила выбора из первоначального документа.
 - [Навигация](navigation.md), [компоновка](layout.md), [действия](interaction.md) и [создание](launcher.md).
 - [Серверы](community.md), [публикации](channel.md), [альбомы](albums.md), [медиа](media.md).
 - [Пересылка, авторство и «Избранное»](forwarding.md) и [результаты проверки](../decisions/r324-forwarding.md).

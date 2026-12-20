@@ -15,7 +15,8 @@ import 'message_list.dart';
 bool isSavedScope(Scope? scope) => scope is DmScope && scope.thread.isSaved;
 
 class SavedButton extends ConsumerStatefulWidget {
-  const SavedButton({super.key});
+  const SavedButton({super.key, this.onReveal});
+  final VoidCallback? onReveal;
   @override
   ConsumerState<SavedButton> createState() => _SavedButtonState();
 }
@@ -27,6 +28,11 @@ class _SavedButtonState extends ConsumerState<SavedButton> {
     final session = ref.read(sessionProvider);
     final repo = ref.read(chatRepositoryProvider);
     final home = ref.read(homeStateProvider.notifier);
+    if (isSavedScope(ref.read(homeStateProvider).scope) &&
+        widget.onReveal != null) {
+      widget.onReveal!();
+      return;
+    }
     final selection = home.selectionRevision;
     setState(() => _opening = true);
     try {
@@ -37,7 +43,9 @@ class _SavedButtonState extends ConsumerState<SavedButton> {
           home.selectionRevision != selection) {
         return;
       }
-      await home.selectDm(thread);
+      final opened = home.selectDm(thread);
+      if (mounted) widget.onReveal?.call();
+      await opened;
     } catch (_) {
       if (mounted && ref.read(sessionProvider) == session) {
         Toast.error(context, 'Не удалось открыть «Избранное».');

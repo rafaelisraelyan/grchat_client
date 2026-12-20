@@ -523,7 +523,12 @@ void main() {
     }
     await hit(findActionHint('Закрыть панель'));
     await Future<void>.delayed(const Duration(seconds: 11));
-    await hit(findActionHint('Настройки приложения'));
+    final appSettings = findActionHint('Настройки приложения');
+    await hit(
+      appSettings.evaluate().isNotEmpty
+          ? appSettings
+          : findActionHint('Настройки'),
+    );
     await hit(find.text('Аккаунт'));
     await visible(find.byKey(const ValueKey('profile.save')));
     await snap('profile');
@@ -537,8 +542,10 @@ void main() {
     Navigator.of(t.element(find.byType(AccountPanel))).pop();
     await t.pump(const Duration(milliseconds: 500));
     await Future<void>.delayed(const Duration(seconds: 11));
-    final all = find.text('Все');
-    await hit(all.evaluate().isNotEmpty ? all : find.byTooltip('Все'));
+    final list = findActionHint('Открыть навигацию');
+    if (list.evaluate().isNotEmpty) await hit(list);
+    await hit(find.byKey(const ValueKey('atlas.section.all')));
+    await hit(findActionHint('Ваше пространство'));
     await visible(find.text('Принять'));
     await snap('social');
     await hit(find.text('Подписки').last);

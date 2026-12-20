@@ -14,6 +14,8 @@ import '../../widgets/avatar.dart';
 import '../home_state.dart';
 import '../workspace_folders.dart';
 import 'workspace_folder_dialog.dart';
+import 'sidebar_avatar.dart';
+import 'server_panel_style.dart';
 import '../../widgets/toast.dart';
 import '../models.dart';
 import '../community_channel_access.dart';
@@ -30,7 +32,11 @@ import 'members_panel.dart';
 class ContextSidebar extends ConsumerWidget {
   const ContextSidebar({
     super.key,
-
+    this.navigation,
+    this.mobile = false,
+    this.onReveal,
+    this.onHome,
+    this.avatarsOnly = false,
     this.social = false,
     this.onGlobal,
     this.onPlaces,
@@ -41,7 +47,9 @@ class ContextSidebar extends ConsumerWidget {
     this.collapsedCategories,
   });
 
-  final VoidCallback? onGlobal, onPlaces;
+  final VoidCallback? onGlobal, onPlaces, onHome, onReveal;
+  final Widget? navigation;
+  final bool mobile, avatarsOnly;
   final bool social;
   final VoidCallback? onClear;
   final String initialQuery;
@@ -56,18 +64,48 @@ class ContextSidebar extends ConsumerWidget {
     final scope = data.scope;
 
     final folders = ref.watch(workspaceFoldersProvider);
-    if (data.activeCommunityId == null) {
-      return _CollectionList(
-        onGlobal: onGlobal,
-        onPlaces: onPlaces,
-        key: ValueKey(folders.scopeId),
-        data: data,
-        folders: folders,
-        social: social,
-        onClear: onClear,
-        initialQuery: initialQuery,
-        onQuery: onQuery,
-        onNewDm: onNewDm,
+    final rooms = data.activeCommunityId != null;
+    Widget frame(Widget content) => Material(
+      color: GrchatColors.of(context).bgSidebar,
+      child: LayoutBuilder(
+        builder: (context, box) {
+          final short = box.maxHeight < 405;
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Expanded(child: content),
+              if (navigation != null && !mobile && !short) navigation!,
+              if (!short || navigation == null)
+                UserPanel(
+                  onGlobal: rooms ? onGlobal : null,
+                  onPlaces: rooms && box.maxWidth >= 306 ? onPlaces : null,
+                  onHome: onHome,
+                  avatarsOnly: !rooms && avatarsOnly,
+                  onReveal: onReveal,
+                ),
+              if (navigation != null && mobile && !short) navigation!,
+            ],
+          );
+        },
+      ),
+    );
+    if (!rooms) {
+      return frame(
+        _CollectionList(
+          avatarsOnly: avatarsOnly,
+          showFolders: navigation != null,
+          onReveal: onReveal,
+          onGlobal: onGlobal,
+          onPlaces: onPlaces,
+          key: ValueKey(folders.scopeId),
+          data: data,
+          folders: folders,
+          social: social,
+          onClear: onClear,
+          initialQuery: initialQuery,
+          onQuery: onQuery,
+          onNewDm: onNewDm,
+        ),
       );
     }
     final found = data.communities.where((c) => c.id == data.activeCommunityId);
@@ -76,92 +114,94 @@ class ContextSidebar extends ConsumerWidget {
     final voiceAccess =
         isManager &&
         ref.watch(communityVoiceAccessSupportedProvider).value == true;
-    return SizedBox(
-      width: double.infinity,
-      child: Material(
-        color: GrchatColors.of(context).bgSidebar,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Align(
-              alignment: Alignment.centerLeft,
-              child: TextButton.icon(
-                onPressed: () {
-                  st.browseCommunity(null);
-                },
-                icon: const Icon(Icons.arrow_back, size: 17),
-                label: Text(
-                  folders.label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+    return frame(
+      SizedBox(
+        width: double.infinity,
+        child: Material(
+          color: GrchatColors.of(context).bgSidebar,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  onPressed: () {
+                    st.browseCommunity(null);
+                  },
+                  icon: const Icon(Icons.arrow_back, size: 17),
+                  label: Text(
+                    folders.label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
                 ),
               ),
-            ),
-            if (comm != null)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(10, 14, 10, 8),
-                child: InkWell(
-                  key: ValueKey(('community-heading', comm.id)),
-                  borderRadius: BorderRadius.circular(GrchatRadius.row),
-                  onTap: () => showCommunitySettings(
-                    context,
-                    community: comm,
-                    membersBuilder: (_) => const MembersPanel(settings: true),
-                    onCreateInvite: (dialogContext) async {
-                      final selected = ref.read(homeStateProvider).scope;
-                      if (selected is ChannelScope &&
-                          selected.community?.id == comm.id) {
-                        await showInviteDialog(dialogContext, ref);
-                      }
-                    },
-                    onEditVoiceAccess: voiceAccess
-                        ? (dialogContext, channel) => showCommunityVoiceAccess(
-                            dialogContext,
-                            communityId: comm.id,
-                            channel: channel,
-                          )
-                        : null,
-                  ),
+              if (comm != null)
+                Tooltip(
+                  message: comm.name,
                   child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 6,
-                      vertical: 6,
-                    ),
-                    child: Row(
-                      children: [
-                        CommunityAvatar(comm, radius: 16),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            comm.name,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 18,
-                              fontWeight: FontWeight.w700,
-                              letterSpacing: -.35,
+                    padding: const EdgeInsets.fromLTRB(10, 4, 10, 6),
+                    child: InkWell(
+                      key: ValueKey(('community-heading', comm.id)),
+                      borderRadius: BorderRadius.circular(GrchatRadius.row),
+                      onTap: () => showCommunitySettings(
+                        context,
+                        community: comm,
+                        membersBuilder: (_) =>
+                            const MembersPanel(settings: true),
+                        onCreateInvite: (dialogContext) async {
+                          final selected = ref.read(homeStateProvider).scope;
+                          if (selected is ChannelScope &&
+                              selected.community?.id == comm.id) {
+                            await showInviteDialog(dialogContext, ref);
+                          }
+                        },
+                        onEditVoiceAccess: voiceAccess
+                            ? (dialogContext, channel) =>
+                                  showCommunityVoiceAccess(
+                                    dialogContext,
+                                    communityId: comm.id,
+                                    channel: channel,
+                                  )
+                            : null,
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 6,
+                        ),
+                        child: Row(
+                          children: [
+                            CommunityAvatar(comm, radius: 16),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                comm.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: ServerPanelStyle.heading,
+                              ),
                             ),
-                          ),
+                            Icon(
+                              comm.canModerate
+                                  ? Icons.settings_outlined
+                                  : Icons.info_outline,
+                              size: 18,
+                              color: GrchatColors.of(context).textSecondary,
+                            ),
+                          ],
                         ),
-                        Icon(
-                          comm.canModerate
-                              ? Icons.settings_outlined
-                              : Icons.info_outline,
-                          size: 18,
-                          color: GrchatColors.of(context).textSecondary,
-                        ),
-                      ],
+                      ),
                     ),
                   ),
                 ),
+              Expanded(
+                child: comm == null
+                    ? const SizedBox.shrink()
+                    : _communityChannels(context, ref, comm, data, st, scope),
               ),
-            Expanded(
-              child: comm == null
-                  ? const SizedBox.shrink()
-                  : _communityChannels(context, ref, comm, data, st, scope),
-            ),
-            UserPanel(onGlobal: onGlobal, onPlaces: onPlaces),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -179,13 +219,19 @@ class ContextSidebar extends ConsumerWidget {
         ? ChannelTile(
             title: channel.name,
             selected: scope?.key == 'c:${channel.id}',
-            onTap: () => state.selectChannel(community, channel),
+            onTap: () {
+              if (scope?.key != 'c:${channel.id}') {
+                state.selectChannel(community, channel);
+              }
+              onReveal?.call();
+            },
             unread: data.unread['c:${channel.id}'],
           )
         : VoiceTile(
             channel: channel,
             community: community,
             members: data.members,
+            onReveal: onReveal,
           );
 
     return CommunityChannelLayoutView(
@@ -233,6 +279,7 @@ class ChannelTile extends StatelessWidget {
       selected: selected,
       excludeSemantics: true,
       label: 'Канал $title',
+      value: (unread ?? 0) > 0 ? 'Непрочитанных $unread' : null,
       onTap: onTap,
       child: InkWell(
         borderRadius: BorderRadius.circular(8),
@@ -241,7 +288,7 @@ class ChannelTile extends StatelessWidget {
           duration: MediaQuery.disableAnimationsOf(context)
               ? Duration.zero
               : const Duration(milliseconds: 150),
-          height: 36,
+          height: ServerPanelStyle.roomHeight(context),
           padding: const EdgeInsets.symmetric(horizontal: 8),
           decoration: BoxDecoration(
             color: selected ? c.surfaceSelected : Colors.transparent,
@@ -251,7 +298,7 @@ class ChannelTile extends StatelessWidget {
             children: [
               Icon(
                 Icons.tag,
-                size: 17,
+                size: ServerPanelStyle.roomIcon,
                 color: selected ? c.textPrimary : c.textSecondary,
               ),
               const SizedBox(width: 6),
@@ -262,7 +309,8 @@ class ChannelTile extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     color: selected ? c.textPrimary : c.textSecondary,
-                    fontWeight: selected ? FontWeight.w700 : FontWeight.w400,
+                    fontSize: ServerPanelStyle.room,
+                    fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
                   ),
                 ),
               ),
@@ -289,8 +337,10 @@ class VoiceTile extends ConsumerStatefulWidget {
     required this.channel,
     required this.community,
     required this.members,
+    this.onReveal,
   });
 
+  final VoidCallback? onReveal;
   final Channel channel;
   final Community? community;
   final List<Member> members;
@@ -363,7 +413,10 @@ class _VoiceTileState extends ConsumerState<VoiceTile> {
         onExit: (_) => setState(() => _hovered = false),
         child: InkWell(
           borderRadius: BorderRadius.circular(8),
-          onTap: () => homeSt.selectVoiceScope(community, channel),
+          onTap: () {
+            homeSt.selectVoiceScope(community, channel);
+            widget.onReveal?.call();
+          },
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 8),
             decoration: BoxDecoration(
@@ -375,12 +428,12 @@ class _VoiceTileState extends ConsumerState<VoiceTile> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 SizedBox(
-                  height: 36,
+                  height: ServerPanelStyle.roomHeight(context),
                   child: Row(
                     children: [
                       Icon(
                         Icons.volume_up_outlined,
-                        size: 17,
+                        size: ServerPanelStyle.roomIcon,
                         color: joined ? c.textPrimary : c.textSecondary,
                       ),
                       const SizedBox(width: 6),
@@ -393,6 +446,7 @@ class _VoiceTileState extends ConsumerState<VoiceTile> {
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             color: joined ? c.textPrimary : c.textSecondary,
+                            fontSize: ServerPanelStyle.room,
                             fontWeight: joined
                                 ? FontWeight.w700
                                 : FontWeight.w400,
@@ -474,7 +528,7 @@ class _VoiceTileState extends ConsumerState<VoiceTile> {
                 ),
                 for (final id in ids)
                   Padding(
-                    padding: const EdgeInsets.only(left: 24, top: 1, bottom: 1),
+                    padding: const EdgeInsets.only(left: 25, top: 2, bottom: 2),
                     child: _VoiceRowButton(
                       id: id,
                       nick: nick(id),
@@ -577,13 +631,15 @@ class _VoiceRow extends StatelessWidget {
       children: [
         AnimatedContainer(
           // Appear fast (voice already audible), fade out smoothly.
-          duration: Duration(milliseconds: speaking ? 120 : 250),
+          duration: MediaQuery.disableAnimationsOf(context)
+              ? Duration.zero
+              : Duration(milliseconds: speaking ? 120 : 250),
           padding: const EdgeInsets.all(2),
           decoration: BoxDecoration(
             shape: BoxShape.circle,
             border: Border.all(color: ring, width: 2),
           ),
-          child: Avatar(nick, radius: 10),
+          child: Avatar(nick, radius: ServerPanelStyle.participantRadius),
         ),
         const SizedBox(width: 6),
         Flexible(
@@ -591,7 +647,10 @@ class _VoiceRow extends StatelessWidget {
             nick,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(fontSize: 12, color: c.textSecondary),
+            style: TextStyle(
+              fontSize: ServerPanelStyle.participant,
+              color: c.textSecondary,
+            ),
           ),
         ),
         if (muted) ...[const SizedBox(width: 4), _muteStatus(c)],
@@ -606,7 +665,7 @@ class _VoiceRow extends StatelessWidget {
           : 'Микрофон выключен',
       child: Icon(
         Icons.mic_off,
-        size: 12,
+        size: ServerPanelStyle.micIcon,
         color: serverMuted ? Colors.red : colors.textMuted,
       ),
     );
@@ -744,6 +803,7 @@ class DmRow extends StatelessWidget {
     required this.selected,
     required this.onTap,
     this.unread,
+    this.avatarsOnly = false,
     this.muted = false,
     this.onPin,
     this.onMute,
@@ -754,6 +814,7 @@ class DmRow extends StatelessWidget {
   final bool selected;
   final VoidCallback onTap;
   final int? unread;
+  final bool avatarsOnly;
   final bool muted;
   final VoidCallback? onPin, onMute;
 
@@ -810,6 +871,41 @@ class DmRow extends StatelessWidget {
     final name = !thread.isGroup && others.length == 1
         ? others.first.displayName ?? thread.title(myId)
         : thread.title(myId);
+    final canManage = onPin != null || onMute != null;
+    void menu() => _menu(context);
+    Widget withMenu(Widget content) {
+      if (!canManage) return content;
+      return CallbackShortcuts(
+        bindings: {
+          const SingleActivator(LogicalKeyboardKey.f10, shift: true): menu,
+          const SingleActivator(LogicalKeyboardKey.contextMenu): menu,
+        },
+        child: GestureDetector(
+          onSecondaryTapUp: (details) => _menu(context, details.globalPosition),
+          child: content,
+        ),
+      );
+    }
+
+    if (avatarsOnly) {
+      return withMenu(
+        SidebarAvatar(
+          name: name,
+          selected: selected,
+          onTap: onTap,
+          onLongPress: canManage ? menu : null,
+          avatar: thread.isGroup
+              ? _GroupAvatar(members: others)
+              : others.isEmpty
+              ? Icon(Icons.bookmark_border_rounded, color: c.accent)
+              : Avatar(
+                  others.first.nick,
+                  preset: others.first.avatar,
+                  radius: 22,
+                ),
+        ),
+      );
+    }
     final hasUnread = (unread ?? 0) > 0;
     final stamp = thread.lastAt == null
         ? null
@@ -822,8 +918,6 @@ class DmRow extends StatelessWidget {
             : others.isEmpty
             ? 'Личные заметки'
             : '@${others.first.nick}');
-    final canManage = onPin != null || onMute != null;
-    void menu() => _menu(context);
     final content = Semantics(
       button: true,
       selected: selected,
@@ -980,17 +1074,7 @@ class DmRow extends StatelessWidget {
         ),
       ),
     );
-    if (!canManage) return content;
-    return CallbackShortcuts(
-      bindings: {
-        const SingleActivator(LogicalKeyboardKey.f10, shift: true): menu,
-        const SingleActivator(LogicalKeyboardKey.contextMenu): menu,
-      },
-      child: GestureDetector(
-        onSecondaryTapUp: (details) => _menu(context, details.globalPosition),
-        child: content,
-      ),
-    );
+    return withMenu(content);
   }
 }
 
@@ -1029,19 +1113,62 @@ class _GroupAvatar extends StatelessWidget {
 
 /// Bottom of the sidebar: me + settings. Theme/logout live in Settings.
 class UserPanel extends ConsumerWidget {
-  const UserPanel({super.key, this.onGlobal, this.onPlaces});
-  final VoidCallback? onGlobal, onPlaces;
+  const UserPanel({
+    super.key,
+    this.onGlobal,
+    this.onPlaces,
+    this.onHome,
+    this.onReveal,
+    this.avatarsOnly = false,
+  });
+  final VoidCallback? onGlobal, onPlaces, onHome, onReveal;
+  final bool avatarsOnly;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final s = ref.watch(sessionProvider);
     final colors = GrchatColors.of(context);
+    void openSettings() => Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => const SettingsScreen()),
+    );
+    final settings = IconButton(
+      tooltip: 'Настройки',
+      style: IconButton.styleFrom(minimumSize: const Size.square(44)),
+      icon: const Icon(Icons.settings_outlined, size: 21),
+      onPressed: openSettings,
+    ).labelOnly;
+    final saved = SavedButton(onReveal: onReveal);
+    if (avatarsOnly) {
+      return Column(
+        children: [
+          saved,
+          IconButton(
+            tooltip: 'Мой профиль',
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const SettingsScreen.account()),
+            ),
+            icon: Avatar(s?.nick ?? '?', radius: 18),
+          ),
+          settings,
+        ],
+      );
+    }
     return Container(
       color: Color.lerp(colors.bgSidebar, colors.surface, .34),
       padding: const EdgeInsets.fromLTRB(12, 6, 8, 6),
       child: Row(
         children: [
-          Avatar(s?.nick ?? '?', radius: 20),
+          if (onHome == null)
+            Avatar(s?.nick ?? '?', radius: 20)
+          else
+            IconButton(
+              tooltip: 'Ваше пространство',
+              padding: EdgeInsets.zero,
+              onPressed: onHome,
+              icon: Avatar(s?.nick ?? '?', radius: 20),
+            ),
           const SizedBox(width: 8),
           Expanded(
             child: Text(
@@ -1062,16 +1189,8 @@ class UserPanel extends ConsumerWidget {
               onPressed: onPlaces,
               icon: const Icon(Icons.swap_horiz),
             ),
-          const SavedButton(),
-          IconButton(
-            tooltip: 'Настройки',
-            style: IconButton.styleFrom(minimumSize: const Size.square(44)),
-            icon: const Icon(Icons.settings_outlined, size: 21),
-            onPressed: () => Navigator.push(
-              context,
-              MaterialPageRoute(builder: (_) => const SettingsScreen()),
-            ),
-          ).labelOnly,
+          saved,
+          settings,
         ],
       ),
     );
@@ -1080,6 +1199,9 @@ class UserPanel extends ConsumerWidget {
 
 class _CollectionList extends ConsumerStatefulWidget {
   const _CollectionList({
+    required this.avatarsOnly,
+    required this.showFolders,
+    this.onReveal,
     this.onGlobal,
     this.onPlaces,
     super.key,
@@ -1092,6 +1214,8 @@ class _CollectionList extends ConsumerStatefulWidget {
     required this.onNewDm,
   });
   final VoidCallback? onGlobal, onPlaces;
+  final VoidCallback? onReveal;
+  final bool avatarsOnly, showFolders;
   final HomeData data;
   final WorkspaceFolders folders;
   final bool social;
@@ -1148,38 +1272,51 @@ class _CollectionListState extends ConsumerState<_CollectionList> {
       Widget avatar,
       VoidCallback tap,
     ) {
-      final content = ListTile(
-        minTileHeight: 66,
-        contentPadding: const EdgeInsets.symmetric(horizontal: 9),
-        horizontalTitleGap: 9,
-        minLeadingWidth: 32,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-        leading: avatar,
-        selected:
-            !widget.social &&
-            data.scope?.key == key.replaceFirst('channel:', 'c:'),
-        selectedTileColor: colors.surfaceSelected,
-        title: Text(
-          name,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-        ),
-        subtitle: Text(
-          hint,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(fontSize: 14, color: colors.textSecondary),
-        ),
-        trailing: unread > 0
-            ? Badge.count(
-                count: unread,
-                backgroundColor: colors.accent,
-                textColor: colors.onAccent,
-              )
-            : null,
-        onTap: tap,
-      );
+      final selected =
+          !widget.social &&
+          data.scope?.key == key.replaceFirst('channel:', 'c:');
+      final content = widget.avatarsOnly
+          ? SidebarAvatar(
+              name: name,
+              avatar: avatar,
+              selected: selected,
+              onTap: tap,
+            )
+          : ListTile(
+              minTileHeight: 66,
+              contentPadding: const EdgeInsets.symmetric(horizontal: 9),
+              horizontalTitleGap: 9,
+              minLeadingWidth: 32,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
+              leading: avatar,
+              selected: selected,
+              selectedTileColor: colors.surfaceSelected,
+              title: Text(
+                name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              subtitle: Text(
+                hint,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 14, color: colors.textSecondary),
+              ),
+              trailing: unread > 0
+                  ? Badge.count(
+                      count: unread,
+                      backgroundColor: colors.accent,
+                      textColor: colors.onAccent,
+                    )
+                  : null,
+              onTap: tap,
+            );
       return Draggable<String>(
         affinity: Axis.horizontal,
         data: key,
@@ -1234,6 +1371,7 @@ class _CollectionListState extends ConsumerState<_CollectionList> {
       }
 
       final tile = DmRow(
+        avatarsOnly: widget.avatarsOnly,
         thread: dm,
         myId: myId,
         muted: muted,
@@ -1247,7 +1385,8 @@ class _CollectionListState extends ConsumerState<_CollectionList> {
             !widget.social && data.scope?.key == key && destination != dm.id,
         onTap: () {
           ref.read(secureDestinationProvider.notifier).clear();
-          state.selectDm(dm);
+          if (data.scope?.key != key) state.selectDm(dm);
+          widget.onReveal?.call();
         },
         unread: data.unread[key],
       );
@@ -1260,27 +1399,42 @@ class _CollectionListState extends ConsumerState<_CollectionList> {
       );
       final entry = secure?[dm.id];
       if (!dm.isGroup && entry != null) {
-        entries['secure:${dm.id}'] = ListTile(
-          key: ValueKey('secure.entry.${dm.id}'),
-          leading: Icon(Icons.shield_outlined, size: 22, color: colors.accent),
-          selected: destination == dm.id && !widget.social,
-          selectedTileColor: colors.surfaceSelected,
-          contentPadding: const EdgeInsets.symmetric(horizontal: 12),
-          minLeadingWidth: 26,
-          title: Text(
-            dm.title(myId),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-          subtitle: Text(
-            entry.label,
-            style: TextStyle(color: colors.textSecondary, fontSize: 12),
-          ),
-          onTap: () {
-            if (data.scope?.key != key) state.selectDm(dm);
-            ref.read(secureDestinationProvider.notifier).open(dm.id);
-          },
-        );
+        void openSecure() {
+          if (data.scope?.key != key) state.selectDm(dm);
+          ref.read(secureDestinationProvider.notifier).open(dm.id);
+          widget.onReveal?.call();
+        }
+
+        entries['secure:${dm.id}'] = widget.avatarsOnly
+            ? SidebarAvatar(
+                key: ValueKey('secure.entry.${dm.id}'),
+                name: '${dm.title(myId)}, ${entry.label}',
+                avatar: Icon(Icons.shield_outlined, color: colors.accent),
+                selected: destination == dm.id && !widget.social,
+                onTap: openSecure,
+              )
+            : ListTile(
+                key: ValueKey('secure.entry.${dm.id}'),
+                leading: Icon(
+                  Icons.shield_outlined,
+                  size: 22,
+                  color: colors.accent,
+                ),
+                selected: destination == dm.id && !widget.social,
+                selectedTileColor: colors.surfaceSelected,
+                contentPadding: const EdgeInsets.symmetric(horizontal: 12),
+                minLeadingWidth: 26,
+                title: Text(
+                  dm.title(myId),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                subtitle: Text(
+                  entry.label,
+                  style: TextStyle(color: colors.textSecondary, fontSize: 12),
+                ),
+                onTap: openSecure,
+              );
       }
     }
     for (final server in data.communities) {
@@ -1316,123 +1470,142 @@ class _CollectionListState extends ConsumerState<_CollectionList> {
           foregroundColor: colors.accent,
           child: Text(channel.name.characters.take(1).toString()),
         ),
-        () => state.selectStandaloneChannel(channel),
+        () {
+          if (data.scope?.key != 'c:${channel.id}') {
+            state.selectStandaloneChannel(channel);
+          }
+          widget.onReveal?.call();
+        },
       );
     }
-    final searching = _query.text.trim().isNotEmpty;
+    final searching = !widget.avatarsOnly && _query.text.trim().isNotEmpty;
+    final personalFolders =
+        widget.showFolders && (folders.personal || folders.current != null);
     return Material(
       color: colors.bgSidebar,
       child: Column(
         children: [
-          ConstrainedBox(
-            constraints: const BoxConstraints(minHeight: 64),
-            child: Padding(
-              padding: const EdgeInsets.only(left: 20, right: 8),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Tooltip(
-                      message: folders.label,
-                      child: Text(
-                        folders.label,
-                        key: const ValueKey('collection.title'),
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 23,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
-                  ),
-                  if (widget.onGlobal != null)
-                    IconButton(
-                      tooltip: 'Поиск',
-                      onPressed: widget.onGlobal,
-                      icon: const Icon(Icons.travel_explore_outlined),
-                    ),
-                ],
-              ),
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 9),
-            child: CallbackShortcuts(
-              bindings: {
-                const SingleActivator(LogicalKeyboardKey.escape): clear,
-              },
-              child: AnimatedBuilder(
-                animation: _focus,
-                builder: (context, child) => Material(
-                  key: const ValueKey('scope.field'),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(13),
-                    side: BorderSide(
-                      color: _focus.hasFocus
-                          ? colors.accent
-                          : Colors.transparent,
-                    ),
-                  ),
-                  color: colors.surface,
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(minHeight: 42),
-                    child: child,
-                  ),
-                ),
+          if (widget.avatarsOnly)
+            IconButton(
+              tooltip: 'Поиск',
+              onPressed: widget.onGlobal,
+              icon: const Icon(Icons.search_rounded),
+            )
+          else ...[
+            ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 64),
+              child: Padding(
+                padding: const EdgeInsets.only(left: 20, right: 8),
                 child: Row(
                   children: [
-                    const SizedBox(width: 6),
-                    Tooltip(
-                      message: folders.label,
-                      child: Icon(
-                        Icons.search,
-                        size: 20,
-                        color: colors.textMuted,
-                      ),
-                    ),
-                    const SizedBox(width: 7),
                     Expanded(
-                      flex: 6,
-                      child: TextField(
-                        key: const ValueKey('scope.input'),
-                        focusNode: _focus,
-                        controller: _query,
-                        onChanged: (value) {
-                          widget.onQuery?.call(value);
-                          setState(() {});
-                        },
-                        style: const TextStyle(fontSize: 14),
-                        decoration: const InputDecoration(
-                          isCollapsed: true,
-                          filled: false,
-                          border: InputBorder.none,
-                          enabledBorder: InputBorder.none,
-                          focusedBorder: InputBorder.none,
-                          hintText: 'Поиск…',
+                      child: Tooltip(
+                        message: folders.label,
+                        child: Text(
+                          folders.label,
+                          key: const ValueKey('collection.title'),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 23,
+                            fontWeight: FontWeight.w700,
+                          ),
                         ),
                       ),
                     ),
-                    if (_query.text.isNotEmpty)
+                    if (personalFolders)
+                      _FoldersMenu(
+                        onManage: () => editWorkspaceFolders(context, ref),
+                      ),
+                    if (widget.onGlobal != null)
                       IconButton(
-                        tooltip: 'Очистить поиск',
-                        icon: const Icon(Icons.close, size: 17),
-                        onPressed: clear,
-                      )
-                    else if (widget.onPlaces != null)
-                      TextButton(
-                        onPressed: widget.onPlaces,
-                        child: const Text(
-                          'Ctrl + K',
-                          style: TextStyle(fontSize: 12),
-                        ),
-                      )
-                    else
-                      const SizedBox(width: 8, height: 44),
+                        tooltip: 'Поиск',
+                        onPressed: widget.onGlobal,
+                        icon: const Icon(Icons.travel_explore_outlined),
+                      ),
                   ],
                 ),
               ),
             ),
-          ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 9),
+              child: CallbackShortcuts(
+                bindings: {
+                  const SingleActivator(LogicalKeyboardKey.escape): clear,
+                },
+                child: AnimatedBuilder(
+                  animation: _focus,
+                  builder: (context, child) => Material(
+                    key: const ValueKey('scope.field'),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(13),
+                      side: BorderSide(
+                        color: _focus.hasFocus
+                            ? colors.accent
+                            : Colors.transparent,
+                      ),
+                    ),
+                    color: colors.surface,
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(minHeight: 42),
+                      child: child,
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      const SizedBox(width: 6),
+                      Tooltip(
+                        message: folders.label,
+                        child: Icon(
+                          Icons.search,
+                          size: 20,
+                          color: colors.textMuted,
+                        ),
+                      ),
+                      const SizedBox(width: 7),
+                      Expanded(
+                        flex: 6,
+                        child: TextField(
+                          key: const ValueKey('scope.input'),
+                          focusNode: _focus,
+                          controller: _query,
+                          onChanged: (value) {
+                            widget.onQuery?.call(value);
+                            setState(() {});
+                          },
+                          style: const TextStyle(fontSize: 14),
+                          decoration: const InputDecoration(
+                            isCollapsed: true,
+                            filled: false,
+                            border: InputBorder.none,
+                            enabledBorder: InputBorder.none,
+                            focusedBorder: InputBorder.none,
+                            hintText: 'Поиск…',
+                          ),
+                        ),
+                      ),
+                      if (_query.text.isNotEmpty)
+                        IconButton(
+                          tooltip: 'Очистить поиск',
+                          icon: const Icon(Icons.close, size: 17),
+                          onPressed: clear,
+                        )
+                      else if (widget.onPlaces != null)
+                        TextButton(
+                          onPressed: widget.onPlaces,
+                          child: const Text(
+                            'Ctrl + K',
+                            style: TextStyle(fontSize: 12),
+                          ),
+                        )
+                      else
+                        const SizedBox(width: 8, height: 44),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
           const SizedBox(height: 6),
           Expanded(
             child: IndexedStack(
@@ -1444,7 +1617,17 @@ class _CollectionListState extends ConsumerState<_CollectionList> {
                   key: PageStorageKey('collections.list.${folders.scopeId}'),
                   padding: const EdgeInsets.symmetric(horizontal: 6),
                   children: [
-                    if (entries.isEmpty)
+                    if (entries.isEmpty && widget.avatarsOnly)
+                      IconButton(
+                        tooltip: folders.current != null
+                            ? 'Выбрать пространства'
+                            : 'Начать общение',
+                        onPressed: folders.current != null
+                            ? () => editWorkspaceFolders(context, ref)
+                            : widget.onNewDm,
+                        icon: const Icon(Icons.add_rounded),
+                      ),
+                    if (entries.isEmpty && !widget.avatarsOnly)
                       Padding(
                         padding: const EdgeInsets.all(14),
                         child: folders.current != null
@@ -1457,7 +1640,8 @@ class _CollectionListState extends ConsumerState<_CollectionList> {
                       ),
                     for (final id
                         in folders.current?.entries ?? entries.keys) ...[
-                      if (folders.current == null &&
+                      if (!widget.avatarsOnly &&
+                          folders.current == null &&
                           folders.system == SystemCollection.all &&
                           sections[id] != null &&
                           entries.length > 12)
@@ -1466,7 +1650,7 @@ class _CollectionListState extends ConsumerState<_CollectionList> {
                       if (folders.current != null && id.startsWith('d:'))
                         ?entries['secure:${id.substring(2)}'],
                     ],
-                    if (folders.personal)
+                    if (folders.personal && !widget.avatarsOnly)
                       ListTile(
                         dense: true,
                         leading: const Icon(Icons.add, size: 18),
@@ -1484,9 +1668,43 @@ class _CollectionListState extends ConsumerState<_CollectionList> {
               ],
             ),
           ),
-          const UserPanel(),
         ],
       ),
+    );
+  }
+}
+
+class _FoldersMenu extends ConsumerWidget {
+  const _FoldersMenu({required this.onManage});
+  final VoidCallback onManage;
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final folders = ref.watch(workspaceFoldersProvider);
+    return PopupMenuButton<String>(
+      tooltip: 'Папки навигации',
+      icon: const Icon(Icons.folder_outlined),
+      onSelected: (id) {
+        if (id.isEmpty) return onManage();
+        final current = ref.read(workspaceFoldersProvider);
+        final index = current.items.indexWhere((item) => item.id == id);
+        if (index >= 0) {
+          ref.read(workspaceFoldersProvider.notifier).select(index);
+        }
+      },
+      itemBuilder: (_) => [
+        for (final folder in folders.items)
+          CheckedPopupMenuItem(
+            checked: folders.current?.id == folder.id,
+            value: folder.id,
+            child: Text(
+              folder.name,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+        if (folders.items.isNotEmpty) const PopupMenuDivider(),
+        const PopupMenuItem(value: '', child: Text('Управление папками')),
+      ],
     );
   }
 }

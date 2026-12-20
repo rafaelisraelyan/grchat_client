@@ -249,6 +249,23 @@
         "license": "GRChat project material for internal implementation. Existing asset licenses apply.",
         "evidence": "source_review"
       }
+    },
+    {
+      "id": "grchat.atlas4.adaptive",
+      "kind": "interaction",
+      "title": "Разделы, ширина списка и дерево сервера",
+      "summary": "Смена раздела меняет список. Содержимое открывают явно. На планшете разделы расположены над аккаунтом, на телефоне под ним. Счётчик остаётся между иконкой и подписью.",
+      "scope": "grchat.navigation",
+      "status": "proposed",
+      "revision": 1,
+      "mandatory": false,
+      "content_file": "adaptive.md",
+      "provenance": {
+        "source": "GRChat Atlas 4.0 UI References, 01–06 и 18. Решения по разделам, ширине списка, расположению счётчика и иерархии комнат.",
+        "revision": "20.12.2026",
+        "license": "GRChat project material for internal implementation. Existing asset licenses apply.",
+        "evidence": "source_review"
+      }
     }
   ],
   "edges": [
@@ -430,6 +447,26 @@
     {
       "kind": "tested_by",
       "from": "grchat.atlas4.forwarding",
+      "to": "grchat.atlas4.review"
+    },
+    {
+      "kind": "references",
+      "from": "grchat.atlas4.adaptive",
+      "to": "grchat.atlas4.navigation"
+    },
+    {
+      "kind": "references",
+      "from": "grchat.atlas4.adaptive",
+      "to": "grchat.atlas4.layout"
+    },
+    {
+      "kind": "references",
+      "from": "grchat.atlas4.adaptive",
+      "to": "grchat.atlas4.interaction"
+    },
+    {
+      "kind": "tested_by",
+      "from": "grchat.atlas4.adaptive",
       "to": "grchat.atlas4.review"
     }
   ]

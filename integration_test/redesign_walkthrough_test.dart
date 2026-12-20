@@ -25,12 +25,17 @@ import 'package:grchat_client/src/call/call_state.dart';
 import 'package:grchat_client/src/chat/home_state.dart';
 import 'package:grchat_client/src/chat/models.dart';
 import 'package:grchat_client/src/chat/widgets/chat_view.dart';
+import 'package:grchat_client/src/chat/widgets/message_list.dart';
 import 'package:grchat_client/src/chat/widgets/dialogs.dart'
     show showForwardCopy;
 import 'package:grchat_client/src/chat/widgets/channel_feed.dart';
 import 'package:grchat_client/src/chat/widgets/broadcast_composer.dart';
 import 'package:grchat_client/src/chat/widgets/post_engagement.dart';
 import 'package:grchat_client/src/chat/widgets/community_rail.dart';
+import 'package:grchat_client/src/chat/widgets/context_sidebar.dart';
+import 'package:grchat_client/src/chat/widgets/sidebar_avatar.dart';
+import 'package:grchat_client/src/chat/widgets/sidebar_resize_handle.dart';
+import 'package:grchat_client/src/chat/sidebar_preferences.dart';
 import 'package:grchat_client/src/chat/widgets/post_comments.dart';
 import 'package:grchat_client/src/settings/settings_screen.dart';
 import 'package:grchat_client/src/settings/theme_picker.dart';
@@ -60,10 +65,43 @@ class _AtlasReviewConnection extends DemoConnection {
   }) async {
     if (type == 'ownership_transfer') throw StateError('Unexpected transfer');
     final response = await super.request(type, reqId: reqId, fields: fields);
+    if (const bool.fromEnvironment('GRCHAT_ATLAS325') &&
+        type == 'history' &&
+        fields['dm_id'] == 'team' &&
+        fields['before_id'] == null) {
+      // A real list and its real reading anchor, with deterministic data.
+      return {
+        ...response,
+        'messages': [
+          for (var i = 1; i <= 32; i++)
+            {
+              'message_id': 'h$i',
+              'author_id': i.isOdd ? 'anton' : 'sasha',
+              'author_nick': i.isOdd ? 'Антон' : 'Саша',
+              'text': i.isOdd
+                  ? 'Остановка $i. Проверили маршрут по старой карте. '
+                        'От поворота у павильона до смотровой площадки идти минут пятнадцать.'
+                  : 'Точка $i на карте отмечена. Сверим с журналом.',
+              'dm_id': 'team',
+              'kind': 'text',
+              'created_at': DateTime.utc(2026, 12, 8, 9, i).toIso8601String(),
+            },
+          ...response['messages'] as List,
+        ],
+      };
+    }
     return type == 'ping'
         ? {...response, 'ownership_transfer_v': 1, 'caption_side_v': 1}
         : response;
   }
+}
+
+Finder _createConversationButton() {
+  final horizontal = find.byKey(const ValueKey('atlas.section.create'));
+  if (horizontal.evaluate().isNotEmpty) {
+    return find.descendant(of: horizontal, matching: find.byType(InkWell));
+  }
+  return findActionHint('Начать общение');
 }
 
 void main() {
@@ -164,7 +202,7 @@ void main() {
       );
       await _settle(tester);
       await capture.save('collection4', 'dark');
-      await tester.tap(findActionHint('Начать общение'));
+      await tester.tap(_createConversationButton());
       await _settle(tester);
       expect(find.text('Начать общение'), findsOneWidget);
       await capture.save('launcher4', 'dark');
@@ -340,7 +378,7 @@ void main() {
           ),
         );
         await _settle(tester);
-        await tester.tap(findActionHint('Начать общение'));
+        await tester.tap(_createConversationButton());
         await _settle(tester);
         await capture.save('hub', 'dark');
         await tester.tap(find.text('Создать канал'));
@@ -348,7 +386,7 @@ void main() {
         await capture.save('setup-channel', 'dark');
         await tester.tap(find.text('Отмена'));
         await _settle(tester);
-        await tester.tap(findActionHint('Начать общение'));
+        await tester.tap(_createConversationButton());
         await _settle(tester);
         tester.view.physicalSize = const Size(560, 690);
         await _settle(tester);
@@ -433,14 +471,14 @@ void main() {
       await capture.save('dm-compact', 'dark');
       await tester.tap(findActionHint('Открыть навигацию'));
       await _settle(tester);
-      expect(find.text('Пространства'), findsOneWidget);
-      expect(find.byType(CommunityRail), findsNothing);
-      await capture.save('navigation-compact', 'dark');
-      await tester.tap(find.text('Пространства'));
-      await _settle(tester);
+      expect(find.byType(Drawer), findsNothing);
       expect(find.byType(CommunityRail), findsOneWidget);
-      await capture.save('atlas31-drawer-spaces', 'dark');
-      await tester.tap(find.text('Личные'));
+      await capture.save('navigation-compact', 'dark');
+      await tester.tap(find.byKey(const ValueKey('atlas.section.servers')));
+      await _settle(tester);
+      expect(find.byType(ContextSidebar), findsOneWidget);
+      await capture.save('atlas4-mobile-spaces', 'dark');
+      await tester.tap(find.byKey(const ValueKey('atlas.section.personal')));
       await _settle(tester);
       await tester.tap(
         find.text(home.dms[1].title(DemoConnection.selfId)).first,
@@ -966,6 +1004,9 @@ class AtlasEvidence {
     ),
     'editor.action': find.byKey(const ValueKey('folders.new')),
     'editor.save': find.widgetWithText(FilledButton, 'Сохранить'),
+    'social.open': find.byWidgetPredicate(
+      (w) => w is IconButton && w.tooltip == 'Ваше пространство',
+    ),
     'social.back': find.byWidgetPredicate(
       (w) => w is IconButton && w.tooltip == 'Вернуться к переписке',
     ),
@@ -1137,7 +1178,10 @@ class AtlasEvidence {
         'launch.$id': find.byKey(ValueKey('launch.$id')),
       'action.server': find.text('Создать сервер'),
       'action.channel': find.text('Создать канал'),
-      'action.add': findActionHint('Начать общение'),
+      'action.add': _createConversationButton(),
+      'sidebar.resize': find.byType(SidebarResizeHandle),
+      'sidebar.ink': find.byKey(const ValueKey('atlas.resize.indicator')),
+      'sidebar.avatar.name': find.byKey(const ValueKey('sidebar.avatar.name')),
       'action.cancel': find.byWidgetPredicate(
         (w) => w is IconButton && w.tooltip == 'Отменить запись',
       ),
@@ -1293,6 +1337,7 @@ class AtlasEvidence {
           entry.key.startsWith('privacy.forward.') &&
               entry.key != 'privacy.forward.sample' ||
           entry.key == 'folders.new' ||
+          entry.key == 'sidebar.resize' ||
           entry.key.endsWith('.more') ||
           entry.key.endsWith('.save') ||
           entry.key.endsWith('.close') ||
@@ -1399,8 +1444,57 @@ Future<void> _workspaceMatrix(
   }
 
   await size(1440, 900, 'server4');
+  final room = container.read(homeStateProvider).scope?.key;
+  final revision = state.selectionRevision;
+  final server = container.read(homeStateProvider).activeCommunityId;
+  expect(server, isNotNull);
   await size(900, 720, 'tablet-rooms');
+  final create = _createConversationButton();
+  expect(create.hitTestable(), findsOneWidget);
+  expect(t.widget<InkWell>(create).onTap, isNotNull);
+  await t.tap(create);
+  await _settle(t);
+  expect(find.byKey(const ValueKey('choices')), findsOneWidget);
+  expect(find.byKey(const ValueKey('launch.texts')), findsOneWidget);
+  expect(find.text('Создать на сервере'), findsOneWidget);
+  await cap.save('tablet-create-room', 'dark');
+  await t.sendKeyEvent(LogicalKeyboardKey.escape);
+  await _settle(t);
+  expect(find.byKey(const ValueKey('choices')), findsNothing);
+  expect(container.read(homeStateProvider).activeCommunityId, server);
+  expect(state.selectionRevision, revision);
+  expect(find.byType(ContextSidebar), findsOneWidget);
+  expect(find.byType(Drawer), findsNothing);
+  expect(find.text('Разделы'), findsNothing);
+  expect(find.byType(CommunityRail), findsOneWidget);
+  expect(
+    t.getBottomLeft(find.byType(CommunityRail)).dy,
+    closeTo(t.getTopLeft(find.byType(UserPanel)).dy, 1),
+  );
+  await cap.tapAndSave('rail.servers', 'tablet-servers');
+  expect(container.read(homeStateProvider).activeCommunityId, isNull);
+  expect(container.read(homeStateProvider).scope?.key, room);
+  expect(state.selectionRevision, revision);
+  final name = data.communities.firstWhere((s) => s.id == server).name;
+  await t.tap(
+    find.descendant(of: find.byType(ContextSidebar), matching: find.text(name)),
+  );
+  await _settle(t);
+  expect(container.read(homeStateProvider).activeCommunityId, server);
+  expect(state.selectionRevision, revision);
   await size(768, 600, 'tablet-min');
+  for (final scale in [1.0, 1.5, 2.0]) {
+    await size(900, 600, 'tablet-font-${(scale * 100).round()}', scale: scale);
+    for (final tab in ['all', 'personal', 'servers', 'channels', 'create']) {
+      final tile = find.byKey(ValueKey('atlas.section.$tab'));
+      expect(tile.hitTestable(), findsOneWidget, reason: tab);
+      final title = find.descendant(of: tile, matching: find.byType(Text)).last;
+      final paragraph = t.renderObject<RenderParagraph>(title);
+      expect(paragraph.didExceedMaxLines, isFalse, reason: '$tab at $scale');
+      expect(t.getSize(tile).shortestSide, greaterThanOrEqualTo(48));
+    }
+    expect(_createConversationButton().hitTestable(), findsOneWidget);
+  }
   await size(1280, 720, 'desktop-rooms');
   await state.selectDm(data.dms.firstWhere((dm) => dm.id == 'lena'));
   await _settle(t);
@@ -1410,8 +1504,39 @@ Future<void> _workspaceMatrix(
       .first;
   const draft = 'Черновик у причала';
   await t.enterText(field, draft);
+  final editor = t.widget<TextField>(field).controller;
+  final dmRevision = state.selectionRevision;
+  void checkDraft() {
+    expect(container.read(homeStateProvider).scope?.key, 'd:lena');
+    expect(state.selectionRevision, dmRevision);
+    expect(t.widget<TextField>(field).controller, same(editor));
+    expect(editor?.text, draft);
+  }
+
   await size(900, 720, 'tablet-dm');
+  await cap.tapAndSave('rail.all', 'tablet-all');
+  checkDraft();
+  await cap.tapAndSave('rail.channels', 'tablet-channels');
+  checkDraft();
+  await cap.tapAndSave('rail.dms', 'tablet-personal');
+  checkDraft();
   await size(400, 600, 'mobile-chat');
+  await t.tap(findActionHint('Открыть навигацию'));
+  await _settle(t);
+  expect(find.byType(ChatView), findsNothing);
+  expect(find.byType(CommunityRail), findsOneWidget);
+  expect(find.byType(Drawer), findsNothing);
+  expect(
+    t.getBottomLeft(find.byType(UserPanel)).dy,
+    closeTo(t.getTopLeft(find.byType(CommunityRail)).dy, 1),
+  );
+  await cap.save('mobile-list', 'dark');
+  final lena = find.byKey(const ValueKey('dm.row.lena'));
+  await t.ensureVisible(lena);
+  await t.tap(lena);
+  await _settle(t);
+  expect(find.byType(CommunityRail), findsNothing);
+  checkDraft();
   await size(1024, 720, 'desktop-min');
   await size(1280, 800, 'desktop-scaled', scale: 1.5);
   await appearance.select(GrchatTheme.light);
@@ -1419,8 +1544,125 @@ Future<void> _workspaceMatrix(
   await size(920, 720, 'tablet-light', light: true);
   await appearance.select(GrchatTheme.defaultTheme);
   await size(1440, 900, 'desktop-return');
+  final handle = find.byType(SidebarResizeHandle);
+  final pointer = await t.createGesture(kind: ui.PointerDeviceKind.mouse);
+  await pointer.addPointer(location: Offset.zero);
+  await pointer.moveTo(t.getCenter(handle));
+  await _settle(t);
+  final indicator = find.byKey(const ValueKey('atlas.resize.indicator'));
+  expect(t.getSize(indicator).height, greaterThan(800));
+  expect(
+    t.widget<AnimatedContainer>(indicator).decoration,
+    isA<BoxDecoration>().having(
+      (v) => v.color,
+      'paint',
+      isNot(Colors.transparent),
+    ),
+  );
+  await cap.save('sidebar-hover', 'dark');
+  await pointer.moveTo(Offset.zero);
+  final before = t.getSize(find.byType(ChatView)).width;
+  await t.drag(handle, const Offset(-255, 0));
+  await _settle(t);
+  expect(container.read(sidebarPreferencesProvider).compact, isTrue);
+  expect(find.byType(SidebarAvatar), findsWidgets);
+  expect(t.getSize(find.byType(ChatView)).width, greaterThan(before + 175));
+  expect(
+    t.widget<AnimatedContainer>(indicator).decoration,
+    isA<BoxDecoration>().having((v) => v.color, 'paint', Colors.transparent),
+  );
+  await cap.save('sidebar-compact', 'dark');
+  checkDraft();
+  await pointer.moveTo(t.getCenter(lena));
+  await t.pump(const Duration(milliseconds: 500));
+  await _settle(t);
+  final tooltip = find.byKey(const ValueKey('sidebar.avatar.name'));
+  expect(tooltip, findsOneWidget);
+  expect(t.getTopLeft(tooltip).dx, greaterThan(t.getTopRight(lena).dx));
+  expect(t.getCenter(tooltip).dy, closeTo(t.getCenter(lena).dy, 1));
+  await cap.save('sidebar-name', 'dark');
+  await pointer.removePointer();
+  await cap.tapAndSave('rail.servers', 'servers-compact');
+  await t.tap(find.byType(SidebarAvatar).first);
+  await _settle(t);
+  expect(
+    t.getSize(find.byType(ContextSidebar)).width,
+    greaterThanOrEqualTo(240),
+  );
+  expect(container.read(sidebarPreferencesProvider).compact, isTrue);
+  checkDraft();
+  await cap.save('sidebar-tree', 'dark');
+  await cap.tapAndSave('rail.dms', 'sidebar-restored');
+  expect(find.byType(SidebarAvatar), findsWidgets);
+  checkDraft();
+  await t.drag(handle, const Offset(284, 0));
+  await _settle(t);
+  await cap.save('sidebar-expanded', 'dark');
+  expect(container.read(sidebarPreferencesProvider).compact, isFalse);
+  expect(
+    t.getSize(find.byType(ContextSidebar)).width,
+    inInclusiveRange(337, 375),
+  );
+  checkDraft();
   expect(container.read(homeStateProvider).scope?.key, 'd:lena');
   expect(t.widget<TextField>(field).controller?.text, draft);
+
+  await state.selectDm(data.dms.firstWhere((dm) => dm.id == 'team'));
+  await _settle(t);
+  final timeline = find.byType(MessageList);
+  final list = t.state<MessageListState>(timeline);
+  final scroller = t.widget<MessageList>(timeline).controller!;
+  expect(scroller.position.maxScrollExtent, greaterThan(600));
+  scroller.jumpTo(scroller.position.maxScrollExtent * .42);
+  await _settle(t);
+  final reading = list.visibleAnchor(scroller.position)!;
+  final readingRevision = state.selectionRevision;
+  final currentSection = container.read(workspaceFoldersProvider).scopeId;
+  void checkReading() {
+    expect(t.state<MessageListState>(timeline), same(list));
+    expect(state.selectionRevision, readingRevision);
+    expect(container.read(homeStateProvider).scope?.key, 'd:team');
+    expect(container.read(workspaceFoldersProvider).scopeId, currentSection);
+    final after = list.visibleAnchor(scroller.position)!;
+    expect(after.messageId, reading.messageId);
+    expect(after.leading, closeTo(reading.leading, 1));
+  }
+
+  await cap.save('reading-desktop', 'dark');
+  await size(900, 720, 'reading-tablet');
+  checkReading();
+  await size(400, 600, 'reading-phone');
+  checkReading();
+  await size(1440, 900, 'reading-return');
+  checkReading();
+  final calls = container.read(callStateProvider.notifier);
+  await calls.startCall(peerNick: 'Лена', video: false);
+  calls.toggleMute();
+  await _settle(t);
+  final call = container.read(callStateProvider)!;
+  expect(call.muted, isTrue);
+  for (final width in [900.0, 400.0, 1280.0]) {
+    t.view.physicalSize = Size(width, 600);
+    await _settle(t);
+    expect(container.read(callStateProvider), same(call));
+    expect(t.takeException(), isNull);
+  }
+  await calls.hangup();
+  await _settle(t);
+  checkReading();
+  final voice = container.read(voiceSessionProvider.notifier);
+  await voice.join(channelId: 'navigation-voice', title: 'Экспедиция');
+  await _settle(t);
+  final active = container.read(voiceSessionProvider)!;
+  for (final width in [900.0, 400.0, 1280.0]) {
+    t.view.physicalSize = Size(width, 600);
+    await _settle(t);
+    expect(container.read(voiceSessionProvider), same(active));
+    expect(t.takeException(), isNull);
+  }
+  await voice.leave();
+  await _settle(t);
+  checkReading();
 }
 
 Future<void> _atlas33(
@@ -1473,7 +1715,9 @@ Future<void> _atlas33(
   await cap.tapAndSave('editor.save', 'saved');
   Navigator.of(t.element(find.byType(SettingsScreen))).pop();
   await save('collections');
-  await cap.tapAndSave('rail.all', 'home');
+  await cap.tapAndSave('rail.all', 'browse-all');
+  expect(find.text('Черновик у причала'), findsOneWidget);
+  await cap.tapAndSave('social.open', 'home');
   await cap.tapAndSave('social.back', 'return');
   expect(find.text('Черновик у причала'), findsOneWidget);
   await cap.tapAndSave('rail.custom', 'custom');
@@ -1494,7 +1738,8 @@ Future<void> _atlas33(
   await save('global');
   await t.tap(findActionHint('Назад к переписке'));
   await _settle(t);
-  await cap.tapAndSave('rail.all', 'home-again');
+  await cap.tapAndSave('rail.all', 'browse-again');
+  await cap.tapAndSave('social.open', 'home-again');
   final appearance = container.read(appearanceProvider.notifier);
   for (final theme in GrchatTheme.values.where(
     (v) => v != GrchatTheme.system,

@@ -1,0 +1,44 @@
+{
+  "schema_version": "0.2",
+  "status": "proposed",
+  "id": "grchat.r324-server-rooms",
+  "revision": 1,
+  "project": "grchat",
+  "component": "grchat.navigation",
+  "scenario": "workspace",
+  "requirements": [
+    {
+      "id": "r324-server-rooms-0",
+      "target": "chat.canvas",
+      "severity": "mandatory",
+      "statement": "Рабочая область доступна при открытой панели сервера",
+      "check": {
+        "type": "width_fraction",
+        "min": 0.55,
+        "max": 0.77
+      }
+    },
+    {
+      "id": "r324-server-rooms-1",
+      "target": "navigation.settings.account",
+      "severity": "mandatory",
+      "statement": "Настройки доступны из панели сервера",
+      "check": {
+        "type": "min_hit_target",
+        "min_width": 44,
+        "min_height": 44
+      }
+    },
+    {
+      "id": "r324-server-rooms-2",
+      "target": "action.add",
+      "severity": "mandatory",
+      "statement": "Создание доступно при раскрытом дереве серверных комнат",
+      "check": {
+        "type": "min_hit_target",
+        "min_width": 44,
+        "min_height": 44
+      }
+    }
+  ]
+}

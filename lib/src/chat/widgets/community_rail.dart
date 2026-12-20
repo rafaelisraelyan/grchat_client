@@ -6,6 +6,7 @@ import '../../app/theme.dart';
 import '../adaptive_workspace.dart';
 import '../home_state.dart';
 import '../workspace_folders.dart';
+import 'atlas_navigation_item.dart';
 import 'workspace_folder_dialog.dart';
 
 class CommunityRail extends ConsumerWidget {
@@ -13,19 +14,28 @@ class CommunityRail extends ConsumerWidget {
     super.key,
     required this.onAddServer,
     this.expanded = false,
-    this.drawer = false,
+    this.horizontal = false,
     this.onBrowse,
     this.onHome,
   });
 
   final VoidCallback onAddServer;
   final bool expanded;
-  final bool drawer;
+  final bool horizontal;
   final VoidCallback? onBrowse, onHome;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final data = ref.watch(homeStateProvider);
+    final data = ref.watch(
+      homeStateProvider.select(
+        (s) => (
+          dms: s.dms,
+          communities: s.communities,
+          myChannels: s.myChannels,
+          unread: s.unread,
+        ),
+      ),
+    );
     final state = ref.read(homeStateProvider.notifier);
     final colors = GrchatColors.of(context);
     final folders = ref.watch(workspaceFoldersProvider);
@@ -47,11 +57,10 @@ class CommunityRail extends ConsumerWidget {
       prefs.select(index, system: system);
       state.browseCommunity(null);
       onBrowse?.call();
-      if (index == null && system == SystemCollection.all) onHome?.call();
     }
 
-    final scale = MediaQuery.textScalerOf(context).scale(12) / 12;
-    final step = 70.0 + 20 * (scale - 1).clamp(0, 2);
+    final scaler = MediaQuery.textScalerOf(context);
+    final step = AtlasNavigationItem.extent(scaler, horizontal: horizontal);
     final reduce = MediaQuery.disableAnimationsOf(context);
     Widget item(
       String label,
@@ -59,142 +68,116 @@ class CommunityRail extends ConsumerWidget {
       int count,
       bool selected,
       VoidCallback tap, {
-      bool pinned = false,
-    }) {
-      final ink = selected ? colors.accent : colors.textSecondary;
-      if (drawer) {
-        return ListTile(
+      String? hint,
+      Key? key,
+    }) => SizedBox(
+      height: step,
+      child: Padding(
+        padding: horizontal
+            ? const EdgeInsets.symmetric(horizontal: 1, vertical: 2)
+            : const EdgeInsets.only(bottom: 5),
+        child: AtlasNavigationItem(
+          key: key,
+          label: label,
+          hint: hint,
+          icon: icon,
+          count: count,
           selected: selected,
-          selectedColor: colors.accent,
-          selectedTileColor: colors.surfaceSelected,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
-          ),
-          leading: Icon(icon),
-          title: Text(label, maxLines: 2, overflow: TextOverflow.ellipsis),
-          trailing: count == 0 ? null : Badge.count(count: count),
+          horizontal: horizontal,
           onTap: tap,
-        );
-      }
-      return SizedBox(
-        height: step,
-        child: Padding(
-          padding: const EdgeInsets.only(bottom: 5),
-          child: Material(
-            color: selected ? colors.surfaceSelected : Colors.transparent,
-            borderRadius: BorderRadius.circular(14),
-            child: Tooltip(
-              message: label,
-              child: InkWell(
-                onTap: tap,
-                borderRadius: BorderRadius.circular(14),
-                child: Stack(
-                  clipBehavior: Clip.none,
-                  alignment: Alignment.center,
-                  children: [
-                    if (selected && (folders.selected != null || !pinned))
-                      Positioned(
-                        left: -5,
-                        child: Container(
-                          width: 3,
-                          height: 28,
-                          color: colors.accent,
-                        ),
-                      ),
-                    Padding(
-                      padding: EdgeInsets.symmetric(
-                        vertical: 7,
-                        horizontal: expanded ? 5 : 1,
-                      ),
-                      child: Column(
-                        children: [
-                          Badge.count(
-                            count: count,
-                            maxCount: 99,
-                            offset: const Offset(5, -5),
-                            isLabelVisible: count > 0,
-                            backgroundColor: colors.accent,
-                            textColor: colors.onAccent,
-                            child: Icon(icon, color: ink, size: 22),
-                          ),
-                          const SizedBox(height: 5),
-                          Text(
-                            label,
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: selected
-                                  ? FontWeight.w700
-                                  : FontWeight.w500,
-                              color: ink,
-                            ),
-                            maxLines: 1,
-                            textAlign: TextAlign.center,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
+        ),
+      ),
+    );
+    final groups = [
+      for (final group in SystemCollection.values)
+        item(
+          group.title,
+          systemIcons[group]!,
+          unread((items: folders.items, selected: null, system: group)),
+          folders.selected == null && folders.system == group ||
+              horizontal &&
+                  folders.selected != null &&
+                  group == SystemCollection.personal,
+          () => browse(null, group),
+          key: ValueKey('atlas.section.${group.name}'),
+        ),
+    ];
+    if (horizontal) {
+      final actions = [
+        ...groups,
+        item(
+          'Создать',
+          Icons.add_rounded,
+          0,
+          false,
+          onAddServer,
+          key: const ValueKey('atlas.section.create'),
+          hint: 'Начать общение',
+        ),
+      ];
+      return Material(
+        color: colors.bgRail,
+        child: LayoutBuilder(
+          key: const ValueKey('atlas.navigation.horizontal'),
+          builder: (context, box) {
+            // Reserve enough room for the badge lane and the longest Russian
+            // label. Keep creation visible even at large text settings.
+            final minCell = 2 + scaler.scale(11) * 4.6;
+            final single = box.maxWidth >= minCell * actions.length;
+            final columns = single ? actions.length : 3;
+            final cell = box.maxWidth / columns;
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (int i = 0; i < actions.length; i += columns)
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      for (final action in actions.skip(i).take(columns))
+                        SizedBox(width: cell, child: action),
+                    ],
+                  ),
+              ],
+            );
+          },
         ),
       );
     }
-
     return SizedBox(
-      width: drawer
-          ? double.infinity
-          : AdaptiveWorkspaceLayout.scaledRailWidth(
-              expanded,
-              MediaQuery.textScalerOf(context).scale(14) / 14,
-            ),
+      width: AdaptiveWorkspaceLayout.scaledRailWidth(
+        expanded,
+        scaler.scale(14) / 14,
+      ),
       child: Material(
         color: colors.bgRail,
         child: Column(
           children: [
-            if (!drawer)
-              SizedBox(
-                height: 64,
-                child: Center(
-                  child: Semantics(
-                    label: 'GRChat',
-                    child: CircleAvatar(
-                      radius: 17,
-                      backgroundColor: colors.accent,
-                      child: Icon(
-                        Icons.graphic_eq_rounded,
-                        color: colors.onAccent,
-                        size: 23,
-                      ),
-                    ),
+            SizedBox(
+              height: 64,
+              child: Center(
+                child: IconButton.filled(
+                  tooltip: 'Ваше пространство',
+                  style: IconButton.styleFrom(
+                    fixedSize: const Size.square(42),
+                    backgroundColor: colors.accent,
+                    foregroundColor: colors.onAccent,
                   ),
+                  onPressed: onHome,
+                  icon: const Icon(Icons.graphic_eq_rounded, size: 23),
                 ),
               ),
+            ),
             Expanded(
               child: LayoutBuilder(
                 builder: (context, box) {
-                  final pin = !drawer && box.maxHeight >= step * 5;
+                  final pin = box.maxHeight >= step * 5;
                   final fixed = [
-                    for (final group in SystemCollection.values)
-                      item(
-                        group.title,
-                        systemIcons[group]!,
-                        unread((
-                          items: folders.items,
-                          selected: null,
-                          system: group,
-                        )),
-                        folders.selected == null && folders.system == group,
-                        () => browse(null, group),
-                        pinned: pin,
-                      ),
+                    ...groups,
                     const Divider(height: 10, indent: 12, endIndent: 12),
                   ];
                   final list = ListView(
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 5,
+                      horizontal: 6,
                       vertical: 8,
                     ),
                     children: [
@@ -225,15 +208,13 @@ class CommunityRail extends ConsumerWidget {
                             ),
                           ),
                         ),
-                      Tooltip(
-                        message: 'Папки навигации',
-                        child: item(
-                          drawer ? 'Управление папками' : 'Добавить',
-                          Icons.create_new_folder_outlined,
-                          0,
-                          false,
-                          () => editWorkspaceFolders(context, ref),
-                        ),
+                      item(
+                        'Добавить',
+                        Icons.create_new_folder_outlined,
+                        0,
+                        false,
+                        () => editWorkspaceFolders(context, ref),
+                        hint: 'Папки навигации',
                       ),
                     ],
                   );
@@ -279,23 +260,17 @@ class CommunityRail extends ConsumerWidget {
             ),
             Padding(
               padding: const EdgeInsets.only(bottom: 16),
-              child: drawer
-                  ? FilledButton.tonalIcon(
-                      onPressed: onAddServer,
-                      icon: const Icon(Icons.add),
-                      label: const Text('Создать пространство'),
-                    )
-                  : IconButton.filled(
-                      style: IconButton.styleFrom(
-                        backgroundColor: colors.accent,
-                        foregroundColor: colors.onAccent,
-                        fixedSize: const Size.square(48),
-                        iconSize: 28,
-                      ),
-                      tooltip: 'Начать общение',
-                      onPressed: onAddServer,
-                      icon: const Icon(Icons.add_rounded),
-                    ).labelOnly,
+              child: IconButton.filled(
+                style: IconButton.styleFrom(
+                  backgroundColor: colors.accent,
+                  foregroundColor: colors.onAccent,
+                  fixedSize: const Size.square(48),
+                  iconSize: 28,
+                ),
+                tooltip: 'Начать общение',
+                onPressed: onAddServer,
+                icon: const Icon(Icons.add_rounded),
+              ).labelOnly,
             ),
           ],
         ),
