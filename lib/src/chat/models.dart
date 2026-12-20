@@ -325,7 +325,8 @@ class MessageActionState {
 }
 
 enum CaptionSide {
-  above, below;
+  above,
+  below;
 
   static CaptionSide? parse(Object? value) => switch (value) {
     'above' => above,
