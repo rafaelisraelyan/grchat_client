@@ -360,7 +360,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
               child: LayoutBuilder(
                 builder: (context, constraints) {
                   final wide =
-                      constraints.maxWidth >= 1020 &&
+                      constraints.maxWidth >= 900 &&
                       constraints.maxHeight >= 440;
                   return Row(
                     children: [
@@ -399,7 +399,11 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
                                         _title(),
                                         style: TextStyle(
                                           color: colors.textPrimary,
-                                          fontSize: wide ? 34 : 26,
+                                          fontSize:
+                                              wide &&
+                                                  constraints.maxWidth >= 1020
+                                              ? 34
+                                              : 26,
                                           fontWeight: FontWeight.w700,
                                           letterSpacing: -.7,
                                         ),
