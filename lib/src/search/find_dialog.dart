@@ -154,38 +154,42 @@ class FindDialogState extends State<FindDialog> {
     final server = _server;
     final channel = _channel;
     final userNick = _userNick;
+    final colors = Theme.of(context).colorScheme;
     return AlertDialog(
+      scrollable: true,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 20),
       title: Text(
         widget.communityOnly ? 'Каталог сообществ' : 'Найти в GRChat',
       ),
       content: SizedBox(
-        width: 380,
+        width: 484,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             if (!widget.communityOnly) ...[
-              SegmentedButton<SearchTargetType>(
-                segments: const [
-                  ButtonSegment(
-                    value: SearchTargetType.channel,
-                    label: Text('Канал'),
-                  ),
-                  ButtonSegment(
-                    value: SearchTargetType.server,
-                    label: Text('Сервер'),
-                  ),
-                  ButtonSegment(
-                    value: SearchTargetType.bot,
-                    label: Text('Бот'),
-                    enabled: false,
-                  ),
-                  ButtonSegment(
-                    value: SearchTargetType.user,
-                    label: Text('Пользователь'),
-                  ),
-                ],
-                selected: {_type},
-                onSelectionChanged: (s) => _setType(s.first),
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  children: [
+                    for (final (type, label) in const [
+                      (SearchTargetType.channel, 'Канал'),
+                      (SearchTargetType.server, 'Сервер'),
+                      (SearchTargetType.bot, 'Бот'),
+                      (SearchTargetType.user, 'Пользователь'),
+                    ])
+                      ChoiceChip(
+                        label: Text(label),
+                        selected: _type == type,
+                        selectedColor: colors.secondaryContainer,
+                        showCheckmark: false,
+                        onSelected: type == SearchTargetType.bot
+                            ? null
+                            : (_) => _setType(type),
+                      ),
+                  ],
+                ),
               ),
               const SizedBox(height: 12),
             ],
@@ -195,43 +199,25 @@ class FindDialogState extends State<FindDialog> {
                 style: TextStyle(color: Colors.grey),
               )
             else
-              Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 15,
-                    ),
-                    decoration: BoxDecoration(
-                      color: Theme.of(context).dividerColor
-                          .withValues(alpha: 0.25),
-                      borderRadius: const BorderRadius.horizontal(
-                        left: Radius.circular(4),
+              TextField(
+                controller: _query,
+                autofocus: true,
+                decoration: InputDecoration(
+                  prefixIcon: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    child: Center(
+                      widthFactor: 1,
+                      child: Text(
+                        prefixOf(_type),
+                        style: TextStyle(color: colors.primary),
                       ),
                     ),
-                    child: Text(
-                      prefixOf(_type),
-                      style: const TextStyle(fontWeight: FontWeight.w700),
-                    ),
                   ),
-                  Expanded(
-                    child: TextField(
-                      controller: _query,
-                      autofocus: widget.communityOnly,
-                      decoration: InputDecoration(
-                        hintText: _placeholder,
-                        border: const OutlineInputBorder(
-                          borderRadius: BorderRadius.horizontal(
-                            right: Radius.circular(4),
-                          ),
-                        ),
-                      ),
-                      onChanged: _onChanged,
-                      onSubmitted: (_) => _search(),
-                      textInputAction: TextInputAction.search,
-                    ),
-                  ),
-                ],
+                  hintText: _placeholder,
+                ),
+                onChanged: _onChanged,
+                onSubmitted: (_) => _search(),
+                textInputAction: TextInputAction.search,
               ),
             if (_loading) ...[
               const SizedBox(height: 12),
@@ -239,7 +225,28 @@ class FindDialogState extends State<FindDialog> {
             ],
             if (_error != null) ...[
               const SizedBox(height: 8),
-              Text(_error!, style: const TextStyle(color: Colors.red)),
+              Semantics(
+                liveRegion: true,
+                child: Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(12),
+                    color: colors.error.withValues(alpha: .1),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(Icons.error_outline, color: colors.error),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          _error!,
+                          style: TextStyle(color: colors.onSurface),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
             ],
             if (server != null) ...[
               const SizedBox(height: 8),
@@ -357,7 +364,8 @@ class _ResultCard extends StatelessWidget {
         border: Border.all(
           color: Theme.of(context).dividerColor.withValues(alpha: 0.5),
         ),
-        borderRadius: BorderRadius.circular(8),
+        color: Theme.of(context).colorScheme.surfaceContainerHigh,
+        borderRadius: BorderRadius.circular(14),
       ),
       child: Row(
         children: [
@@ -378,7 +386,10 @@ class _ResultCard extends StatelessWidget {
                   subtitle,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 12, color: Colors.grey),
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
                 ),
               ],
             ),

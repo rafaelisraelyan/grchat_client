@@ -1,3 +1,4 @@
+import 'dart:ui' as ui;
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -15,6 +16,7 @@ import '../models.dart';
 import '../post_state.dart';
 import '../post_repository.dart';
 import 'message_list.dart';
+import 'media_viewer.dart' show isGalleryItem;
 
 /// A broadcast post: standalone content block, not a chat bubble.
 /// The channel can grant editing and removal independently.
@@ -24,6 +26,7 @@ class PostCard extends ConsumerStatefulWidget {
     required this.message,
     required this.canModerate,
     this.engagement,
+    this.inChannel = false,
     this.discussionSelected = false,
     this.highlighted = false,
     this.canEdit,
@@ -33,6 +36,7 @@ class PostCard extends ConsumerStatefulWidget {
 
   final Message message;
   final bool canModerate;
+  final bool inChannel;
   final Widget? engagement;
   final bool discussionSelected;
   final bool highlighted;
@@ -114,21 +118,24 @@ class _PostCardState extends ConsumerState<PostCard> {
                   children: [
                     Row(
                       children: [
-                        Avatar(message.authorNick, radius: 17),
-                        const SizedBox(width: 8),
+                        if (!widget.inChannel) ...[
+                          Avatar(message.authorNick, radius: 17),
+                          const SizedBox(width: 8),
+                        ],
                         Expanded(
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text(
-                                message.authorNick,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  color: colors.textPrimary,
-                                  fontWeight: FontWeight.w600,
+                              if (!widget.inChannel)
+                                Text(
+                                  message.authorNick,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: colors.textPrimary,
+                                    fontWeight: FontWeight.w600,
+                                  ),
                                 ),
-                              ),
                               Wrap(
                                 spacing: 6,
                                 children: [
@@ -316,6 +323,34 @@ class _PostBody extends StatelessWidget {
       child: AttachmentView(attachment: attachment, message: message),
     );
 
+    final gallery = attachments.where(isGalleryItem).toList();
+    if (message.media == null && gallery.length > 1) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          ClipRRect(
+            borderRadius: BorderRadius.circular(13),
+            child: Column(
+              children: [
+                for (final row in albumRows(gallery.length)) ...[
+                  if (row.start > 0) const SizedBox(height: 3),
+                  AspectRatio(
+                    aspectRatio: row.ratio,
+                    child: _AlbumStrip(
+                      message,
+                      gallery.sublist(row.start, row.start + row.count),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          for (final a in attachments)
+            if (!isGalleryItem(a)) media(a),
+          if (message.text.isNotEmpty) ...[const SizedBox(height: 8), text],
+        ],
+      );
+    }
     if (attachments.length == 1 &&
         message.text.isNotEmpty &&
         (attachments.single.mime.startsWith('image/') ||
@@ -393,14 +428,14 @@ class _EditorialMediaLayout extends RenderBox
     final rtl = _direction == TextDirection.rtl;
     (media.parentData! as _EditorialMediaData).offset = Offset(
       rtl ? width - media.size.width : 0,
-      0,
+      columns ? 0 : caption.size.height + 8,
     );
     (caption.parentData! as _EditorialMediaData).offset = columns
         ? Offset(
             rtl ? remaining - caption.size.width : media.size.width + 16,
             0,
           )
-        : Offset(rtl ? width - caption.size.width : 0, media.size.height + 8);
+        : Offset(rtl ? width - caption.size.width : 0, 0);
     size = constraints.constrain(
       Size(
         width,
@@ -436,4 +471,87 @@ String postTime(String createdAt) {
     return 'Вчера · $hm';
   }
   return '${dt.day.toString().padLeft(2, '0')}.${dt.month.toString().padLeft(2, '0')} · $hm';
+}
+
+/// Preserve selection order in batches of five, including a final singleton.
+Iterable<({int start, int count, double ratio})> albumRows(int total) sync* {
+  for (int start = 0; start < total;) {
+    final n = math.min(5, total - start);
+    final counts = switch (n) {
+      5 => [2, 1, 2],
+      4 => [2, 2],
+      3 => [1, 2],
+      _ => [n],
+    };
+    for (final count in counts) {
+      yield (
+        start: start,
+        count: count,
+        ratio: count == 1
+            ? 1.55
+            : n == 5
+            ? 3.15
+            : n == 2
+            ? 2.0
+            : 2.55,
+      );
+      start += count;
+    }
+  }
+}
+
+int albumWeight(double? ratio, double? other) =>
+    ratio == null || other == null ? 100 : (ratio.clamp(.9, 1.7) * 100).round();
+
+// Read only encoded dimensions. Keep no decoded image or extra file cache.
+final _ratio = FutureProvider.autoDispose.family<double?, String>((
+  ref,
+  id,
+) async {
+  final bytes = ref.watch(fileCacheProvider.select((files) => files[id]));
+  if (bytes == null || bytes.isEmpty) return null;
+  try {
+    final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
+    try {
+      final descriptor = await ui.ImageDescriptor.encoded(buffer);
+      try {
+        return descriptor.width / descriptor.height;
+      } finally {
+        descriptor.dispose();
+      }
+    } finally {
+      buffer.dispose();
+    }
+  } on Exception {
+    return null;
+  }
+});
+
+class _AlbumStrip extends ConsumerWidget {
+  const _AlbumStrip(this.message, this.items);
+  final Message message;
+  final List<Attachment> items;
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    double? ratio(Attachment a) => a.mime.startsWith('video/')
+        ? null
+        : ref.watch(_ratio(a.fileId)).asData?.value;
+    final weights = items.length == 2 ? items.map(ratio).toList() : [null];
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (int i = 0; i < items.length; i++) ...[
+          if (i > 0) const SizedBox(width: 3),
+          Expanded(
+            flex: albumWeight(weights[i], weights[items.length - 1 - i]),
+            child: AttachmentView(
+              attachment: items[i],
+              message: message,
+              tile: true,
+            ),
+          ),
+        ],
+      ],
+    );
+  }
 }

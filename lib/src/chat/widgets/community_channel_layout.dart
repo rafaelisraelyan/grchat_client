@@ -896,12 +896,14 @@ class _LayoutDrop extends StatelessWidget {
 
 class _CreateChannelDialog extends StatefulWidget {
   const _CreateChannelDialog({
+    this.initialType = "text",
     required this.category,
     required this.create,
     required this.place,
   });
 
   final CommunityCategory? category;
+  final String initialType;
   final Future<String> Function(String name, String type) create;
   final Future<bool> Function(String channelId) place;
 
@@ -911,7 +913,7 @@ class _CreateChannelDialog extends StatefulWidget {
 
 class _CreateChannelDialogState extends State<_CreateChannelDialog> {
   final _name = TextEditingController();
-  String _type = 'text';
+  late String _type = widget.initialType;
   String? _createdId;
   String? _error;
   bool _confirmationLost = false;
@@ -1094,5 +1096,47 @@ class _CategoryNameDialogState extends State<_CategoryNameDialog> {
         ),
       ),
     ],
+  );
+}
+
+Future<void> launchRoom(
+  BuildContext context,
+  WidgetRef ref,
+  String id,
+  String kind,
+) async {
+  final provider = communityLayoutProvider(id);
+  final actions = ref.read(provider.notifier);
+  bool allowed() =>
+      context.mounted &&
+      ref.read(homeStateProvider).activeCommunityId == id &&
+      ref.read(provider).snapshot?.canManage == true;
+  if (!allowed()) return;
+  if (kind == 'categories') {
+    final name = await showEscDialog<String>(
+      context: context,
+      builder: (_) => const _CategoryNameDialog(category: null),
+    );
+    if (name != null && allowed()) await actions.saveCategory(name);
+    return;
+  }
+  await showEscDialog<bool>(
+    context: context,
+    builder: (_) => _CreateChannelDialog(
+      initialType: kind == 'voice' ? 'voice' : 'text',
+      category: null,
+      place: (_) async => false,
+      create: (name, type) async {
+        if (!allowed()) throw StateError('Права или сервер изменились');
+        final channel = await ref
+            .read(chatRepositoryProvider)
+            .createChannel(communityId: id, name: name, type: type);
+        if (allowed()) {
+          actions.refresh();
+          unawaited(ref.read(homeStateProvider.notifier).refresh());
+        }
+        return channel.channelId;
+      },
+    ),
   );
 }

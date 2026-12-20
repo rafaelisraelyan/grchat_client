@@ -75,19 +75,22 @@ class DmInfoPanel extends ConsumerWidget {
           key: ValueKey((myId, scope.key)),
           scope: scope,
           header: GrchatSurface(
+            color: GrchatColors.of(context).surface,
+            radius: 18,
             child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 4),
+              padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 8),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Center(
                     child: photo == null
-                        ? Avatar(peer.nick, radius: 30, preset: peer.avatar)
+                        ? Avatar(peer.nick, radius: 36, preset: peer.avatar)
                         : ClipOval(
                             child: Image.memory(
                               photo,
-                              width: 60,
-                              height: 60,
+                              width: 72,
+                              height: 72,
+                              fit: BoxFit.cover,
                               semanticLabel: 'Фото профиля',
                             ),
                           ),
@@ -98,7 +101,7 @@ class DmInfoPanel extends ConsumerWidget {
                       peer.displayName ?? peer.nick,
                       textAlign: TextAlign.center,
                       style: const TextStyle(
-                        fontSize: 16,
+                        fontSize: 18,
                         fontWeight: FontWeight.w700,
                       ),
                     ),

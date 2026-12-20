@@ -844,3 +844,9 @@ class _AddressedRequestState extends ConsumerState<_AddressedRequest> {
     );
   }
 }
+
+Future<bool?> requestContact(BuildContext context, String account) =>
+    showDialog<bool>(
+      context: context,
+      builder: (_) => _AddressedRequest(account: account),
+    );

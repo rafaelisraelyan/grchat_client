@@ -368,8 +368,18 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
                         Expanded(child: _SignInIdentity(colors: colors)),
                       Expanded(
                         child: Center(
-                          child: ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 450),
+                          child: Container(
+                            constraints: const BoxConstraints(maxWidth: 478),
+                            margin: EdgeInsets.all(wide ? 16 : 0),
+                            decoration: wide
+                                ? BoxDecoration(
+                                    color: colors.bgSidebar,
+                                    border: Border.all(
+                                      color: colors.borderSubtle,
+                                    ),
+                                    borderRadius: BorderRadius.circular(24),
+                                  )
+                                : null,
                             child: ListView(
                               key: AuthScreen.formKey,
                               shrinkWrap: true,
@@ -837,14 +847,11 @@ class _Logo extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(18),
-      child: Image.asset(
-        'assets/logo-icon.png',
-        width: 64,
-        height: 64,
-        fit: BoxFit.cover,
-      ),
+    final colors = GrchatColors.of(context);
+    return CircleAvatar(
+      radius: 30,
+      backgroundColor: colors.accent,
+      child: Icon(Icons.graphic_eq_rounded, size: 40, color: colors.onAccent),
     );
   }
 }

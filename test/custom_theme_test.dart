@@ -24,7 +24,7 @@ void main() {
     expect(decoded.depth, 53);
     expect(
       GrchatTheme.deepPetrol.previewColors.accent,
-      const Color(0xFF8DD5D9),
+      const Color(0xFF72DFD1),
     );
   });
 

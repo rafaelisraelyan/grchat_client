@@ -153,24 +153,24 @@ const grchatDarkColors = GrchatColors(
 );
 
 const grchatLightColors = GrchatColors(
-  bgApp: Color(0xFFE9EDF2),
-  bgRail: Color(0xFFE2E8EE),
-  bgSidebar: Color(0xFFF0F3F6),
-  bgChat: Color(0xFFF7F9FB),
-  surface: Color(0xFFFFFFFF),
-  surfaceElevated: Color(0xFFFFFFFF),
-  surfaceHover: Color(0xFFE5EDF4),
-  surfaceSelected: Color(0xFFDCE8F2),
-  textPrimary: Color(0xFF202C39),
-  textSecondary: Color(0xFF3D5164),
-  textMuted: Color(0xFF4F6376),
-  borderSubtle: Color(0xFFCED8E2),
-  accent: Color(0xFF1D5769),
-  accentHover: Color(0xFF154354),
-  accentMuted: Color(0xFFDEEBF0),
+  bgApp: Color(0xFFE0E9F1),
+  bgRail: Color(0xFFE0E9F1),
+  bgSidebar: Color(0xFFFFFFFF),
+  bgChat: Color(0xFFF4F7FA),
+  surface: Color(0xFFE9EFF4),
+  surfaceElevated: Color(0xFFDAE5ED),
+  surfaceHover: Color(0xFFDAE5ED),
+  surfaceSelected: Color(0xFFD4EFEB),
+  textPrimary: Color(0xFF132E40),
+  textSecondary: Color(0xFF354A5C),
+  textMuted: Color(0xFF53677A),
+  borderSubtle: Color(0xFFD8E2EB),
+  accent: Color(0xFF017268),
+  accentHover: Color(0xFF017268),
+  accentMuted: Color(0xFFCDF1EA),
   success: Color(0xFF23623F),
   warning: Color(0xFF79501E),
-  danger: Color(0xFFA32D37),
+  danger: Color(0xFFB03030),
   online: Color(0xFF23623F),
   onAccent: Color(0xFFFFFFFF),
 );
@@ -189,9 +189,9 @@ abstract final class GrchatSpace {
 /// Radii: small controls 6-8, rows 8, composer 10-14, modal 12-16.
 abstract final class GrchatRadius {
   static const double control = 8;
-  static const double row = 8;
-  static const double composer = 12;
-  static const double modal = 14;
+  static const double row = 14;
+  static const double composer = 18;
+  static const double modal = 24;
   static const double image = 10;
 }
 
@@ -269,15 +269,22 @@ ThemeData _base(Brightness brightness, GrchatColors c) {
       shadowColor: GrchatDepth.shadow(brightness),
       surfaceTintColor: Colors.transparent,
       shape: RoundedRectangleBorder(
+        side: BorderSide(color: c.borderSubtle),
         borderRadius: BorderRadius.circular(GrchatRadius.modal),
       ),
     ),
     dialogTheme: DialogThemeData(
-      backgroundColor: c.surfaceElevated,
+      titleTextStyle: TextStyle(
+        fontSize: 22,
+        fontWeight: FontWeight.w700,
+        color: c.textPrimary,
+      ),
+      backgroundColor: c.bgSidebar,
       elevation: GrchatDepth.modal.elevation,
       shadowColor: GrchatDepth.shadow(brightness),
       surfaceTintColor: Colors.transparent,
       shape: RoundedRectangleBorder(
+        side: BorderSide(color: c.borderSubtle),
         borderRadius: BorderRadius.circular(GrchatRadius.modal),
       ),
     ),
@@ -468,13 +475,27 @@ double themeContrast(Color first, Color second) {
 final _darkThemes = {
   GrchatTheme.deepPetrol: _base(
     Brightness.dark,
-    _palette(
-      canvas: const Color(0xFF0B1118),
-      surface: const Color(0xFF111E28),
-      elevated: const Color(0xFF192B36),
-      selection: const Color(0xFF263E4B),
-      accent: const Color(0xFF8DD5D9),
-      text: const Color(0xFFE0ECF0),
+    const GrchatColors(
+      bgApp: Color(0xFF0C121A),
+      bgRail: Color(0xFF0C121A),
+      bgSidebar: Color(0xFF141D28),
+      bgChat: Color(0xFF101720),
+      surface: Color(0xFF1C2836),
+      surfaceElevated: Color(0xFF202E3D),
+      surfaceHover: Color(0xFF202E3D),
+      surfaceSelected: Color(0xFF1D3B44),
+      textPrimary: Color(0xFFEDF3FA),
+      textSecondary: Color(0xFFC2CEDB),
+      textMuted: Color(0xFF9AABBF),
+      borderSubtle: Color(0xFF25313E),
+      accent: Color(0xFF72DFD1),
+      accentHover: Color(0xFF72DFD1),
+      accentMuted: Color(0xFF1C444B),
+      danger: Color(0xFFFF9191),
+      onAccent: Color(0xFF0C121A),
+      success: Color(0xFF5FDAB3),
+      online: Color(0xFF5FDAB3),
+      warning: Color(0xFFFFB476),
     ),
   ),
   GrchatTheme.blackJade: _base(
@@ -592,7 +613,7 @@ class WorkspacePane extends StatelessWidget {
     required this.child,
     this.endGap = 0,
     this.gap = 0,
-    this.radius = 14,
+    this.radius = 18,
   });
   final Widget child;
   final double endGap, gap, radius;

@@ -278,13 +278,20 @@ class _DaySeparator extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 12),
       child: Align(
-        alignment: AlignmentDirectional.centerStart,
-        child: Text(
-          label,
-          style: TextStyle(
-            fontSize: 12,
-            fontWeight: FontWeight.w600,
-            color: c.textMuted,
+        alignment: Alignment.center,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 5),
+          decoration: BoxDecoration(
+            color: c.surface,
+            borderRadius: BorderRadius.circular(20),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: c.textMuted,
+            ),
           ),
         ),
       ),
@@ -303,55 +310,110 @@ class MessageGroup extends ConsumerWidget {
     final list = context.findAncestorStateOfType<MessageListState>();
     final first = messages.first;
     final mine = first.authorId == myId;
-    final c = GrchatColors.of(context);
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 7),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Avatar(first.authorNick, radius: 17),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Row(
-                  children: [
-                    Flexible(
-                      child: Text(
-                        first.authorNick,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontWeight: FontWeight.w700,
-                          fontSize: 14,
-                        ),
-                      ),
-                    ),
-                    if (mine)
-                      Text(
-                        '  вы',
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w700,
-                          color: c.accent,
-                        ),
-                      ),
-                    Text(
-                      '  ${_hhmm(first.createdAt)}',
-                      style: TextStyle(fontSize: 12, color: c.textMuted),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 1),
-                for (final m in messages)
-                  markMessageViewport(m.id, _row(list, m, mine)),
-              ],
-            ),
+    final direct =
+        first.dmId != null &&
+        ref.watch(
+          homeStateProvider.select(
+            (state) => switch (state.scope) {
+              DmScope(:final thread) =>
+                thread.id == first.dmId && !thread.isGroup,
+              _ => false,
+            },
           ),
-        ],
-      ),
+        );
+    final c = GrchatColors.of(context);
+    return LayoutBuilder(
+      builder: (context, box) {
+        final compact = box.maxWidth < 460;
+        final plain =
+            messages.length == 1 &&
+            first.attachments.isEmpty &&
+            first.text.length < 160 &&
+            first.action.replyTo == null &&
+            !first.action.forwarded;
+        final limit = compact
+            ? box.maxWidth
+            : (box.maxWidth * .84).clamp(
+                0.0,
+                plain
+                    ? ((mine ? 240 : 168) + first.text.length * 8.5).clamp(
+                        mine ? 340.0 : 276.0,
+                        670.0,
+                      )
+                    : first.attachments.length == 1 &&
+                          first.attachments.first.mime.startsWith('video/')
+                    ? 360.0
+                    : first.attachments.length == 1 &&
+                          first.attachments.first.mime.startsWith('image/')
+                    ? 452.0
+                    : 548.0,
+              );
+        return Padding(
+          padding: EdgeInsets.symmetric(
+            vertical: 6,
+            horizontal: compact ? 2 : 12,
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            mainAxisAlignment: mine
+                ? MainAxisAlignment.end
+                : MainAxisAlignment.start,
+            children: [
+              if (!mine && !compact) ...[
+                Avatar(first.authorNick, radius: 20),
+                const SizedBox(width: 10),
+              ],
+              Flexible(
+                child: Container(
+                  constraints: BoxConstraints(maxWidth: limit),
+                  padding: EdgeInsets.fromLTRB(compact ? 8 : 14, 9, 8, 6),
+                  decoration: BoxDecoration(
+                    color: mine ? c.accentMuted : c.surface,
+                    borderRadius: BorderRadius.only(
+                      topLeft: const Radius.circular(18),
+                      topRight: const Radius.circular(18),
+                      bottomLeft: Radius.circular(mine ? 18 : 4),
+                      bottomRight: Radius.circular(mine ? 4 : 18),
+                    ),
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          if (mine || direct)
+                            const Spacer()
+                          else
+                            Expanded(
+                              child: Text(
+                                first.authorNick,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: c.accent,
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 14,
+                                ),
+                              ),
+                            ),
+                          Text(
+                            _hhmm(first.createdAt),
+                            style: TextStyle(fontSize: 12, color: c.textMuted),
+                          ),
+                          const SizedBox(width: 6),
+                        ],
+                      ),
+                      for (final m in messages)
+                        markMessageViewport(m.id, _row(list, m, mine)),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 
@@ -544,10 +606,11 @@ class _MessageRowState extends ConsumerState<_MessageRow> {
               _rowMenu(context, e.position);
             }
           },
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
+          child: LayoutBuilder(
+            builder: (context, box) {
+              final overlay = m.attachments.isNotEmpty || box.maxWidth < 240;
+              final content = SizedBox(
+                width: double.infinity,
                 child: ConstrainedBox(
                   constraints: BoxConstraints(minHeight: 38, maxWidth: 760),
                   child: Column(
@@ -610,72 +673,85 @@ class _MessageRowState extends ConsumerState<_MessageRow> {
                     ],
                   ),
                 ),
-              ),
-              if (widget.mine ||
+              );
+              if (!(widget.mine ||
                   m.text.isNotEmpty ||
                   forward ||
                   reactions ||
-                  _enabled("message_reply_v"))
-                Padding(
-                  padding: const EdgeInsets.only(left: 4, right: 4),
-                  child: IgnorePointer(
-                    ignoring: !showActions,
-                    child: AnimatedOpacity(
-                      duration: MediaQuery.disableAnimationsOf(context)
-                          ? Duration.zero
-                          : const Duration(milliseconds: 110),
-                      opacity: showActions ? 1 : 0,
-                      child: GrchatSurface(
-                        key: const ValueKey('actions.bar'),
-                        color: GrchatColors.of(context).surfaceElevated,
-                        depth: GrchatDepth.overlay,
-                        radius: 12,
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            if (reactions)
-                              PostReactionPicker(
-                                enabled: !_reacting,
-                                selected: PostReaction.values
-                                    .asNameMap()[m.action.mine],
-                                recent: () =>
-                                    ref.read(recentPostReactionsProvider),
-                                onSelected: _react,
-                              ),
-                            if (widget.mine && m.mediaAttachment == null)
-                              _action(
-                                Icons.edit_outlined,
-                                'Изменить',
-                                () => beginInlineEdit(context, m),
-                                key: 'actions.edit',
-                              ),
-                            if (_enabled('message_reply_v'))
-                              _action(
-                                Icons.reply_rounded,
-                                'Ответить',
-                                _reply,
-                                key: 'actions.reply',
-                              ),
-                            if (widget.mine)
-                              _action(
-                                Icons.delete_outline,
-                                'Удалить',
-                                () => _deleteConfirm(context),
-                                key: 'actions.delete',
-                              ),
-                            _action(
-                              Icons.more_horiz,
-                              'Действия с сообщением',
-                              null,
-                              key: 'actions.more',
+                  _enabled("message_reply_v"))) {
+                return content;
+              }
+              final bar = Padding(
+                padding: const EdgeInsets.only(left: 4, right: 4),
+                child: IgnorePointer(
+                  ignoring: !showActions,
+                  child: AnimatedOpacity(
+                    duration: MediaQuery.disableAnimationsOf(context)
+                        ? Duration.zero
+                        : const Duration(milliseconds: 110),
+                    opacity: showActions ? 1 : 0,
+                    child: GrchatSurface(
+                      key: const ValueKey('actions.bar'),
+                      color: GrchatColors.of(context).surfaceElevated,
+                      depth: GrchatDepth.overlay,
+                      radius: 12,
+                      child: Wrap(
+                        children: [
+                          if (reactions)
+                            PostReactionPicker(
+                              enabled: !_reacting,
+                              selected: PostReaction.values
+                                  .asNameMap()[m.action.mine],
+                              recent: () =>
+                                  ref.read(recentPostReactionsProvider),
+                              onSelected: _react,
                             ),
-                          ],
-                        ),
+                          if (widget.mine && m.mediaAttachment == null)
+                            _action(
+                              Icons.edit_outlined,
+                              'Изменить',
+                              () => beginInlineEdit(context, m),
+                              key: 'actions.edit',
+                            ),
+                          if (_enabled('message_reply_v'))
+                            _action(
+                              Icons.reply_rounded,
+                              'Ответить',
+                              _reply,
+                              key: 'actions.reply',
+                            ),
+                          if (widget.mine)
+                            _action(
+                              Icons.delete_outline,
+                              'Удалить',
+                              () => _deleteConfirm(context),
+                              key: 'actions.delete',
+                            ),
+                          _action(
+                            Icons.more_horiz,
+                            'Действия с сообщением',
+                            null,
+                            key: 'actions.more',
+                          ),
+                        ],
                       ),
                     ),
                   ),
                 ),
-            ],
+              );
+              return overlay
+                  ? Stack(
+                      alignment: AlignmentDirectional.topEnd,
+                      children: [content, bar],
+                    )
+                  : Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(child: content),
+                        bar,
+                      ],
+                    );
+            },
           ),
         ),
       ),
@@ -1072,7 +1148,13 @@ void beginInlineEdit(BuildContext context, Message message) =>
         .begin(message);
 
 class AttachmentView extends ConsumerWidget {
-  const AttachmentView({super.key, required this.attachment, this.message});
+  const AttachmentView({
+    super.key,
+    required this.attachment,
+    this.message,
+    this.tile = false,
+  });
+  final bool tile;
 
   final Attachment attachment;
   final Message? message;
@@ -1111,12 +1193,25 @@ class AttachmentView extends ConsumerWidget {
             .then<void>((_) {})
             .catchError((Object _) {});
       }
+      Widget fallback() => tile
+          ? ColoredBox(
+              color: GrchatColors.of(context).surfaceElevated,
+              child: Center(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: SaveAttachmentButton(attachment: attachment),
+                ),
+              ),
+            )
+          : _FileCard(attachment: attachment);
       return Padding(
-        padding: const EdgeInsets.only(top: 6),
+        padding: tile ? EdgeInsets.zero : const EdgeInsets.only(top: 6),
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 300, maxHeight: 320),
+          constraints: tile
+              ? const BoxConstraints.expand()
+              : const BoxConstraints(maxWidth: 520, maxHeight: 360),
           child: ClipRRect(
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.circular(tile ? 0 : 14),
             child: InkWell(
               key: ValueKey('open.${attachment.fileId}'),
               onTap: () => showMediaViewer(context, owner, attachment),
@@ -1126,16 +1221,14 @@ class AttachmentView extends ConsumerWidget {
                       child: VideoAttachmentPreview(attachment),
                     )
                   : cached == null
-                  ? _FileCard(attachment: attachment)
+                  ? fallback()
                   : Image.memory(
                       cached,
                       cacheWidth: 720,
-                      frameBuilder: (context, child, frame, _) => frame == null
-                          ? _FileCard(attachment: attachment)
-                          : child,
-                      fit: BoxFit.contain,
-                      errorBuilder: (_, _, _) =>
-                          _FileCard(attachment: attachment),
+                      frameBuilder: (context, child, frame, _) =>
+                          frame == null ? fallback() : child,
+                      fit: tile ? BoxFit.cover : BoxFit.contain,
+                      errorBuilder: (_, _, _) => fallback(),
                     ),
             ),
           ),

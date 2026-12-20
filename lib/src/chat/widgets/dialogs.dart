@@ -1,3 +1,7 @@
+import 'social_home.dart' show requestContact;
+import 'workspace_folder_dialog.dart';
+import 'community_channel_layout.dart';
+import '../community_layout.dart';
 import '../../widgets/scroll_fade.dart';
 
 import 'package:flutter/material.dart';
@@ -180,18 +184,72 @@ Future<void> _openCommunity(
 }
 
 Future<void> showAddMenu(BuildContext context, WidgetRef ref) async {
-  final pick = await showEscDialog<String>(
-    context: context,
-    builder: (_) => const CreateHub(),
+  final account = ref.read(sessionProvider)?.userId;
+  final folders = ref.read(workspaceFoldersProvider);
+  final server = ref.read(homeStateProvider).activeCommunityId;
+  if (server == null && folders.current != null) {
+    await editWorkspaceFolders(context, ref);
+    return;
+  }
+  final manage =
+      server != null &&
+      ref.read(communityLayoutProvider(server)).snapshot?.canManage == true;
+  var query = "";
+  final pick = await launchAtlas(
+    context,
+    manage
+        ? 'rooms'
+        : server != null
+        ? 'servers'
+        : folders.system.name,
+    (value) => query = value,
+    contacts: {
+      for (final thread in ref.read(homeStateProvider).dms)
+        for (final member in thread.members)
+          if (member.userId != account && member.nick.isNotEmpty) member.nick,
+    }.toList(),
   );
-  if (!context.mounted) return;
-  switch (pick) {
-    case 'invite':
-      await showServerDialog(context, ref, joining: true);
-    case 'server':
-      await showServerDialog(context, ref);
-    case 'channel':
-      await showCreateChannelDialog(context, ref);
+  bool valid() =>
+      context.mounted && ref.read(sessionProvider)?.userId == account;
+  if (!context.mounted || !valid() || pick == null) return;
+  try {
+    if (pick.startsWith('members:')) {
+      final home = ref.read(homeStateProvider.notifier);
+      final thread = await ref
+          .read(chatRepositoryProvider)
+          .openGroupDm(groupNames(pick.substring(8)));
+      if (!valid()) return;
+      await home.refreshDms();
+      if (valid()) await home.selectDm(thread);
+      return;
+    }
+    switch (pick) {
+      case 'categories':
+      case 'texts':
+      case 'voice':
+        if (server != null) await launchRoom(context, ref, server, pick);
+      case 'dm':
+      case 'find':
+      case 'browse':
+        await showFindDialog(
+          context,
+          ref,
+          initialQuery: query,
+          initialType: pick == 'dm'
+              ? SearchTargetType.user
+              : SearchTargetType.channel,
+        );
+      case 'add':
+        if (account != null) await requestContact(context, account);
+      case 'invite':
+        await showServerDialog(context, ref, joining: true);
+      case 'server':
+        await showServerDialog(context, ref);
+      case 'channel':
+        await showCreateChannelDialog(context, ref);
+    }
+  } catch (e) {
+    if (context.mounted && valid()) Toast.error(context, e.toString());
   }
 }
 
@@ -633,6 +691,7 @@ Future<void> showFindDialog(
   BuildContext context,
   WidgetRef ref, {
   String initialQuery = '',
+  SearchTargetType initialType = SearchTargetType.channel,
   bool communityOnly = false,
 }) async {
   final st = ref.read(homeStateProvider.notifier);
@@ -640,6 +699,7 @@ Future<void> showFindDialog(
     context: context,
     builder: (ctx) => FindDialog(
       initialQuery: initialQuery,
+      initialType: initialType,
       communityOnly: communityOnly,
       search: _RepoFindApi(ref),
       onOpenServer: (hit) async {

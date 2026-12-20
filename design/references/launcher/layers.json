@@ -1,0 +1,149 @@
+{
+  "dm": {
+    "title": "Личный чат",
+    "description": "Напишите одному человеку",
+    "palette": {
+      "ink": "#77e1d7",
+      "pale": "#c0fff1",
+      "tone": "#42adae"
+    },
+    "background": "back.svg",
+    "objectLayers": [
+      "1-base.svg",
+      "2-detail.svg",
+      "3-base.svg"
+    ],
+    "static": "full.svg"
+  },
+  "group": {
+    "title": "Создать группу",
+    "description": "Соберите друзей в одном чате",
+    "palette": {
+      "ink": "#8ac8ff",
+      "pale": "#d3ebff",
+      "tone": "#548ddf"
+    },
+    "background": "back.svg",
+    "objectLayers": [
+      "1-base.svg",
+      "2-detail.svg"
+    ],
+    "static": "full.svg"
+  },
+  "channel": {
+    "title": "Создать канал",
+    "description": "Публикуйте новости для подписчиков",
+    "palette": {
+      "ink": "#78ddbf",
+      "pale": "#d4ffdd",
+      "tone": "#48a990"
+    },
+    "background": "back.svg",
+    "objectLayers": [
+      "1-base.svg",
+      "2-detail.svg"
+    ],
+    "static": "full.svg"
+  },
+  "server": {
+    "title": "Создать сервер",
+    "description": "Чаты и голосовые комнаты",
+    "palette": {
+      "ink": "#b8a7ff",
+      "pale": "#e7dfff",
+      "tone": "#937ad9"
+    },
+    "background": "back.svg",
+    "objectLayers": [
+      "1-base.svg",
+      "2-detail.svg"
+    ],
+    "static": "full.svg"
+  },
+  "browse": {
+    "title": "Найти канал",
+    "description": "Выберите, на что подписаться",
+    "palette": {
+      "ink": "#8ac8ff",
+      "pale": "#d3ebff",
+      "tone": "#548ddf"
+    },
+    "background": "back.svg",
+    "objectLayers": [
+      "1-base.svg",
+      "2-detail.svg"
+    ],
+    "static": "full.svg"
+  },
+  "invite": {
+    "title": "Войти по приглашению",
+    "description": "Вставьте ссылку или код сервера",
+    "palette": {
+      "ink": "#77e1d7",
+      "pale": "#c0fff1",
+      "tone": "#42adae"
+    },
+    "background": "back.svg",
+    "objectLayers": [
+      "1-base.svg"
+    ],
+    "static": "full.svg"
+  },
+  "add": {
+    "title": "Добавить контакт",
+    "description": "Найдите человека по имени или ссылке",
+    "palette": {
+      "ink": "#78ddbf",
+      "pale": "#d4ffdd",
+      "tone": "#48a990"
+    },
+    "background": "back.svg",
+    "objectLayers": [
+      "1-base.svg",
+      "2-detail.svg"
+    ],
+    "static": "full.svg"
+  },
+  "texts": {
+    "title": "Текстовый чат",
+    "description": "Для переписки и файлов",
+    "palette": {
+      "ink": "#8ac8ff",
+      "pale": "#d3ebff",
+      "tone": "#548ddf"
+    },
+    "background": "back.svg",
+    "objectLayers": [
+      "1-base.svg"
+    ],
+    "static": "full.svg"
+  },
+  "voice": {
+    "title": "Голосовая комната",
+    "description": "Для разговоров вживую",
+    "palette": {
+      "ink": "#b8a7ff",
+      "pale": "#e7dfff",
+      "tone": "#937ad9"
+    },
+    "background": "back.svg",
+    "objectLayers": [
+      "1-base.svg"
+    ],
+    "static": "full.svg"
+  },
+  "categories": {
+    "title": "Категория",
+    "description": "Объедините чаты и комнаты",
+    "palette": {
+      "ink": "#78ddbf",
+      "pale": "#d4ffdd",
+      "tone": "#48a990"
+    },
+    "background": "back.svg",
+    "objectLayers": [
+      "1-base.svg"
+    ],
+    "static": "full.svg"
+  }
+}

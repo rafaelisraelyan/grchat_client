@@ -464,8 +464,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final wide = _wide(context);
     final compactDetail = !wide && _active != null;
     final selected = _active ?? _SettingsSection.appearance;
-    final colors = GrchatColors.of(context);
-
     return EscPop(
       child: PopScope<void>(
         canPop: !compactDetail && _editor == null,
@@ -503,10 +501,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       width: _navigationWidth,
                       child: _navigation(context, selected: selected),
                     ),
-                    VerticalDivider(
-                      width: _dividerWidth,
-                      color: colors.borderSubtle,
-                    ),
+                    const SizedBox(width: _dividerWidth),
                   ],
                   Expanded(
                     key: const ValueKey('settings-detail-slot'),
@@ -542,6 +537,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final compact = selected == null;
     return Material(
       color: colors.bgSidebar,
+      shape: RoundedRectangleBorder(
+        side: BorderSide(color: colors.borderSubtle),
+        borderRadius: BorderRadius.circular(18),
+      ),
+      clipBehavior: Clip.antiAlias,
       child: FocusTraversalGroup(
         child: ListView(
           key: const PageStorageKey('settings-navigation'),
@@ -554,8 +554,19 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   key: ValueKey('settings-nav-${section.name}'),
                   focusNode: _sectionFocus[section],
                   minTileHeight: 48,
-                  leading: Icon(section.icon, size: 20),
-                  title: Text(section.label),
+                  leading: Icon(
+                    section.icon,
+                    size: 20,
+                    color: selected == section ? colors.accent : null,
+                  ),
+                  title: Text(
+                    section.label,
+                    style: TextStyle(
+                      fontWeight: selected == section
+                          ? FontWeight.w700
+                          : FontWeight.w400,
+                    ),
+                  ),
                   trailing: compact ? const Icon(Icons.chevron_right) : null,
                   selected: selected == section,
                   selectedTileColor: colors.surfaceSelected,
@@ -798,13 +809,17 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           child: Text(
             title,
             style: TextStyle(
-              fontSize: 17,
+              fontSize: 22,
               fontWeight: FontWeight.w700,
               color: c.textPrimary,
             ),
           ),
         ),
-        GrchatSurface(child: Column(children: rows)),
+        GrchatSurface(
+          color: c.bgSidebar,
+          radius: 18,
+          child: Column(children: rows),
+        ),
       ],
     );
   }

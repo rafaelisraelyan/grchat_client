@@ -9,7 +9,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:video_player/video_player.dart';
 
 import '../../app/providers.dart';
-import '../../app/appearance.dart';
 import '../../app/theme.dart';
 import '../../media/media_capture.dart';
 import '../../media/media_edit.dart';
@@ -102,12 +101,6 @@ class UnifiedMediaComposer extends ConsumerStatefulWidget {
 }
 
 class _UnifiedMediaComposerState extends ConsumerState<UnifiedMediaComposer> {
-  static const _modePreference = 'media.composer.recordMode';
-  late MediaCaptureKind _mode =
-      ref.read(appearancePreferencesProvider)?.getString(_modePreference) ==
-          MediaCaptureKind.video.name
-      ? MediaCaptureKind.video
-      : MediaCaptureKind.voice;
   final _videoOverlay = OverlayPortalController();
   final _recordingFocus = FocusScopeNode(
     debugLabel: 'Video recording',
@@ -127,13 +120,6 @@ class _UnifiedMediaComposerState extends ConsumerState<UnifiedMediaComposer> {
   bool get _hasVideo =>
       _videoNotes && defaultTargetPlatform == TargetPlatform.windows;
 
-  void _switchMode(bool video) {
-    final mode = video ? MediaCaptureKind.voice : MediaCaptureKind.video;
-    setState(() => _mode = mode);
-    final prefs = ref.read(appearancePreferencesProvider);
-    if (prefs != null) unawaited(prefs.setString(_modePreference, mode.name));
-  }
-
   Future<void> _record(MediaCaptureKind kind, {bool replace = false}) async {
     if (_starting || !widget.canRecord) return;
     final scopeKey = widget.scope.key;
@@ -147,7 +133,7 @@ class _UnifiedMediaComposerState extends ConsumerState<UnifiedMediaComposer> {
     try {
       await playback.stop();
       if (!_isCurrent(scopeKey, account)) return;
-      _mode = kind;
+
       if (kind == MediaCaptureKind.voice) {
         await capture.startVoice(scopeKey, retake: replace);
       } else {
@@ -207,8 +193,9 @@ class _UnifiedMediaComposerState extends ConsumerState<UnifiedMediaComposer> {
   Widget _startButton({required bool video, required bool enabled}) {
     final button = _ComposerIcon(
       primary:
-          widget.scope is! ChannelScope ||
-          (widget.scope as ChannelScope).community != null,
+          !video &&
+          (widget.scope is! ChannelScope ||
+              (widget.scope as ChannelScope).community != null),
       important: true,
       tooltip: video
           ? 'Записать видеокружочек'
@@ -299,7 +286,7 @@ class _UnifiedMediaComposerState extends ConsumerState<UnifiedMediaComposer> {
         ref.watch(mediaComposerSupportedProvider).value == true;
     final canStart =
         widget.canRecord && !_starting && !hasOtherTake && !editing;
-    final video = _hasVideo && _mode == MediaCaptureKind.video;
+
     return OverlayPortal.overlayChildLayoutBuilder(
       controller: _videoOverlay,
       overlayChildBuilder: (context, info) {
@@ -381,17 +368,8 @@ class _UnifiedMediaComposerState extends ConsumerState<UnifiedMediaComposer> {
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           if (_hasVideo)
-                            _ComposerIcon(
-                              dimension: 32,
-                              tooltip: video
-                                  ? 'Переключиться на голосовое сообщение'
-                                  : 'Переключиться на видеокружочек',
-                              icon: Icons.swap_horiz,
-                              onPressed: canStart
-                                  ? () => _switchMode(video)
-                                  : null,
-                            ),
-                          _startButton(video: video, enabled: canStart),
+                            _startButton(video: true, enabled: canStart),
+                          _startButton(video: false, enabled: canStart),
                         ],
                       )
                     : null,
@@ -1295,7 +1273,6 @@ class _ComposerIcon extends StatelessWidget {
     required this.tooltip,
     required this.icon,
     required this.onPressed,
-    this.dimension = 40,
     this.primary = false,
     this.important = false,
   });
@@ -1303,7 +1280,7 @@ class _ComposerIcon extends StatelessWidget {
   final String tooltip;
   final IconData icon;
   final VoidCallback? onPressed;
-  final double dimension;
+  static const double dimension = 40;
   final bool primary;
   final bool important;
 

@@ -31,6 +31,8 @@ class ContextSidebar extends ConsumerWidget {
     super.key,
 
     this.social = false,
+    this.onGlobal,
+    this.onPlaces,
     this.onClear,
     this.initialQuery = "",
     this.onQuery,
@@ -38,6 +40,7 @@ class ContextSidebar extends ConsumerWidget {
     this.collapsedCategories,
   });
 
+  final VoidCallback? onGlobal, onPlaces;
   final bool social;
   final VoidCallback? onClear;
   final String initialQuery;
@@ -54,6 +57,8 @@ class ContextSidebar extends ConsumerWidget {
     final folders = ref.watch(workspaceFoldersProvider);
     if (data.activeCommunityId == null) {
       return _CollectionList(
+        onGlobal: onGlobal,
+        onPlaces: onPlaces,
         key: ValueKey(folders.scopeId),
         data: data,
         folders: folders,
@@ -71,7 +76,7 @@ class ContextSidebar extends ConsumerWidget {
         isManager &&
         ref.watch(communityVoiceAccessSupportedProvider).value == true;
     return SizedBox(
-      width: 246,
+      width: double.infinity,
       child: Material(
         color: GrchatColors.of(context).bgSidebar,
         child: Column(
@@ -154,7 +159,7 @@ class ContextSidebar extends ConsumerWidget {
                   ? const SizedBox.shrink()
                   : _communityChannels(context, ref, comm, data, st, scope),
             ),
-            const UserPanel(),
+            UserPanel(onGlobal: onGlobal, onPlaces: onPlaces),
           ],
         ),
       ),
@@ -729,29 +734,72 @@ class DmRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = GrchatColors.of(context);
     final others = thread.members.where((m) => m.userId != myId).toList();
-    final name = thread.title(myId);
+    final name = !thread.isGroup && others.length == 1
+        ? others.first.displayName ?? thread.title(myId)
+        : thread.title(myId);
     final hasUnread = (unread ?? 0) > 0;
     return Semantics(
       button: true,
       excludeSemantics: true,
-      label: name,
+      label: hasUnread ? '$name, непрочитанных: $unread' : name,
+      onTap: onTap,
       child: InkWell(
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: BorderRadius.circular(14),
         onTap: onTap,
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 150),
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
           decoration: BoxDecoration(
             color: selected ? c.surfaceSelected : Colors.transparent,
-            borderRadius: BorderRadius.circular(8),
+            borderRadius: BorderRadius.circular(14),
           ),
           child: Row(
             children: [
               thread.isGroup
                   ? _GroupAvatar(members: others)
-                  : Avatar(
-                      others.isEmpty ? name : others.first.nick,
-                      radius: 16,
+                  : others.isEmpty
+                  ? CircleAvatar(
+                      radius: 22,
+                      backgroundColor: c.accentMuted,
+                      child: Icon(
+                        Icons.bookmark_border_rounded,
+                        color: c.accent,
+                      ),
+                    )
+                  : Consumer(
+                      builder: (context, ref, _) {
+                        final peer = others.first;
+                        final online = ref.watch(
+                          homeStateProvider.select(
+                            (state) =>
+                                state.presence[peer.userId]?.online == true,
+                          ),
+                        );
+                        return Stack(
+                          children: [
+                            Avatar(peer.nick, preset: peer.avatar, radius: 22),
+                            if (online)
+                              Positioned(
+                                right: 0,
+                                bottom: 0,
+                                child: Container(
+                                  width: 12,
+                                  height: 12,
+                                  decoration: BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    color: c.online,
+                                    border: Border.all(
+                                      width: 2,
+                                      color: selected
+                                          ? c.surfaceSelected
+                                          : c.bgSidebar,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        );
+                      },
                     ),
               const SizedBox(width: 8),
               Expanded(
@@ -764,21 +812,27 @@ class DmRow extends StatelessWidget {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
+                        fontSize: 16,
                         fontWeight: hasUnread || selected
                             ? FontWeight.w700
-                            : FontWeight.w400,
+                            : FontWeight.w600,
                         color: hasUnread || selected
                             ? c.textPrimary
                             : c.textSecondary,
                       ),
                     ),
-                    if ((thread.lastText ?? '').isNotEmpty)
-                      Text(
-                        thread.lastText!,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 12, color: c.textMuted),
-                      ),
+                    Text(
+                      (thread.lastText ?? '').trim().isNotEmpty
+                          ? thread.lastText!
+                          : thread.isGroup
+                          ? 'Участников: ${thread.members.length}'
+                          : others.isEmpty
+                          ? 'Личные заметки'
+                          : '@${others.first.nick}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 14, color: c.textMuted),
+                    ),
                   ],
                 ),
               ),
@@ -812,24 +866,24 @@ class _GroupAvatar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (members.isEmpty) return const Avatar('?', radius: 16);
-    if (members.length == 1) return Avatar(members.first.nick, radius: 16);
+    if (members.isEmpty) return const Avatar('?', radius: 22);
+    if (members.length == 1) return Avatar(members.first.nick, radius: 22);
     return SizedBox(
-      width: 36,
-      height: 32,
+      width: 44,
+      height: 44,
       child: Stack(
         children: [
           Positioned(
             left: 0,
             top: 0,
-            child: Avatar(members[0].nick, radius: 11),
+            child: Avatar(members[0].nick, radius: 15),
           ),
           Positioned(
             right: 0,
             bottom: 0,
             child: Avatar(
               members.length > 1 ? members[1].nick : members[0].nick,
-              radius: 11,
+              radius: 15,
             ),
           ),
         ],
@@ -840,7 +894,8 @@ class _GroupAvatar extends StatelessWidget {
 
 /// Bottom of the sidebar: me + settings. Theme/logout live in Settings.
 class UserPanel extends ConsumerWidget {
-  const UserPanel({super.key});
+  const UserPanel({super.key, this.onGlobal, this.onPlaces});
+  final VoidCallback? onGlobal, onPlaces;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -851,7 +906,7 @@ class UserPanel extends ConsumerWidget {
       padding: const EdgeInsets.fromLTRB(12, 6, 8, 6),
       child: Row(
         children: [
-          Avatar(s?.nick ?? '?', radius: 14),
+          Avatar(s?.nick ?? '?', radius: 20),
           const SizedBox(width: 8),
           Expanded(
             child: Text(
@@ -860,10 +915,22 @@ class UserPanel extends ConsumerWidget {
               overflow: TextOverflow.ellipsis,
             ),
           ),
+          if (onGlobal != null)
+            IconButton(
+              tooltip: 'Поиск',
+              onPressed: onGlobal,
+              icon: const Icon(Icons.search),
+            ),
+          if (onPlaces != null)
+            IconButton(
+              tooltip: 'Перейти · Ctrl+K',
+              onPressed: onPlaces,
+              icon: const Icon(Icons.swap_horiz),
+            ),
           IconButton(
             tooltip: 'Настройки',
             style: IconButton.styleFrom(minimumSize: const Size.square(44)),
-            icon: const Icon(Icons.settings, size: 18),
+            icon: const Icon(Icons.settings_outlined, size: 21),
             onPressed: () => Navigator.push(
               context,
               MaterialPageRoute(builder: (_) => const SettingsScreen()),
@@ -877,6 +944,8 @@ class UserPanel extends ConsumerWidget {
 
 class _CollectionList extends ConsumerStatefulWidget {
   const _CollectionList({
+    this.onGlobal,
+    this.onPlaces,
     super.key,
     required this.data,
     required this.folders,
@@ -886,6 +955,7 @@ class _CollectionList extends ConsumerStatefulWidget {
     this.onQuery,
     required this.onNewDm,
   });
+  final VoidCallback? onGlobal, onPlaces;
   final HomeData data;
   final WorkspaceFolders folders;
   final bool social;
@@ -943,7 +1013,7 @@ class _CollectionListState extends ConsumerState<_CollectionList> {
       VoidCallback tap,
     ) {
       final content = ListTile(
-        dense: true,
+        minTileHeight: 66,
         contentPadding: const EdgeInsets.symmetric(horizontal: 9),
         horizontalTitleGap: 9,
         minLeadingWidth: 32,
@@ -957,13 +1027,13 @@ class _CollectionListState extends ConsumerState<_CollectionList> {
           name,
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
-          style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
         ),
         subtitle: Text(
           hint,
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
-          style: TextStyle(fontSize: 12, color: colors.textSecondary),
+          style: TextStyle(fontSize: 14, color: colors.textSecondary),
         ),
         trailing: unread > 0
             ? Badge.count(
@@ -1055,7 +1125,7 @@ class _CollectionListState extends ConsumerState<_CollectionList> {
             .map((c) => c.id)
             .toSet()
             .fold(0, (sum, id) => sum + (data.unread['c:$id'] ?? 0)),
-        CommunityAvatar(server, radius: 17),
+        CommunityAvatar(server, radius: 22),
         () => state.browseCommunity(server.id),
       );
     }
@@ -1071,7 +1141,7 @@ class _CollectionListState extends ConsumerState<_CollectionList> {
             : 'Канал публикаций',
         data.unread['c:${channel.id}'] ?? 0,
         CircleAvatar(
-          radius: 17,
+          radius: 22,
           backgroundColor: colors.accentMuted,
           foregroundColor: colors.accent,
           child: Text(channel.name.characters.take(1).toString()),
@@ -1084,24 +1154,34 @@ class _CollectionListState extends ConsumerState<_CollectionList> {
       color: colors.bgSidebar,
       child: Column(
         children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(14, 14, 10, 12),
-            child: Align(
-              alignment: Alignment.centerLeft,
-              child: Text(
-                folders.current == null &&
-                        folders.system == SystemCollection.all
-                    ? 'Все пространства'
-                    : folders.personal
-                    ? 'Личные сообщения'
-                    : folders.label,
-                key: const ValueKey('collection.title'),
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  fontSize: 17,
-                  fontWeight: FontWeight.w700,
-                ),
+          ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 64),
+            child: Padding(
+              padding: const EdgeInsets.only(left: 20, right: 8),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Tooltip(
+                      message: folders.label,
+                      child: Text(
+                        folders.label,
+                        key: const ValueKey('collection.title'),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 23,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ),
+                  if (widget.onGlobal != null)
+                    IconButton(
+                      tooltip: 'Поиск',
+                      onPressed: widget.onGlobal,
+                      icon: const Icon(Icons.travel_explore_outlined),
+                    ),
+                ],
               ),
             ),
           ),
@@ -1123,7 +1203,7 @@ class _CollectionListState extends ConsumerState<_CollectionList> {
                           : Colors.transparent,
                     ),
                   ),
-                  color: colors.surfaceElevated,
+                  color: colors.surface,
                   child: ConstrainedBox(
                     constraints: const BoxConstraints(minHeight: 42),
                     child: child,
@@ -1132,30 +1212,12 @@ class _CollectionListState extends ConsumerState<_CollectionList> {
                 child: Row(
                   children: [
                     const SizedBox(width: 6),
-                    Flexible(
-                      flex: 4,
-                      child: Tooltip(
-                        message: folders.label,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 7,
-                            vertical: 5,
-                          ),
-                          decoration: BoxDecoration(
-                            color: colors.accentMuted,
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: Text(
-                            folders.label,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: colors.accent,
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
+                    Tooltip(
+                      message: folders.label,
+                      child: Icon(
+                        Icons.search,
+                        size: 20,
+                        color: colors.textMuted,
                       ),
                     ),
                     const SizedBox(width: 7),
@@ -1186,8 +1248,16 @@ class _CollectionListState extends ConsumerState<_CollectionList> {
                         icon: const Icon(Icons.close, size: 17),
                         onPressed: clear,
                       )
+                    else if (widget.onPlaces != null)
+                      TextButton(
+                        onPressed: widget.onPlaces,
+                        child: const Text(
+                          'Ctrl + K',
+                          style: TextStyle(fontSize: 12),
+                        ),
+                      )
                     else
-                      const SizedBox(width: 8, height: 42),
+                      const SizedBox(width: 8, height: 44),
                   ],
                 ),
               ),
@@ -1217,7 +1287,11 @@ class _CollectionListState extends ConsumerState<_CollectionList> {
                       ),
                     for (final id
                         in folders.current?.entries ?? entries.keys) ...[
-                      if (sections[id] case final heading?) section(heading),
+                      if (folders.current == null &&
+                          folders.system == SystemCollection.all &&
+                          sections[id] != null &&
+                          entries.length > 12)
+                        section(sections[id]!),
                       ?entries[id],
                       if (folders.current != null && id.startsWith('d:'))
                         ?entries['secure:${id.substring(2)}'],

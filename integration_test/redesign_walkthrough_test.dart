@@ -123,6 +123,51 @@ void main() {
     expect(home.communities, hasLength(2));
     expect(find.text('Экспедиция'), findsWidgets);
     await capture.save('community', 'dark');
+    if (const bool.fromEnvironment('GRCHAT_ATLAS4')) {
+      tester.view.physicalSize = const Size(1440, 900);
+      await _settle(tester);
+      await capture.save('server4', 'dark');
+      await tester.tap(
+        find.descendant(
+          of: find.byType(CommunityRail),
+          matching: find.text('Все'),
+        ),
+      );
+      await _settle(tester);
+      await capture.save('collection4', 'dark');
+      await tester.tap(findActionHint('Начать общение'));
+      await _settle(tester);
+      expect(find.text('Начать общение'), findsOneWidget);
+      await capture.save('launcher4', 'dark');
+      await tester.tap(find.text('Создать группу'));
+      await _settle(tester);
+      final members = find.byKey(const ValueKey('members'));
+      Finder inside(Finder target) =>
+          find.descendant(of: members, matching: target);
+      expect(inside(find.byType(TextField)), findsOneWidget);
+      await tester.tap(inside(find.text('Лена')));
+      await _settle(tester);
+      await tester.tap(inside(find.text('Антон')));
+      await _settle(tester);
+      expect(inside(find.byType(InputChip)), findsNWidgets(2));
+      expect(
+        tester
+            .widget<FilledButton>(inside(find.byType(FilledButton)))
+            .onPressed,
+        isNotNull,
+      );
+      await capture.save('members4', 'dark');
+      await tester.tap(find.byTooltip('Назад'));
+      await _settle(tester);
+      tester.view.physicalSize = const Size(390, 844);
+      await _settle(tester);
+      await capture.save('mobile4', 'dark');
+      await tester.tap(find.byTooltip('Закрыть').last);
+      await _settle(tester);
+      expect(find.text('Начать общение'), findsNothing);
+      expect(tester.takeException(), isNull);
+      return;
+    }
     if (const bool.fromEnvironment('GRCHAT_R32_INTERACTIONS')) {
       if (const bool.fromEnvironment('GRCHAT_R32_RECORD')) {
         await _recordWorkspace(
@@ -186,7 +231,7 @@ void main() {
         await capture.save('collections', 'dark');
         await tester.tap(
           find.byWidgetPredicate(
-            (w) => w is IconButton && w.tooltip == 'Папки навигации',
+            (w) => w is Tooltip && w.message == 'Папки навигации',
           ),
         );
         await _settle(tester);
@@ -224,7 +269,7 @@ void main() {
           ),
         );
         await _settle(tester);
-        await tester.tap(findActionHint('Создать сервер / войти по инвайту'));
+        await tester.tap(findActionHint('Начать общение'));
         await _settle(tester);
         await capture.save('hub', 'dark');
         await tester.tap(find.text('Создать канал'));
@@ -232,7 +277,7 @@ void main() {
         await capture.save('setup-channel', 'dark');
         await tester.tap(find.text('Отмена'));
         await _settle(tester);
-        await tester.tap(findActionHint('Создать сервер / войти по инвайту'));
+        await tester.tap(findActionHint('Начать общение'));
         await _settle(tester);
         tester.view.physicalSize = const Size(560, 690);
         await _settle(tester);
@@ -400,7 +445,7 @@ void main() {
       await capture.tapAndSave('navigation.cancel', 'atlas3-search-cancel');
       expect(find.text('Поиск и переход'), findsNothing);
       expect(container.read(homeStateProvider).scope?.key, 'c:${broadcast.id}');
-      await tester.tap(find.text('Перейти · Ctrl+K'));
+      await tester.tap(find.text('Ctrl + K'));
       await _settle(tester);
       expect(find.text('Поиск и переход'), findsOneWidget);
       expect(find.text('Мои места'), findsOneWidget);
@@ -846,7 +891,7 @@ class AtlasEvidence {
     'ring.toggle': find.byKey(const ValueKey('timeline.center')),
     'timeline.center': find.byKey(const ValueKey('timeline.center')),
     'folders.action': find.byWidgetPredicate(
-      (w) => w is IconButton && w.tooltip == 'Папки навигации',
+      (w) => w is Tooltip && w.message == 'Папки навигации',
     ),
     'editor.action': find.byKey(const ValueKey('folders.new')),
     'editor.save': find.widgetWithText(FilledButton, 'Сохранить'),
@@ -1017,9 +1062,11 @@ class AtlasEvidence {
           of: find.byKey(const ValueKey('dm1')),
           matching: find.byKey(ValueKey(id)),
         ),
+      for (final id in ['dm', 'group', 'channel', 'server'])
+        'launch.$id': find.byKey(ValueKey('launch.$id')),
       'action.server': find.text('Создать сервер'),
       'action.channel': find.text('Создать канал'),
-      'action.add': findActionHint('Создать сервер / войти по инвайту'),
+      'action.add': findActionHint('Начать общение'),
       'action.cancel': find.byWidgetPredicate(
         (w) => w is IconButton && w.tooltip == 'Отменить запись',
       ),

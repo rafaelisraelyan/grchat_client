@@ -123,9 +123,10 @@ void main() {
 
     final wide = at(900);
     expect(wide.hasSidebar, isTrue);
-    expect(at(880).hasSidebar, isFalse);
+    expect(at(880).hasSidebar, isTrue);
     expect(at(880, previous: wide).hasSidebar, isTrue);
-    expect(at(860, previous: wide).hasSidebar, isFalse);
+    expect(at(768, previous: wide).hasSidebar, isTrue);
+    expect(at(767, previous: wide).hasSidebar, isFalse);
     expect(at(1219).dockDetails, isFalse);
     expect(at(1220).dockDetails, isFalse);
     expect(at(1280, details: true).dockDetails, isTrue);
@@ -136,7 +137,8 @@ void main() {
       1024 -
           largeText.sidebar -
           2 * largeText.inset -
-          AdaptiveWorkspaceLayout.railWidth,
+          largeText.railExtent -
+          2 * largeText.gap,
       greaterThanOrEqualTo(largeText.readingMinimum),
     );
   });
@@ -267,6 +269,21 @@ void main() {
       expect(find.text('Незавершённый ответ'), findsOneWidget);
 
       final discussionState = tester.state(pane);
+      // ChatView is pumped without HomeScreen. Supply the actual remaining
+      // workspace at a 1280 dp desktop width after rail, list and gaps.
+      final shell = AdaptiveWorkspaceLayout.resolve(
+        width: 1280,
+        textScale: 1,
+        publication: true,
+        detailsRequested: false,
+      );
+      tester.view.physicalSize = Size(
+        1280 - shell.sidebar - shell.railExtent - 2 * (shell.inset + shell.gap),
+        800,
+      );
+      await tester.pumpAndSettle();
+      expect(feed, findsNothing);
+      expect(tester.state(pane), same(discussionState));
       tester.view.physicalSize = const Size(680, 800);
       await tester.pumpAndSettle();
       expect(feed, findsNothing);

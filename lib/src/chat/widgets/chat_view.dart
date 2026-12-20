@@ -518,9 +518,17 @@ class ChatViewState extends ConsumerState<ChatView>
       if (scope is ChannelScope &&
           scope.community == null &&
           messages.isNotEmpty &&
-          oldMessages.lastOrNull?.id != messages.last.id) {
+          oldMessages.lastOrNull?.id != messages.last.id &&
+          (changedScope ||
+              oldMessages.isEmpty ||
+              !_hasScrollMetrics ||
+              _scroll.position.extentAfter <= _nearHistoryEnd ||
+              messages.last.authorId == ref.read(sessionProvider)?.userId)) {
+        final navigation = _feedNavigation;
         _afterFrame(() {
-          if (mounted && ref.read(homeStateProvider).scope?.key == scope.key) {
+          if (mounted &&
+              navigation == _feedNavigation &&
+              ref.read(homeStateProvider).scope?.key == scope.key) {
             _scrollDown();
           }
         });
@@ -991,7 +999,7 @@ class ChatViewState extends ConsumerState<ChatView>
     return Column(
       children: [
         Container(
-          constraints: const BoxConstraints(minHeight: 66),
+          constraints: const BoxConstraints(minHeight: 64),
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
           color: Color.lerp(colors.bgChat, colors.surface, .55),
           child: Row(
@@ -1181,15 +1189,16 @@ class ChatViewState extends ConsumerState<ChatView>
         listenable: _inputFocus,
         builder: (context, child) => GrchatSurface(
           depth: GrchatDepth.composer,
-          color: GrchatColors.of(context).surfaceElevated,
+          radius: 18,
+          color: GrchatColors.of(context).surface,
           outline: _inputFocus.hasFocus
               ? GrchatColors.of(context).accent
               : null,
           child: child!,
         ),
         child: Container(
-          constraints: const BoxConstraints(minHeight: 48),
-          padding: const EdgeInsets.symmetric(horizontal: 4),
+          constraints: const BoxConstraints(minHeight: 60),
+          padding: const EdgeInsets.symmetric(horizontal: 8),
           child: Row(
             children: [
               IconButton(
@@ -1483,7 +1492,7 @@ class ChatViewState extends ConsumerState<ChatView>
     return Column(
       children: [
         Container(
-          constraints: const BoxConstraints(minHeight: 66),
+          constraints: const BoxConstraints(minHeight: 64),
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
           color: Color.lerp(colors.bgChat, colors.surface, .55),
           child: Row(
@@ -2108,6 +2117,7 @@ class ChatViewState extends ConsumerState<ChatView>
     channelId: scope.channel.id,
     postId: message.id,
     child: PostCard(
+      inChannel: !message.action.forwarded,
       message: message,
       canModerate: scope.channel.canModerate,
       moderationChannel: scope.channel.id,

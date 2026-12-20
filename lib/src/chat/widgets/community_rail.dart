@@ -50,13 +50,17 @@ class CommunityRail extends ConsumerWidget {
       if (index == null && system == SystemCollection.all) onHome?.call();
     }
 
+    final scale = MediaQuery.textScalerOf(context).scale(12) / 12;
+    final step = 70.0 + 20 * (scale - 1).clamp(0, 2);
+    final reduce = MediaQuery.disableAnimationsOf(context);
     Widget item(
       String label,
       IconData icon,
       int count,
       bool selected,
-      VoidCallback tap,
-    ) {
+      VoidCallback tap, {
+      bool pinned = false,
+    }) {
       final ink = selected ? colors.accent : colors.textSecondary;
       if (drawer) {
         return ListTile(
@@ -72,64 +76,66 @@ class CommunityRail extends ConsumerWidget {
           onTap: tap,
         );
       }
-      return Padding(
-        padding: const EdgeInsets.only(bottom: 6),
-        child: Material(
-          color: selected ? colors.surfaceSelected : Colors.transparent,
-          borderRadius: BorderRadius.circular(14),
-          child: Tooltip(
-            message: label,
-            child: InkWell(
-              onTap: tap,
-              borderRadius: BorderRadius.circular(14),
-              child: Stack(
-                clipBehavior: Clip.none,
-                alignment: Alignment.center,
-                children: [
-                  if (selected)
-                    Positioned(
-                      left: -4,
-                      child: Container(
-                        width: 3,
-                        height: 26,
-                        decoration: BoxDecoration(
+      return SizedBox(
+        height: step,
+        child: Padding(
+          padding: const EdgeInsets.only(bottom: 5),
+          child: Material(
+            color: selected ? colors.surfaceSelected : Colors.transparent,
+            borderRadius: BorderRadius.circular(14),
+            child: Tooltip(
+              message: label,
+              child: InkWell(
+                onTap: tap,
+                borderRadius: BorderRadius.circular(14),
+                child: Stack(
+                  clipBehavior: Clip.none,
+                  alignment: Alignment.center,
+                  children: [
+                    if (selected && (folders.selected != null || !pinned))
+                      Positioned(
+                        left: -5,
+                        child: Container(
+                          width: 3,
+                          height: 28,
                           color: colors.accent,
-                          borderRadius: BorderRadius.circular(4),
                         ),
                       ),
-                    ),
-                  Padding(
-                    padding: EdgeInsets.symmetric(
-                      vertical: 10,
-                      horizontal: expanded ? 5 : 1,
-                    ),
-                    child: Column(
-                      children: [
-                        Badge.count(
-                          count: count,
-                          isLabelVisible: count > 0,
-                          backgroundColor: colors.accent,
-                          textColor: colors.onAccent,
-                          child: Icon(icon, color: ink, size: 25),
-                        ),
-                        const SizedBox(height: 5),
-                        Text(
-                          label,
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: selected
-                                ? FontWeight.w700
-                                : FontWeight.w500,
-                            color: ink,
+                    Padding(
+                      padding: EdgeInsets.symmetric(
+                        vertical: 7,
+                        horizontal: expanded ? 5 : 1,
+                      ),
+                      child: Column(
+                        children: [
+                          Badge.count(
+                            count: count,
+                            maxCount: 99,
+                            offset: const Offset(5, -5),
+                            isLabelVisible: count > 0,
+                            backgroundColor: colors.accent,
+                            textColor: colors.onAccent,
+                            child: Icon(icon, color: ink, size: 22),
                           ),
-                          maxLines: 1,
-                          textAlign: TextAlign.center,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ],
+                          const SizedBox(height: 5),
+                          Text(
+                            label,
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: selected
+                                  ? FontWeight.w700
+                                  : FontWeight.w500,
+                              color: ink,
+                            ),
+                            maxLines: 1,
+                            textAlign: TextAlign.center,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
@@ -145,16 +151,31 @@ class CommunityRail extends ConsumerWidget {
               MediaQuery.textScalerOf(context).scale(14) / 14,
             ),
       child: Material(
-        color: Color.lerp(colors.bgSidebar, colors.surface, .48),
+        color: colors.bgRail,
         child: Column(
           children: [
+            if (!drawer)
+              SizedBox(
+                height: 64,
+                child: Center(
+                  child: Semantics(
+                    label: 'GRChat',
+                    child: CircleAvatar(
+                      radius: 17,
+                      backgroundColor: colors.accent,
+                      child: Icon(
+                        Icons.graphic_eq_rounded,
+                        color: colors.onAccent,
+                        size: 23,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
             Expanded(
               child: LayoutBuilder(
                 builder: (context, box) {
-                  final pin =
-                      !drawer &&
-                      box.maxHeight >=
-                          355 * MediaQuery.textScalerOf(context).scale(11) / 11;
+                  final pin = !drawer && box.maxHeight >= step * 5;
                   final fixed = [
                     for (final group in SystemCollection.values)
                       item(
@@ -167,8 +188,9 @@ class CommunityRail extends ConsumerWidget {
                         )),
                         folders.selected == null && folders.system == group,
                         () => browse(null, group),
+                        pinned: pin,
                       ),
-                    const SizedBox(height: 10),
+                    const Divider(height: 10, indent: 12, endIndent: 12),
                   ];
                   final list = ListView(
                     padding: const EdgeInsets.symmetric(
@@ -187,48 +209,66 @@ class CommunityRail extends ConsumerWidget {
                                   d.data.startsWith('channel:')),
                           onAcceptWithDetails: (d) =>
                               prefs.include(folder.id, d.data),
-                          builder: (_, incoming, _) => item(
-                            folder.name,
-                            collectionIcons[folder.icon],
-                            unread((
-                              items: folders.items,
-                              selected: index,
-                              system: folders.system,
-                            )),
-                            incoming.isNotEmpty || folders.selected == index,
-                            () => browse(index),
+                          builder: (_, incoming, _) => GestureDetector(
+                            onSecondaryTap: () =>
+                                editWorkspaceFolders(context, ref),
+                            child: item(
+                              folder.name,
+                              collectionIcons[folder.icon],
+                              unread((
+                                items: folders.items,
+                                selected: index,
+                                system: folders.system,
+                              )),
+                              incoming.isNotEmpty || folders.selected == index,
+                              () => browse(index),
+                            ),
                           ),
                         ),
-                      const SizedBox(height: 12),
-                      if (drawer)
-                        ListTile(
-                          leading: const Icon(Icons.create_new_folder_outlined),
-                          title: const Text('Управление папками'),
-                          onTap: () => editWorkspaceFolders(context, ref),
-                        )
-                      else
-                        IconButton.filledTonal(
-                          style: IconButton.styleFrom(
-                            backgroundColor: colors.accentMuted,
-                            foregroundColor: colors.accent,
-                          ),
-                          tooltip: 'Папки навигации',
-                          onPressed: () => editWorkspaceFolders(context, ref),
-                          icon: const Icon(
-                            Icons.create_new_folder_outlined,
-                            size: 21,
-                          ),
-                        ).labelOnly,
+                      Tooltip(
+                        message: 'Папки навигации',
+                        child: item(
+                          drawer ? 'Управление папками' : 'Добавить',
+                          Icons.create_new_folder_outlined,
+                          0,
+                          false,
+                          () => editWorkspaceFolders(context, ref),
+                        ),
+                      ),
                     ],
                   );
                   if (!pin) return list;
                   return Column(
                     children: [
                       Padding(
-                        padding: const EdgeInsets.fromLTRB(5, 10, 5, 0),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: fixed,
+                        padding: const EdgeInsets.fromLTRB(6, 4, 6, 0),
+                        child: Stack(
+                          clipBehavior: Clip.none,
+                          children: [
+                            Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: fixed,
+                            ),
+                            if (folders.selected == null)
+                              AnimatedPositioned(
+                                duration: reduce
+                                    ? Duration.zero
+                                    : const Duration(milliseconds: 180),
+                                curve: const Cubic(0, 0, .58, 1),
+                                left: -6,
+                                top:
+                                    folders.system.index * step +
+                                    (step - 33) / 2,
+                                child: Container(
+                                  width: 3,
+                                  height: 28,
+                                  decoration: BoxDecoration(
+                                    color: colors.accent,
+                                    borderRadius: BorderRadius.circular(4),
+                                  ),
+                                ),
+                              ),
+                          ],
                         ),
                       ),
                       Expanded(child: list),
@@ -238,15 +278,21 @@ class CommunityRail extends ConsumerWidget {
               ),
             ),
             Padding(
-              padding: const EdgeInsets.only(bottom: 10),
+              padding: const EdgeInsets.only(bottom: 16),
               child: drawer
                   ? FilledButton.tonalIcon(
                       onPressed: onAddServer,
                       icon: const Icon(Icons.add),
                       label: const Text('Создать пространство'),
                     )
-                  : IconButton.filledTonal(
-                      tooltip: 'Создать сервер / войти по инвайту',
+                  : IconButton.filled(
+                      style: IconButton.styleFrom(
+                        backgroundColor: colors.accent,
+                        foregroundColor: colors.onAccent,
+                        fixedSize: const Size.square(48),
+                        iconSize: 28,
+                      ),
+                      tooltip: 'Начать общение',
                       onPressed: onAddServer,
                       icon: const Icon(Icons.add_rounded),
                     ).labelOnly,

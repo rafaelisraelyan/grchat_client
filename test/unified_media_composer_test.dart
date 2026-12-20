@@ -319,7 +319,7 @@ void main() {
     final fixture = _Fixture(scope, temp);
     await tester.pumpWidget(fixture.app(_chat));
     await tester.pumpAndSettle();
-    await tester.tap(findActionHint('Переключиться на видеокружочек'));
+    expect(findActionHint('Записать видеокружочек'), findsOneWidget);
     await tester.pump();
     await fixture.act(
       tester,
@@ -487,9 +487,9 @@ void main() {
       expect(find.text('Очередь публикаций'), findsOneWidget);
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await tester.pumpAndSettle();
-      await tester.tap(findActionHint('Переключиться на видеокружочек'));
+      expect(findActionHint('Записать видеокружочек'), findsOneWidget);
       await tester.pump();
-      expect(findActionHint('Записать голосовое сообщение'), findsNothing);
+      expect(findActionHint('Записать голосовое сообщение'), findsOneWidget);
       final composer = find.byType(TextField);
       final composerBounds = tester.getRect(composer);
       await fixture.act(
@@ -595,7 +595,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(findActionHint('Переключиться на видеокружочек'));
+      expect(findActionHint('Записать видеокружочек'), findsOneWidget);
       await tester.pump();
       await fixture.act(
         tester,
@@ -669,7 +669,7 @@ void main() {
       fixture.editor.exportAvailable = true;
       await tester.pumpWidget(fixture.app(_chat));
       await tester.pumpAndSettle();
-      await tester.tap(findActionHint('Переключиться на видеокружочек'));
+      expect(findActionHint('Записать видеокружочек'), findsOneWidget);
       await tester.pump();
       await fixture.act(
         tester,
@@ -707,7 +707,7 @@ void main() {
       final fixture = _Fixture(scope('editor'), temp);
       await tester.pumpWidget(fixture.app(_chat));
       await tester.pumpAndSettle();
-      await tester.tap(findActionHint('Переключиться на видеокружочек'));
+      expect(findActionHint('Записать видеокружочек'), findsOneWidget);
       await tester.pump();
       await fixture.act(
         tester,

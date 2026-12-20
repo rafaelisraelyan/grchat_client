@@ -82,6 +82,11 @@ void main() {
     final recordVoice = findActionHint('Записать голосовое сообщение');
     final cancel = findActionHint('Отменить запись');
     await _wait(tester, () => recordVoice.hitTestable().evaluate().isNotEmpty);
+    expect(find.text('Личные'), findsWidgets);
+    expect(
+      tester.widget<Text>(find.byKey(const ValueKey('collection.title'))).data,
+      'Личные',
+    );
     final text = find.byType(TextField).last;
     await tester.enterText(text, 'Синтетический черновик Atlas');
 
@@ -119,7 +124,7 @@ void main() {
     );
     await recorder.frames('waveform', 4);
 
-    await tester.tap(findActionHint('Переключиться на видеокружочек'));
+    expect(findActionHint('Записать видеокружочек'), findsOneWidget);
     await tester.pumpAndSettle();
     final bounds = tester.getRect(text);
     await recorder.frames('video-overlay', 4);

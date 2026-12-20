@@ -50,6 +50,76 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   final _searchButton = FocusNode(debugLabel: 'Open universal search');
   final _chatKey = GlobalKey<ChatViewState>();
   String _collectionQuery = '';
+  final _queries = <String, String>{};
+  final _lastScope = <String, String>{};
+
+  // Keep the user's collection whenever an external navigation target belongs to it.
+  void _syncCollection(Scope target) {
+    final entry = switch (target) {
+      DmScope() => target.key,
+      ChannelScope(:final community, :final channel) =>
+        community == null ? 'channel:${channel.id}' : 'server:${community.id}',
+      _ => null,
+    };
+    if (entry == null) return;
+    if (!ref.read(workspaceFoldersProvider).permits(entry)) {
+      final system = target is DmScope
+          ? SystemCollection.personal
+          : entry.startsWith('server:')
+          ? SystemCollection.servers
+          : SystemCollection.channels;
+      ref.read(workspaceFoldersProvider.notifier).select(null, system: system);
+    }
+    _lastScope[ref.read(workspaceFoldersProvider).scopeId] = target.key;
+  }
+
+  void _browseSection() {
+    final section = ref.read(workspaceFoldersProvider);
+    if (section.current == null && section.system == SystemCollection.all) {
+      return;
+    }
+    final data = ref.read(homeStateProvider);
+    final current = data.scope;
+    final home = ref.read(homeStateProvider.notifier);
+    final key = _lastScope[section.scopeId];
+    if (current != null &&
+        section.permits(switch (current) {
+          ChannelScope(:final community, :final channel) =>
+            community == null
+                ? 'channel:${channel.id}'
+                : 'server:${community.id}',
+          _ => current.key,
+        })) {
+      if (_social) setState(() => _social = false);
+      return;
+    }
+    if (key != null) {
+      for (final dm in data.dms) {
+        if (key == 'd:${dm.id}' && section.permits(key)) {
+          unawaited(home.selectDm(dm));
+          return;
+        }
+      }
+      for (final ch in data.myChannels) {
+        if (key == 'c:${ch.id}' && section.permits('channel:${ch.id}')) {
+          unawaited(home.selectStandaloneChannel(ch));
+          return;
+        }
+      }
+      for (final server in data.communities) {
+        if (!section.permits('server:${server.id}')) continue;
+        for (final channel in server.channels) {
+          if (key == 'c:${channel.id}' && channel.type == 'text') {
+            unawaited(home.selectChannel(server, channel));
+            return;
+          }
+        }
+      }
+    }
+    // Never open an arbitrary unread conversation.
+    _showSocial();
+  }
+
   bool _social = false;
   int _socialSelection = 0;
   void _showSocial() {
@@ -187,6 +257,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     ref.listen(sessionProvider.select((session) => session?.userId), (_, _) {
       _social = false;
       _collectionQuery = '';
+      _queries.clear();
+      _lastScope.clear();
       _navigationRecents.clear();
       _collapsedCategories.clear();
       _inspector = _InspectorMode.closed;
@@ -194,10 +266,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       _focusBeforeInspector = null;
       _searchOpen = false;
     });
-    ref.listen(
-      workspaceFoldersProvider.select((f) => f.scopeId),
-      (_, _) => _collectionQuery = '',
-    );
+    ref.listen(workspaceFoldersProvider.select((f) => f.scopeId), (old, next) {
+      if (old != null) _queries[old] = _collectionQuery;
+      _collectionQuery = _queries[next] ?? '';
+    });
     ref.listen(homeStateProvider.select((data) => data.activeCommunityId), (
       previous,
       id,
@@ -210,6 +282,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       }
     });
     ref.listen(homeStateProvider.select((data) => data.scope), (before, after) {
+      if (after != null && before?.key != after.key) _syncCollection(after);
       if (_social &&
           after != null &&
           (before?.key != after.key ||
@@ -294,11 +367,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 children: [
                   Column(
                     children: [
-                      _toolbar(
-                        context,
-                        compact: !layout.rail,
-                        showNavigation: !page && !layout.rail,
-                      ),
+                      if (!layout.rail || _searchOpen)
+                        _toolbar(
+                          context,
+                          compact: !layout.rail,
+                          showNavigation: !page && !layout.rail,
+                        ),
                       const ConnectionBanner(),
                       const MissedBanner(),
                       Expanded(
@@ -312,7 +386,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                 child: Padding(
                                   padding: EdgeInsets.fromLTRB(
                                     layout.inset,
-                                    0,
+                                    layout.inset,
                                     layout.inset,
                                     layout.inset,
                                   ),
@@ -455,9 +529,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                           expanded:
                                               layout.railMode ==
                                               WorkspaceRail.expanded,
-                                          onBrowse: () => setState(
-                                            () => _searchOpen = false,
-                                          ),
+                                          onBrowse: () {
+                                            setState(() => _searchOpen = false);
+                                            _browseSection();
+                                          },
                                           onAddServer: () =>
                                               showAddMenu(context, ref),
                                         ),
@@ -554,7 +629,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   ) {
     final expanded = layout.railMode == WorkspaceRail.expanded;
     final railWidth = layout.railExtent;
-    final total = railWidth + layout.sidebar;
+    final total = railWidth + layout.sidebar + 2 * layout.gap;
     final reserved = layout.dockDetails
         ? AdaptiveWorkspaceLayout.detailsWidth
         : 0;
@@ -588,11 +663,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         children: [
           if (layout.rail)
             SizedBox(
-              width: railWidth,
+              width: railWidth + layout.gap,
               child: WorkspacePane(
                 endGap: layout.gap,
                 child: CommunityRail(
                   onHome: _showSocial,
+                  onBrowse: _browseSection,
                   expanded: expanded,
                   onAddServer: () => showAddMenu(context, ref),
                 ),
@@ -600,10 +676,33 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
             ),
           if (layout.hasSidebar)
             SizedBox(
-              width: layout.sidebar,
+              width: layout.sidebar + layout.gap,
               child: WorkspacePane(
                 endGap: layout.gap,
-                child: _contextSidebar(context),
+                child: layout.rail
+                    ? _contextSidebar(context)
+                    : Column(
+                        children: [
+                          Expanded(child: _contextSidebar(context)),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: TextButton.icon(
+                                  onPressed: () =>
+                                      _scaffold.currentState?.openDrawer(),
+                                  icon: const Icon(Icons.grid_view_outlined),
+                                  label: const Text('Разделы'),
+                                ),
+                              ),
+                              IconButton.filled(
+                                tooltip: 'Начать общение',
+                                onPressed: () => showAddMenu(context, ref),
+                                icon: const Icon(Icons.add),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
               ),
             ),
         ],
@@ -679,6 +778,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
 
   Widget _contextSidebar(BuildContext context) => ContextSidebar(
     social: _social,
+    onGlobal: () => setState(() => _searchOpen = true),
+    onPlaces: () => _showPlaces(context),
     initialQuery: _collectionQuery,
     onQuery: (value) => _collectionQuery = value,
     onClear: _workspaceFocus.requestFocus,
@@ -760,6 +861,17 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 ),
               ),
             ),
+            if (compact &&
+                showNavigation &&
+                _workspaceLayout?.hasSidebar == false)
+              IconButton(
+                tooltip: 'Начать общение',
+                onPressed: () => showAddMenu(context, ref),
+                icon: Icon(
+                  Icons.add_circle_outline_rounded,
+                  color: colors.accent,
+                ),
+              ),
             if (!compact)
               TextButton.icon(
                 onPressed: () => _showPlaces(context),

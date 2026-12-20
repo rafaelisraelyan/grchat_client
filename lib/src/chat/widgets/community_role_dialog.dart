@@ -75,7 +75,8 @@ class CommunityRolesView extends ConsumerWidget {
           children: [
             Text(
               'Пользовательские роли',
-              style: Theme.of(context).textTheme.titleSmall,
+              style: Theme.of(context).textTheme.titleMedium
+                  ?.copyWith(fontWeight: FontWeight.w700),
             ),
             if (state.error case final error?)
               Row(
@@ -115,15 +116,20 @@ class CommunityRolesView extends ConsumerWidget {
                         return ListTile(
                           key: ValueKey(role.id),
                           dense: true,
-                          minTileHeight: 52,
+                          minTileHeight: 62,
                           contentPadding: const EdgeInsets.symmetric(
                             horizontal: 6,
                           ),
-                          leading: Icon(
-                            Icons.circle,
-                            size: 12,
-                            color:
-                                _roleColor(role.color) ?? colors.textSecondary,
+                          leading: CircleAvatar(
+                            radius: 18,
+                            backgroundColor:
+                                (_roleColor(role.color) ?? colors.accent)
+                                    .withValues(alpha: .15),
+                            child: Icon(
+                              Icons.shield_outlined,
+                              size: 20,
+                              color: _roleColor(role.color) ?? colors.accent,
+                            ),
                           ),
                           title: Text(role.name),
                           subtitle: Text(

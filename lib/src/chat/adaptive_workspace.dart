@@ -13,10 +13,10 @@ class AdaptiveWorkspaceLayout {
     required this.sidebarBudget,
   });
 
-  static const railWidth = 68.0;
-  static const expandedRailWidth = 88.0;
-  static const frameInset = 8.0;
-  static const preferredSidebar = 246.0;
+  static const railWidth = 76.0;
+  static const expandedRailWidth = 84.0;
+  static const frameInset = 10.0;
+  static const preferredSidebar = 370.0;
   static const minimumSidebar = 190.0;
   static const detailsWidth = 230.0;
   static const _entryMargin = 24.0;
@@ -35,11 +35,7 @@ class AdaptiveWorkspaceLayout {
 
   bool get hasSidebar => sidebar > 0;
   bool get rail => railMode != WorkspaceRail.hidden;
-  double get gap => railMode == WorkspaceRail.expanded
-      ? 8
-      : rail
-      ? 4
-      : 0;
+  double get gap => rail ? 10 : 0;
   double get inset => rail ? frameInset : 0;
 
   factory AdaptiveWorkspaceLayout.resolve({
@@ -50,34 +46,32 @@ class AdaptiveWorkspaceLayout {
     AdaptiveWorkspaceLayout? previous,
   }) {
     final extra = ((textScale - 1).clamp(0.0, 1.0) * 112).toDouble();
-    final reading = 600.0 + extra;
+    final reading = (width < 1024 ? 460.0 : 560.0) + extra * 1.35;
     final compactWidth = scaledRailWidth(false, textScale);
     final expandedWidth = scaledRailWidth(true, textScale);
-    final sidebarMinimum = minimumSidebar;
-    final entryMargin = previous?.rail == true ? 0.0 : _entryMargin;
-    final compactMinimum =
-        reading + sidebarMinimum + compactWidth + 2 * frameInset;
-    final wideMinimum =
-        reading +
-        (preferredSidebar + (publication ? 0 : detailsWidth)) +
-        expandedWidth +
-        2 * frameInset;
-    final fitsExpanded =
-        width >=
-        wideMinimum +
-            (previous?.railMode == WorkspaceRail.expanded ? 0 : _entryMargin);
-    final mode = fitsExpanded
+    final mode = width < reading + compactWidth + 40 + 240 && width >= 1024
+        ? WorkspaceRail.hidden
+        : width >= 1211
         ? WorkspaceRail.expanded
-        : width >= compactMinimum + entryMargin
+        : width >= 1024
         ? WorkspaceRail.compact
         : WorkspaceRail.hidden;
-    final inner = switch (mode) {
-      WorkspaceRail.hidden => width,
-      WorkspaceRail.compact => width - compactWidth - 2 * frameInset,
-      WorkspaceRail.expanded => width - expandedWidth - 2 * frameInset,
+    final rail = switch (mode) {
+      WorkspaceRail.expanded => expandedWidth,
+      WorkspaceRail.compact => compactWidth,
+      _ => 0.0,
     };
+    final inner = width - rail - (rail > 0 ? 40 : 0);
     final sidebarBudget = (inner - reading).clamp(0.0, preferredSidebar);
-    final sidebar = mode != WorkspaceRail.hidden ? sidebarBudget : 0.0;
+    final target = width >= 1211
+        ? (width * .254).roundToDouble().clamp(300.0, preferredSidebar)
+        : 305.0;
+    final tablet = rail == 0 && width >= 768 && sidebarBudget >= 277;
+    final sidebar = tablet
+        ? (width * .36).clamp(277.0, sidebarBudget.clamp(277.0, 320.0))
+        : rail > 0
+        ? target.clamp(0.0, sidebarBudget)
+        : 0.0;
     final canDockDetails =
         !publication &&
         inner - sidebar >=
@@ -106,8 +100,8 @@ class AdaptiveWorkspaceLayout {
     required bool wasDocked,
   }) {
     final extra = ((textScale - 1).clamp(0.0, 1.0) * 80).toDouble();
-    final minimumFeed = 460.0 + extra;
-    final minimumThread = 330.0 + extra / 2;
+    final minimumFeed = 480.0 + extra;
+    final minimumThread = 352.0 + extra / 2;
     final threshold =
         minimumFeed + minimumThread + (wasDocked ? 0 : _entryMargin);
     if (width < threshold) return width;

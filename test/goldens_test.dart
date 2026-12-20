@@ -711,11 +711,7 @@ void main() {
         child: MaterialApp(theme: grchatDark, home: const AuthScreen()),
       ),
     );
-    // Real decode, not fake-async: otherwise the logo may not be ready.
-    await t.runAsync(() async {
-      final el = t.element(find.byType(Image).first);
-      await precacheImage(const AssetImage('assets/logo-icon.png'), el);
-    });
+    expect(find.byIcon(Icons.graphic_eq_rounded), findsWidgets);
     await t.pumpAndSettle();
     await expectLater(
       find.byType(AuthScreen),
