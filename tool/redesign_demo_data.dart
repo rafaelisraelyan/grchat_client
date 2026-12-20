@@ -334,6 +334,7 @@ class DemoConnection extends GrchatConnection {
           'first_unread_v': 1,
           'snapshot_sync_v': 1,
           'notifications_v': 1,
+          'dm_metadata_v': 1,
           'file_recovery_v': 1,
           'file_transfer_v': 1,
           'file_window_v': 1,
@@ -373,13 +374,33 @@ class DemoConnection extends GrchatConnection {
             : {'type': 'community_avatar', 'avatar_png': created};
       case 'list_my_channels':
         return {'channels': _standalone};
+      case 'dm_pin':
+        final id = fields['dm_id'] as String;
+        if (!_direct.any((dm) => dm['dm_id'] == id)) return _missing;
+        final pinned = fields['pinned'] as bool;
+        if (pinned) {
+          _demoMessages.pinnedDms.add(id);
+        } else {
+          _demoMessages.pinnedDms.remove(id);
+        }
+        _events.add({'type': 'dms_changed'});
+        return {'type': 'dm_pinned', 'dm_id': id, 'pinned': pinned};
       case 'dm_list':
         return {
           'dms': [
             for (final thread in _direct)
               {
                 ...thread,
-                'last_message': _messages[thread['dm_id']]?.lastOrNull,
+                'pinned': _demoMessages.pinnedDms.contains(thread['dm_id']),
+                'muted':
+                    _demoMessages.preferences['d:${thread['dm_id']}'] ?? false,
+                if (_messages[thread['dm_id']]?.lastOrNull case final last?)
+                  'last_message': {
+                    ...last,
+                    'id': last['message_id'],
+                    'has_attachments':
+                        (last['attachments'] as List?)?.isNotEmpty == true,
+                  },
               },
           ],
         };

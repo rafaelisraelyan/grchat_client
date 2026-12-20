@@ -20,6 +20,7 @@ import '../home_state.dart';
 import '../models.dart';
 import 'community_admin_dialogs.dart';
 import 'community_avatar.dart';
+import 'ownership_dialog.dart';
 import 'community_channel_access_dialog.dart';
 import 'community_channel_layout.dart';
 import 'community_role_dialog.dart';
@@ -444,14 +445,14 @@ class _SettingsNavigationTile extends StatelessWidget {
   }
 }
 
-class _CommunityGeneralView extends StatelessWidget {
+class _CommunityGeneralView extends ConsumerWidget {
   const _CommunityGeneralView({required this.community, this.onCreateInvite});
 
   final Community community;
   final VoidCallback? onCreateInvite;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final address = community.alias.isEmpty
         ? null
         : addressOf(SearchTargetType.server, community.alias);
@@ -554,6 +555,25 @@ class _CommunityGeneralView extends StatelessWidget {
             ],
           ),
         ),
+        if (community.role == 'owner' &&
+            ref
+                    .watch(messageFeaturesProvider)
+                    .value
+                    ?.contains('ownership_transfer_v') ==
+                true)
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: TextButton.icon(
+              icon: const Icon(Icons.manage_accounts_outlined, size: 20),
+              label: const Text('Передать владение'),
+              onPressed: () => showOwnershipDialog(
+                context,
+                ref,
+                title: community.name,
+                communityId: community.id,
+              ),
+            ),
+          ),
       ],
     );
   }

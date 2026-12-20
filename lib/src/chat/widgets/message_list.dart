@@ -240,8 +240,11 @@ class MessageListState extends State<MessageList> {
         );
         continue;
       }
-      if (run.isNotEmpty &&
-          (run.last.authorId != m.authorId || !_close(run.last, m))) {
+      // A group lays out its entire Column. Bound work even for very long
+      // uninterrupted runs so that ListView can recycle off-screen chunks.
+      if (run.length >= 12 ||
+          (run.isNotEmpty &&
+              (run.last.authorId != m.authorId || !_close(run.last, m)))) {
         flush();
       }
       run.add(m);
@@ -581,177 +584,183 @@ class _MessageRowState extends ConsumerState<_MessageRow> {
       child: MouseRegion(
         onEnter: (_) => setState(() => _hover = true),
         onExit: (_) => setState(() => _hover = false),
-        child: Listener(
+        child: GestureDetector(
           behavior: HitTestBehavior.opaque,
-          onPointerDown: (e) {
-            // Keep the touch double-tap shortcut. Mouse double click
-            // belongs to SelectableText so that words can be copied.
-            if (widget.mine &&
-                m.mediaAttachment == null &&
-                e.kind == PointerDeviceKind.touch &&
-                e.localPosition.dx < context.size!.width - 150) {
-              if (_lastPoint != null &&
-                  _clickClock.elapsedMilliseconds < 380 &&
-                  (e.position - _lastPoint!).distance < 12) {
-                _lastPoint = null;
-                beginInlineEdit(context, m);
-              } else {
-                _lastPoint = e.position;
-                _clickClock
-                  ..reset()
-                  ..start();
+          onLongPressStart: m.attachments.isNotEmpty
+              ? (details) => _rowMenu(context, details.globalPosition)
+              : null,
+          child: Listener(
+            behavior: HitTestBehavior.opaque,
+            onPointerDown: (e) {
+              // Keep the touch double-tap shortcut. Mouse double click
+              // belongs to SelectableText so that words can be copied.
+              if (widget.mine &&
+                  m.mediaAttachment == null &&
+                  e.kind == PointerDeviceKind.touch &&
+                  e.localPosition.dx < context.size!.width - 150) {
+                if (_lastPoint != null &&
+                    _clickClock.elapsedMilliseconds < 380 &&
+                    (e.position - _lastPoint!).distance < 12) {
+                  _lastPoint = null;
+                  beginInlineEdit(context, m);
+                } else {
+                  _lastPoint = e.position;
+                  _clickClock
+                    ..reset()
+                    ..start();
+                }
               }
-            }
-            if (e.buttons == kSecondaryMouseButton) {
-              _rowMenu(context, e.position);
-            }
-          },
-          child: LayoutBuilder(
-            builder: (context, box) {
-              final overlay = m.attachments.isNotEmpty || box.maxWidth < 240;
-              final content = SizedBox(
-                width: double.infinity,
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(minHeight: 38, maxWidth: 760),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (m.action.forwarded) _ForwardLabel(m.action.origin),
-                      if (m.action.replyTo != null || m.action.unavailable)
-                        ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 560),
-                          child: ReplyPreview(
-                            m,
-                            onOpenOriginal: widget.onOpenOriginal,
+              if (e.buttons == kSecondaryMouseButton) {
+                _rowMenu(context, e.position);
+              }
+            },
+            child: LayoutBuilder(
+              builder: (context, box) {
+                final overlay = m.attachments.isNotEmpty || box.maxWidth < 240;
+                final content = SizedBox(
+                  width: double.infinity,
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(minHeight: 38, maxWidth: 760),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (m.action.forwarded) _ForwardLabel(m.action.origin),
+                        if (m.action.replyTo != null || m.action.unavailable)
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 560),
+                            child: ReplyPreview(
+                              m,
+                              onOpenOriginal: widget.onOpenOriginal,
+                            ),
                           ),
-                        ),
-                      if (m.text.isNotEmpty)
-                        Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 1),
-                          child: _TextLine(
-                            message: m,
-                            onSelection: (text) => _selected = text,
-                            allowQuote: _enabled('message_quote_v'),
-                            onReply: _enabled('message_reply_v')
-                                ? _reply
-                                : null,
+                        if (m.text.isNotEmpty)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 1),
+                            child: _TextLine(
+                              message: m,
+                              onSelection: (text) => _selected = text,
+                              allowQuote: _enabled('message_quote_v'),
+                              onReply: _enabled('message_reply_v')
+                                  ? _reply
+                                  : null,
+                            ),
                           ),
-                        ),
-                      for (final attachment in m.attachments)
-                        AttachmentView(attachment: attachment, message: m),
-                      if (reactions && m.action.counts.isNotEmpty)
-                        Wrap(
-                          spacing: 4,
-                          runSpacing: 3,
+                        for (final attachment in m.attachments)
+                          AttachmentView(attachment: attachment, message: m),
+                        if (reactions && m.action.counts.isNotEmpty)
+                          Wrap(
+                            spacing: 4,
+                            runSpacing: 3,
+                            children: [
+                              for (final choice in PostReaction.values)
+                                if ((m.action.counts[choice.name] ?? 0) > 0)
+                                  FilterChip(
+                                    label: Text(
+                                      '${choice.emoji} ${m.action.counts[choice.name]}',
+                                    ),
+                                    tooltip: choice.label,
+                                    labelStyle: TextStyle(
+                                      color: colors.textPrimary,
+                                    ),
+                                    backgroundColor: colors.surfaceElevated,
+                                    selectedColor: colors.surfaceSelected,
+                                    selected: m.action.mine == choice.name,
+                                    showCheckmark: false,
+                                    shape: const StadiumBorder(),
+                                    visualDensity: VisualDensity.compact,
+                                    materialTapTargetSize:
+                                        MaterialTapTargetSize.shrinkWrap,
+                                    onSelected: _reacting
+                                        ? null
+                                        : (_) => _react(choice),
+                                  ),
+                            ],
+                          ),
+                      ],
+                    ),
+                  ),
+                );
+                if (!(widget.mine ||
+                    m.text.isNotEmpty ||
+                    forward ||
+                    reactions ||
+                    _enabled("message_reply_v"))) {
+                  return content;
+                }
+                final bar = Padding(
+                  padding: const EdgeInsets.only(left: 4, right: 4),
+                  child: IgnorePointer(
+                    ignoring: !showActions,
+                    child: AnimatedOpacity(
+                      duration: MediaQuery.disableAnimationsOf(context)
+                          ? Duration.zero
+                          : const Duration(milliseconds: 110),
+                      opacity: showActions ? 1 : 0,
+                      child: GrchatSurface(
+                        key: const ValueKey('actions.bar'),
+                        color: GrchatColors.of(context).surfaceElevated,
+                        depth: GrchatDepth.overlay,
+                        radius: 12,
+                        child: Wrap(
                           children: [
-                            for (final choice in PostReaction.values)
-                              if ((m.action.counts[choice.name] ?? 0) > 0)
-                                FilterChip(
-                                  label: Text(
-                                    '${choice.emoji} ${m.action.counts[choice.name]}',
-                                  ),
-                                  tooltip: choice.label,
-                                  labelStyle: TextStyle(
-                                    color: colors.textPrimary,
-                                  ),
-                                  backgroundColor: colors.surfaceElevated,
-                                  selectedColor: colors.surfaceSelected,
-                                  selected: m.action.mine == choice.name,
-                                  showCheckmark: false,
-                                  shape: const StadiumBorder(),
-                                  visualDensity: VisualDensity.compact,
-                                  materialTapTargetSize:
-                                      MaterialTapTargetSize.shrinkWrap,
-                                  onSelected: _reacting
-                                      ? null
-                                      : (_) => _react(choice),
-                                ),
+                            if (reactions)
+                              PostReactionPicker(
+                                enabled: !_reacting,
+                                selected: PostReaction.values
+                                    .asNameMap()[m.action.mine],
+                                recent: () =>
+                                    ref.read(recentPostReactionsProvider),
+                                onSelected: _react,
+                              ),
+                            if (widget.mine && m.mediaAttachment == null)
+                              _action(
+                                Icons.edit_outlined,
+                                'Изменить',
+                                () => beginInlineEdit(context, m),
+                                key: 'actions.edit',
+                              ),
+                            if (_enabled('message_reply_v'))
+                              _action(
+                                Icons.reply_rounded,
+                                'Ответить',
+                                _reply,
+                                key: 'actions.reply',
+                              ),
+                            if (widget.mine)
+                              _action(
+                                Icons.delete_outline,
+                                'Удалить',
+                                () => _deleteConfirm(context),
+                                key: 'actions.delete',
+                              ),
+                            _action(
+                              Icons.more_horiz,
+                              'Действия с сообщением',
+                              null,
+                              key: 'actions.more',
+                            ),
                           ],
                         ),
-                    ],
-                  ),
-                ),
-              );
-              if (!(widget.mine ||
-                  m.text.isNotEmpty ||
-                  forward ||
-                  reactions ||
-                  _enabled("message_reply_v"))) {
-                return content;
-              }
-              final bar = Padding(
-                padding: const EdgeInsets.only(left: 4, right: 4),
-                child: IgnorePointer(
-                  ignoring: !showActions,
-                  child: AnimatedOpacity(
-                    duration: MediaQuery.disableAnimationsOf(context)
-                        ? Duration.zero
-                        : const Duration(milliseconds: 110),
-                    opacity: showActions ? 1 : 0,
-                    child: GrchatSurface(
-                      key: const ValueKey('actions.bar'),
-                      color: GrchatColors.of(context).surfaceElevated,
-                      depth: GrchatDepth.overlay,
-                      radius: 12,
-                      child: Wrap(
-                        children: [
-                          if (reactions)
-                            PostReactionPicker(
-                              enabled: !_reacting,
-                              selected: PostReaction.values
-                                  .asNameMap()[m.action.mine],
-                              recent: () =>
-                                  ref.read(recentPostReactionsProvider),
-                              onSelected: _react,
-                            ),
-                          if (widget.mine && m.mediaAttachment == null)
-                            _action(
-                              Icons.edit_outlined,
-                              'Изменить',
-                              () => beginInlineEdit(context, m),
-                              key: 'actions.edit',
-                            ),
-                          if (_enabled('message_reply_v'))
-                            _action(
-                              Icons.reply_rounded,
-                              'Ответить',
-                              _reply,
-                              key: 'actions.reply',
-                            ),
-                          if (widget.mine)
-                            _action(
-                              Icons.delete_outline,
-                              'Удалить',
-                              () => _deleteConfirm(context),
-                              key: 'actions.delete',
-                            ),
-                          _action(
-                            Icons.more_horiz,
-                            'Действия с сообщением',
-                            null,
-                            key: 'actions.more',
-                          ),
-                        ],
                       ),
                     ),
                   ),
-                ),
-              );
-              return overlay
-                  ? Stack(
-                      alignment: AlignmentDirectional.topEnd,
-                      children: [content, bar],
-                    )
-                  : Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Expanded(child: content),
-                        bar,
-                      ],
-                    );
-            },
+                );
+                return overlay
+                    ? Stack(
+                        alignment: AlignmentDirectional.topEnd,
+                        children: [content, bar],
+                      )
+                    : Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(child: content),
+                          bar,
+                        ],
+                      );
+              },
+            ),
           ),
         ),
       ),

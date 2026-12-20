@@ -3,7 +3,8 @@ part of 'redesign_demo_data.dart';
 /// Session-local data only. Message IDs are unique across the demo threads.
 class _DemoMessageState {
   final read = <String>{};
-  final preferences = <String, bool>{};
+  final preferences = <String, bool>{'d:sasha': true};
+  final pinnedDms = <String>{'lena'};
   final pins = <String, List<_Json>>{};
   final sent = <(String, String, String), _Json>{};
 }

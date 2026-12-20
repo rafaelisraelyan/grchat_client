@@ -324,6 +324,16 @@ class MessageActionState {
   }
 }
 
+enum CaptionSide {
+  above, below;
+
+  static CaptionSide? parse(Object? value) => switch (value) {
+    'above' => above,
+    'below' => below,
+    _ => null,
+  };
+}
+
 class Message {
   Message({
     required this.id,
@@ -335,6 +345,7 @@ class Message {
     required this.createdAt,
     this.editedAt,
     this.attachments = const [],
+    this.captionSide,
     this.action = const MessageActionState(),
     this.kind = 'text',
     this.call,
@@ -353,6 +364,7 @@ class Message {
   final CallInfo? call;
   final MediaMessageMetadata? media;
 
+  final CaptionSide? captionSide;
   final MessageActionState action;
 
   Message withAction(MessageActionState value) => Message(
@@ -368,6 +380,7 @@ class Message {
     kind: kind,
     call: call,
     media: media,
+    captionSide: captionSide,
     action: value,
   );
 
@@ -404,6 +417,7 @@ class Message {
       attachments: ((j['attachments'] as List?) ?? const [])
           .map((a) => Attachment.fromJson(a as Map<String, dynamic>))
           .toList(),
+      captionSide: CaptionSide.parse(j['caption_side']),
       action: MessageActionState.fromJson(j),
       kind: (j['kind'] ?? 'text') as String,
       call: callJson is Map<String, dynamic>
@@ -598,11 +612,58 @@ class DmThread {
     required this.isGroup,
     required this.members,
     this.lastText,
+    this.lastMessageId,
+    this.lastAt,
+    this.lastAuthorId,
+    this.lastAuthorNick,
+    this.lastKind,
+    this.hasAttachments = false,
+    this.pinned = false,
+    this.muted,
   });
   final String id;
   final bool isGroup;
   final List<DmMember> members;
   final String? lastText;
+  final String? lastMessageId;
+  final DateTime? lastAt;
+  final String? lastAuthorId;
+  final String? lastAuthorNick;
+  final String? lastKind;
+  final bool hasAttachments;
+  final bool pinned;
+  // Null on older servers where only notification_list carries this state.
+  final bool? muted;
+
+  String? preview(String myId) {
+    final text = lastText?.trim().replaceAll(RegExp(r'[\r\n]+'), ' ');
+    final body = text != null && text.isNotEmpty
+        ? text
+        : switch (lastKind) {
+            'voice_message' => 'Голосовое сообщение',
+            'video_note' => 'Видеокружок',
+            'call' => 'Звонок',
+            _ => hasAttachments ? 'Вложение' : null,
+          };
+    if (body == null) return null;
+    if (lastAuthorId == myId) return 'Вы: $body';
+    if (isGroup && lastAuthorNick?.isNotEmpty == true) {
+      return '$lastAuthorNick: $body';
+    }
+    return body;
+  }
+
+  static int compare(DmThread a, DmThread b) {
+    if (a.pinned != b.pinned) return a.pinned ? -1 : 1;
+    final left = a.lastAt, right = b.lastAt;
+    if (left != null && right != null) {
+      final byTime = right.compareTo(left);
+      if (byTime != 0) return byTime;
+    } else if (left != right) {
+      return left == null ? 1 : -1;
+    }
+    return a.id.compareTo(b.id);
+  }
 
   String title(String myId) {
     final others = members.where((m) => m.userId != myId).toList();

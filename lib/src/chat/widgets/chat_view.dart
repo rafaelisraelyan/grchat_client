@@ -24,6 +24,7 @@ import 'post_engagement.dart';
 import 'post_comments.dart';
 import 'channel_info.dart';
 import 'publication_tools.dart';
+import 'ownership_dialog.dart';
 import '../../media/media_capture.dart';
 import 'media_composer.dart';
 import '../presence_text.dart';
@@ -1643,48 +1644,61 @@ class ChatViewState extends ConsumerState<ChatView>
                       : discussionId != null
                       ? dockWidth
                       : 230.0;
+                  final limit = _broadcastDocked ? 675.0 : 715.0;
+                  final feedWidth = (width - panelWidth).clamp(0.0, limit);
+                  final inset = (width - panelWidth - feedWidth) / 2;
                   _trackFeedLayout(
                     scope,
-                    compact ? width : width - panelWidth,
+                    compact ? width : feedWidth,
                     MediaQuery.textScalerOf(context),
                   );
                   return Stack(
                     children: [
                       Positioned.fill(
-                        right: compact ? 0 : panelWidth,
+                        right: compact ? 0 : panelWidth + inset,
+                        left: compact ? 0 : inset,
                         child: Offstage(
                           offstage: compact,
                           child: ExcludeFocus(
                             excluding: compact,
                             child: TickerMode(
                               enabled: !compact,
-                              child: Column(
-                                children: [
-                                  PinnedPostBar(
-                                    channelId: channel.id,
-                                    posts: posts,
-                                    onOpen: (id) => _jumpToPinned(scope, id),
-                                    onShowList: (id) => openPost(scope, id),
+                              child: Center(
+                                child: ConstrainedBox(
+                                  key: const ValueKey(
+                                    'channel-editorial-column',
                                   ),
-                                  Expanded(
-                                    key: _readingArea,
-                                    child: ToastViewport(
-                                      child: data.loading
-                                          ? const Center(
-                                              child:
-                                                  CircularProgressIndicator(),
-                                            )
-                                          : posts.isEmpty
-                                          ? _broadcastEmpty(channel)
-                                          : _feedList(
-                                              posts,
-                                              scope,
-                                              current?.id,
-                                            ),
-                                    ),
+                                  constraints: BoxConstraints(maxWidth: limit),
+                                  child: Column(
+                                    children: [
+                                      PinnedPostBar(
+                                        channelId: channel.id,
+                                        posts: posts,
+                                        onOpen: (id) =>
+                                            _jumpToPinned(scope, id),
+                                        onShowList: (id) => openPost(scope, id),
+                                      ),
+                                      Expanded(
+                                        key: _readingArea,
+                                        child: ToastViewport(
+                                          child: data.loading
+                                              ? const Center(
+                                                  child:
+                                                      CircularProgressIndicator(),
+                                                )
+                                              : posts.isEmpty
+                                              ? _broadcastEmpty(channel)
+                                              : _feedList(
+                                                  posts,
+                                                  scope,
+                                                  current?.id,
+                                                ),
+                                        ),
+                                      ),
+                                      _broadcastFooter(context, scope),
+                                    ],
                                   ),
-                                  _broadcastFooter(context, scope),
-                                ],
+                                ),
                               ),
                             ),
                           ),
@@ -1695,7 +1709,7 @@ class ChatViewState extends ConsumerState<ChatView>
                           key: const ValueKey('broadcast-discussion'),
                           top: 0,
                           bottom: 0,
-                          right: 0,
+                          right: compact ? 0 : inset,
                           width: panelWidth,
                           child: Focus(
                             focusNode: _discussionFocus,
@@ -1722,7 +1736,7 @@ class ChatViewState extends ConsumerState<ChatView>
                         Positioned(
                           top: 0,
                           bottom: 0,
-                          right: 0,
+                          right: compact ? 0 : inset,
                           width: panelWidth,
                           child: const ChannelInfoPanel(),
                         ),
@@ -1769,6 +1783,13 @@ class ChatViewState extends ConsumerState<ChatView>
   Widget _broadcastHeader(BuildContext context, ChannelScope scope) {
     final ch = scope.channel;
     final hasTools = ref.watch(channelPostToolsSupportedProvider).value == true;
+    final canTransfer =
+        ch.role == 'owner' &&
+        ref
+                .watch(messageFeaturesProvider)
+                .value
+                ?.contains('ownership_transfer_v') ==
+            true;
     final extendedRoles =
         ref.watch(broadcastRolesSupportedProvider).value == true;
     final account = ref.watch(sessionProvider)?.userId;
@@ -1839,6 +1860,11 @@ class ChatViewState extends ConsumerState<ChatView>
                   ),
                 ),
 
+              if (canTransfer)
+                const PopupMenuItem(
+                  value: 'transfer',
+                  child: Text('Передать владение'),
+                ),
               if (extendedRoles && ch.canManageRoles)
                 const PopupMenuItem(
                   value: 'grant-role',
@@ -1956,6 +1982,15 @@ class ChatViewState extends ConsumerState<ChatView>
             ClipboardData(text: addressOf(SearchTargetType.channel, ch.alias)),
           );
           if (mounted) Toast.success(context, 'Адрес скопирован');
+        }
+      case 'transfer':
+        if (mounted && ch.role == 'owner') {
+          await showOwnershipDialog(
+            context,
+            ref,
+            title: ch.name,
+            channelId: ch.id,
+          );
         }
       case 'grant-role':
         if (mounted) {
@@ -2342,6 +2377,7 @@ class ChatViewState extends ConsumerState<ChatView>
               for (final f in [attachment, ...attachment.others]) ...[
                 f.name,
                 f.fingerprint,
+                if (f.captionSide != null) f.captionSide!.name,
               ],
             ],
       chooseTime: () => mounted ? choosePostTime(context) : Future.value(),
@@ -2352,6 +2388,14 @@ class ChatViewState extends ConsumerState<ChatView>
           throw StateError('The selected publication changed');
         }
         if (attachment != null) {
+          if (attachment.captionSide != null &&
+              ref
+                      .read(messageFeaturesProvider)
+                      .value
+                      ?.contains('caption_side_v') !=
+                  true) {
+            throw StateError('Caption placement unavailable');
+          }
           final files = [attachment, ...attachment.others];
           await ref
               .read(fileApiProvider)
@@ -2359,6 +2403,7 @@ class ChatViewState extends ConsumerState<ChatView>
                 channelId: scope.channel.id,
                 text: text,
                 silent: silent,
+                captionSide: attachment.captionSide,
                 schedule: (id: id, date: date),
                 paths: [for (final f in files) f.path],
                 files: [for (final f in files) f.source(_mimeOf(f.name))],
@@ -2651,6 +2696,11 @@ class ChatViewState extends ConsumerState<ChatView>
       return;
     }
 
+    if (attachment.captionSide != null &&
+        ref.read(messageFeaturesProvider).value?.contains('caption_side_v') !=
+            true) {
+      throw StateError('Caption placement unavailable');
+    }
     if (attachment.others.isNotEmpty ||
         silent ||
         ref
@@ -2669,6 +2719,7 @@ class ChatViewState extends ConsumerState<ChatView>
           .read(fileApiProvider)
           .uploadFiles(
             channelId: target.channel.id,
+            captionSide: attachment.captionSide,
             text: text,
             files: [
               for (final f in [attachment, ...attachment.others])

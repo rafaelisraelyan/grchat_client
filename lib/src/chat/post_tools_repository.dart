@@ -9,6 +9,8 @@ class ScheduledPost {
     required this.status,
     this.postId,
     this.silent = false,
+    this.captionSide,
+    this.attachmentCount = 0,
   });
 
   factory ScheduledPost.fromJson(Map<String, dynamic> json) => ScheduledPost(
@@ -18,6 +20,8 @@ class ScheduledPost {
     publishAt: DateTime.parse(json['publish_at'] as String),
     status: json['status'] as String,
     silent: json['silent'] == true,
+    captionSide: CaptionSide.parse(json['caption_side']),
+    attachmentCount: json['attachment_count'] as int? ?? 0,
     postId: json['post_id'] as String?,
   );
 
@@ -27,6 +31,8 @@ class ScheduledPost {
   final DateTime publishAt;
   final String status;
   final bool silent;
+  final CaptionSide? captionSide;
+  final int attachmentCount;
   final String? postId;
   bool get pending => status == 'pending';
 }
@@ -77,6 +83,7 @@ extension PostPublicationTools on PostRepository {
     String? scheduleId,
     bool edit = false,
     bool? silent,
+    CaptionSide? captionSide,
   }) async {
     await _request(
       edit ? 'post_schedule_edit' : 'post_schedule_create',
@@ -84,6 +91,7 @@ extension PostPublicationTools on PostRepository {
       {
         'text': text,
         'silent': ?silent,
+        'caption_side': ?captionSide?.name,
         'publish_at': publishAt.toUtc().toIso8601String(),
         'schedule_id': ?scheduleId,
       },

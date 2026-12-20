@@ -367,7 +367,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 children: [
                   Column(
                     children: [
-                      if (!layout.rail || _searchOpen)
+                      if ((!layout.rail && (!layout.hasSidebar || page)) ||
+                          _searchOpen)
                         _toolbar(
                           context,
                           compact: !layout.rail,

@@ -232,6 +232,7 @@ class ChannelTile extends StatelessWidget {
       selected: selected,
       excludeSemantics: true,
       label: 'Канал $title',
+      onTap: onTap,
       child: InkWell(
         borderRadius: BorderRadius.circular(8),
         onTap: onTap,
@@ -713,6 +714,26 @@ Future<void> _limitDialog(
   }
 }
 
+String dmTimeLabel(DateTime sent, DateTime now) {
+  String two(int value) => value.toString().padLeft(2, '0');
+  final date = sent.toLocal();
+  final today = now.toLocal();
+  if (DateUtils.isSameDay(date, today)) {
+    return '${two(date.hour)}:${two(date.minute)}';
+  }
+  // Calendar days rather than 24h durations across a clock change.
+  if (DateUtils.isSameDay(
+    date,
+    DateTime(today.year, today.month, today.day - 1),
+  )) {
+    return 'Вчера';
+  }
+  final day = '${two(date.day)}.${two(date.month)}';
+  return date.year == today.year ? day : '$day.${two(date.year % 100)}';
+}
+
+enum _DmAction { pin, mute }
+
 /// DM conversation row: avatar, name, last message, unread badge.
 class DmRow extends StatelessWidget {
   const DmRow({
@@ -722,6 +743,9 @@ class DmRow extends StatelessWidget {
     required this.selected,
     required this.onTap,
     this.unread,
+    this.muted = false,
+    this.onPin,
+    this.onMute,
   });
 
   final DmThread thread;
@@ -729,6 +753,54 @@ class DmRow extends StatelessWidget {
   final bool selected;
   final VoidCallback onTap;
   final int? unread;
+  final bool muted;
+  final VoidCallback? onPin, onMute;
+
+  Future<void> _menu(BuildContext context, [Offset? point]) async {
+    final overlay = Overlay.of(context).context.findRenderObject() as RenderBox;
+    final row = context.findRenderObject() as RenderBox;
+    final at = point == null
+        ? row.localToGlobal(row.size.center(Offset.zero), ancestor: overlay)
+        : overlay.globalToLocal(point);
+    PopupMenuItem<_DmAction> item(
+      _DmAction action,
+      IconData icon,
+      String label,
+    ) => PopupMenuItem(
+      value: action,
+      child: Row(
+        children: [
+          Icon(icon, size: 19),
+          const SizedBox(width: 12),
+          Flexible(child: Text(label)),
+        ],
+      ),
+    );
+    final action = await showMenu<_DmAction>(
+      context: context,
+      position: RelativeRect.fromSize(at & Size.zero, overlay.size),
+      semanticLabel: 'Действия с перепиской',
+      items: [
+        if (onPin != null)
+          item(
+            _DmAction.pin,
+            thread.pinned ? Icons.push_pin : Icons.push_pin_outlined,
+            thread.pinned ? 'Открепить чат' : 'Закрепить чат',
+          ),
+        if (onMute != null)
+          item(
+            _DmAction.mute,
+            muted
+                ? Icons.notifications_active_outlined
+                : Icons.notifications_off_outlined,
+            muted ? 'Включить уведомления' : 'Выключить уведомления',
+          ),
+      ],
+    );
+    if (!context.mounted) return;
+    if (action == _DmAction.pin) onPin?.call();
+    if (action == _DmAction.mute) onMute?.call();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -738,14 +810,37 @@ class DmRow extends StatelessWidget {
         ? others.first.displayName ?? thread.title(myId)
         : thread.title(myId);
     final hasUnread = (unread ?? 0) > 0;
-    return Semantics(
+    final stamp = thread.lastAt == null
+        ? null
+        : dmTimeLabel(thread.lastAt!, DateTime.now());
+    final showStatus = muted || thread.pinned || stamp != null;
+    final preview =
+        thread.preview(myId) ??
+        (thread.isGroup
+            ? 'Участников: ${thread.members.length}'
+            : others.isEmpty
+            ? 'Личные заметки'
+            : '@${others.first.nick}');
+    final canManage = onPin != null || onMute != null;
+    void menu() => _menu(context);
+    final content = Semantics(
       button: true,
+      selected: selected,
       excludeSemantics: true,
-      label: hasUnread ? '$name, непрочитанных: $unread' : name,
+      label: [
+        name,
+        if (thread.pinned) 'закреплён',
+        if (muted) 'уведомления выключены',
+        if (hasUnread) 'непрочитанных: $unread',
+        ?stamp,
+        preview,
+      ].join(', '),
       onTap: onTap,
+      onLongPress: canManage ? menu : null,
       child: InkWell(
         borderRadius: BorderRadius.circular(14),
         onTap: onTap,
+        onLongPress: canManage ? menu : null,
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 150),
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
@@ -822,13 +917,7 @@ class DmRow extends StatelessWidget {
                       ),
                     ),
                     Text(
-                      (thread.lastText ?? '').trim().isNotEmpty
-                          ? thread.lastText!
-                          : thread.isGroup
-                          ? 'Участников: ${thread.members.length}'
-                          : others.isEmpty
-                          ? 'Личные заметки'
-                          : '@${others.first.nick}',
+                      preview,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(fontSize: 14, color: c.textMuted),
@@ -836,24 +925,69 @@ class DmRow extends StatelessWidget {
                   ],
                 ),
               ),
-              if (hasUnread)
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 7,
-                    vertical: 2,
-                  ),
-                  decoration: BoxDecoration(
-                    color: c.accent,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Text(
-                    '$unread',
-                    style: TextStyle(fontSize: 11, color: c.onAccent),
-                  ),
+              if (showStatus || hasUnread)
+                Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    if (stamp != null)
+                      Text(
+                        stamp,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: selected ? c.accent : c.textMuted,
+                        ),
+                      ),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (thread.pinned)
+                          Icon(
+                            Icons.push_pin_outlined,
+                            size: 15,
+                            color: c.textMuted,
+                          ),
+                        if (muted)
+                          Icon(
+                            Icons.notifications_off_outlined,
+                            size: 15,
+                            color: c.textMuted,
+                          ),
+                        if (hasUnread && (muted || thread.pinned))
+                          const SizedBox(width: 4),
+                        if (hasUnread)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: muted ? c.textMuted : c.accent,
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Text(
+                              unread! > 99 ? '99+' : '$unread',
+                              style: TextStyle(fontSize: 11, color: c.onAccent),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
                 ),
             ],
           ),
         ),
+      ),
+    );
+    if (!canManage) return content;
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.f10, shift: true): menu,
+        const SingleActivator(LogicalKeyboardKey.contextMenu): menu,
+      },
+      child: GestureDetector(
+        onSecondaryTapUp: (details) => _menu(context, details.globalPosition),
+        child: content,
       ),
     );
   }
@@ -1067,13 +1201,46 @@ class _CollectionListState extends ConsumerState<_CollectionList> {
         ? ref.watch(secureInboxProvider).asData?.value
         : null;
     final destination = ref.watch(secureDestinationProvider);
+    final features = ref.watch(messageFeaturesProvider).value;
     for (final dm in data.dms) {
       final key = 'd:${dm.id}';
       if (!folders.permits(key)) continue;
       group(key, 'ЛИЧНЫЕ');
+      final muted = state.muted(key);
+      Future<void> update(bool pin) async {
+        if (!mounted ||
+            ref.read(sessionProvider)?.userId != myId ||
+            !ref.read(homeStateProvider).dms.any((d) => d.id == dm.id)) {
+          return;
+        }
+        try {
+          if (pin) {
+            await state.setDmPinned(dm.id, !dm.pinned);
+          } else {
+            await state.setMuted(key, !muted);
+          }
+        } catch (_) {
+          if (context.mounted) {
+            Toast.error(
+              context,
+              pin
+                  ? 'Не удалось изменить закрепление'
+                  : 'Не удалось изменить уведомления',
+            );
+          }
+        }
+      }
+
       final tile = DmRow(
         thread: dm,
         myId: myId,
+        muted: muted,
+        onPin: features?.contains('dm_metadata_v') == true
+            ? () => update(true)
+            : null,
+        onMute: features?.contains('notifications_v') == true
+            ? () => update(false)
+            : null,
         selected:
             !widget.social && data.scope?.key == key && destination != dm.id,
         onTap: () {
@@ -1083,6 +1250,7 @@ class _CollectionListState extends ConsumerState<_CollectionList> {
         unread: data.unread[key],
       );
       entries[key] = Draggable<String>(
+        key: ValueKey('dm.row.${dm.id}'),
         affinity: Axis.horizontal,
         data: key,
         feedback: Material(child: SizedBox(width: 220, child: tile)),

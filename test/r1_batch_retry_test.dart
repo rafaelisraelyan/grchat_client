@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:grchat_client/src/auth/auth_repository.dart';
 import 'package:grchat_client/src/chat/file_api.dart';
+import 'package:grchat_client/src/chat/models.dart';
 import 'package:grchat_client/src/transport/grchat_connection.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -14,6 +15,7 @@ class _Peer extends GrchatConnection {
   final bool loseAck, reject;
   final calls = <String>[];
   List<String>? committed;
+  String? position;
   int counter = 0;
 
   @override
@@ -35,6 +37,7 @@ class _Peer extends GrchatConnection {
           'received_bytes': base64Decode(fields['data']).length,
         };
       case 'file_commit_many':
+        position = fields['caption_side'] as String?;
         committed = List<String>.of(fields['file_ids'] as List<String>);
         if (loseAck) throw TimeoutException('lost reply');
         if (reject) return {'type': 'error', 'code': 'NOT_MEMBER'};
@@ -51,6 +54,7 @@ Future<void> _submit(
   String target = 'room-A',
   String text = 'private-caption',
   bool silent = true,
+  CaptionSide? side,
   bool reverse = false,
   int byte = 1,
 }) {
@@ -71,6 +75,7 @@ Future<void> _submit(
     channelId: target,
     text: text,
     silent: silent,
+    captionSide: side,
     active: () => true,
     files: reverse ? files.reversed.toList() : files,
   );
@@ -81,6 +86,22 @@ void main() {
   final pending = throwsA(
     isA<GrchatException>().having((e) => e.code, 'code', 'BATCH_PENDING'),
   );
+
+  test('caption placement is part of the retry identity', () async {
+    final peer = _Peer('endpoint', loseAck: true);
+    await expectLater(_submit(peer, side: CaptionSide.above), pending);
+    expect(peer.position, 'above');
+    final changed = _Peer('endpoint');
+    await _submit(changed, side: CaptionSide.below);
+    expect(changed.position, 'below');
+    expect(changed.calls.first, 'file_offer');
+    final original = _Peer('endpoint');
+    await _submit(original, side: CaptionSide.above);
+    expect(original.calls, ['file_commit_many']);
+    final legacy = _Peer('endpoint');
+    await _submit(legacy);
+    expect(legacy.position, isNull);
+  });
 
   test('lost ACK and a later refusal preserve the original keys across client recreation', () async {
     final first = _Peer('chat.test:123', loseAck: true);

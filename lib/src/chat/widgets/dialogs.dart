@@ -231,13 +231,12 @@ Future<void> showAddMenu(BuildContext context, WidgetRef ref) async {
       case 'dm':
       case 'find':
       case 'browse':
+        final address = launcherAddress(query, browse: pick == 'browse');
         await showFindDialog(
           context,
           ref,
-          initialQuery: query,
-          initialType: pick == 'dm'
-              ? SearchTargetType.user
-              : SearchTargetType.channel,
+          initialQuery: address.query,
+          initialType: address.type,
         );
       case 'add':
         if (account != null) await requestContact(context, account);

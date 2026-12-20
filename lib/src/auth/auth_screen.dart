@@ -360,7 +360,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
               child: LayoutBuilder(
                 builder: (context, constraints) {
                   final wide =
-                      constraints.maxWidth >= 820 &&
+                      constraints.maxWidth >= 1020 &&
                       constraints.maxHeight >= 440;
                   return Row(
                     children: [

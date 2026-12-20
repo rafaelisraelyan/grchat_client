@@ -16,6 +16,7 @@ import '../models.dart';
 import '../post_state.dart';
 import '../post_repository.dart';
 import 'message_list.dart';
+import 'publication_tools.dart';
 import 'media_viewer.dart' show isGalleryItem;
 
 /// A broadcast post: standalone content block, not a chat bubble.
@@ -88,7 +89,13 @@ class _PostCardState extends ConsumerState<PostCard> {
         const PopupMenuItem(value: 'copy', child: Text('Копировать текст')),
     ];
     final hasActions = actions.isNotEmpty;
-    final showActions = _hover || _focused;
+    final platform = Theme.of(context).platform;
+    final showActions =
+        _hover ||
+        _focused ||
+        MediaQuery.sizeOf(context).width < 700 ||
+        platform == TargetPlatform.android ||
+        platform == TargetPlatform.iOS;
     final time = postTime(message.createdAt);
 
     return Focus(
@@ -99,6 +106,9 @@ class _PostCardState extends ConsumerState<PostCard> {
         onExit: (_) => setState(() => _hover = false),
         child: GestureDetector(
           behavior: HitTestBehavior.translucent,
+          onLongPressStart: hasActions
+              ? (details) => _openMenu(details.globalPosition, actions)
+              : null,
           onSecondaryTapDown: hasActions
               ? (details) => _openMenu(details.globalPosition, actions)
               : null,
@@ -230,17 +240,37 @@ class _PostCardState extends ConsumerState<PostCard> {
         if (mounted) Toast.success(context, 'Текст скопирован');
       case 'edit':
         if (!_canEdit) return;
-        final tc = TextEditingController(text: m.text);
+        var text = m.text;
+        var side = m.captionSide;
+        final positionable =
+            m.attachments.isNotEmpty &&
+            ref
+                    .read(messageFeaturesProvider)
+                    .value
+                    ?.contains('caption_side_v') ==
+                true;
         final ok = await showEscDialog<bool>(
           context: context,
           autofocus: false,
           builder: (ctx) => AlertDialog(
             title: const Text('Редактировать публикацию'),
-            content: TextField(
-              controller: tc,
-              maxLines: 6,
-              autofocus: true,
-              decoration: const InputDecoration(hintText: 'Текст публикации'),
+            scrollable: true,
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextFormField(
+                  initialValue: text,
+                  onChanged: (value) => text = value,
+                  maxLength: 2000,
+                  maxLines: 6,
+                  autofocus: true,
+                  decoration: const InputDecoration(
+                    hintText: 'Текст публикации',
+                  ),
+                ),
+                if (positionable)
+                  CaptionPositionField(side, (value) => side = value),
+              ],
             ),
             actions: [
               TextButton(
@@ -255,10 +285,20 @@ class _PostCardState extends ConsumerState<PostCard> {
           ),
         );
         if (ok == true && mounted && _canEdit) {
+          final changed = positionable && side != m.captionSide;
+          if (changed &&
+              ref
+                      .read(messageFeaturesProvider)
+                      .value
+                      ?.contains('caption_side_v') !=
+                  true) {
+            Toast.error(context, 'Сервер больше не поддерживает выбор подписи');
+            return;
+          }
           try {
             await ref
                 .read(homeStateProvider.notifier)
-                .editMessage(m.id, tc.text);
+                .editMessage(m.id, text, captionSide: changed ? side : null);
           } catch (e) {
             if (mounted) Toast.error(context, '$e');
           }
@@ -323,11 +363,14 @@ class _PostBody extends StatelessWidget {
       child: AttachmentView(attachment: attachment, message: message),
     );
 
+    final above =
+        message.captionSide == CaptionSide.above && message.text.isNotEmpty;
     final gallery = attachments.where(isGalleryItem).toList();
     if (message.media == null && gallery.length > 1) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          if (above) ...[text, const SizedBox(height: 8)],
           ClipRRect(
             borderRadius: BorderRadius.circular(13),
             child: Column(
@@ -347,11 +390,15 @@ class _PostBody extends StatelessWidget {
           ),
           for (final a in attachments)
             if (!isGalleryItem(a)) media(a),
-          if (message.text.isNotEmpty) ...[const SizedBox(height: 8), text],
+          if (!above && message.text.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            text,
+          ],
         ],
       );
     }
-    if (attachments.length == 1 &&
+    if (message.captionSide == null &&
+        attachments.length == 1 &&
         message.text.isNotEmpty &&
         (attachments.single.mime.startsWith('image/') ||
             message.media?.kind == MediaMessageKind.video)) {
@@ -360,8 +407,12 @@ class _PostBody extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        if (above) ...[text, const SizedBox(height: 8)],
         for (final attachment in attachments) media(attachment),
-        if (message.text.isNotEmpty) ...[const SizedBox(height: 8), text],
+        if (!above && message.text.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          text,
+        ],
       ],
     );
   }

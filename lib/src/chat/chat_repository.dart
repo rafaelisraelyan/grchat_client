@@ -34,8 +34,9 @@ class ChatRepository {
   Future<List<DmThread>> dmList() async {
     final r = await _conn.request('dm_list', fields: _auth);
     _throwIfError(r);
-    return ((r['dms'] as List?) ?? const []).map((d) {
+    final threads = ((r['dms'] as List?) ?? const []).map((d) {
       final j = d as Map<String, dynamic>;
+      final last = j['last_message'] as Map?;
       return DmThread(
         id: j['dm_id'] as String,
         isGroup: (j['is_group'] ?? false) as bool,
@@ -50,9 +51,35 @@ class ChatRepository {
               ),
             )
             .toList(),
-        lastText: (j['last_message'] as Map?)?['text'],
+        lastText: last?['text'] as String?,
+        lastMessageId: last?['id'] as String?,
+        lastAt: DateTime.tryParse(last?['created_at']?.toString() ?? ''),
+        lastAuthorId: last?['author_id'] as String?,
+        lastAuthorNick: last?['author_nick'] as String?,
+        lastKind: last?['kind'] as String?,
+        hasAttachments: last?['has_attachments'] == true,
+        pinned: j['pinned'] == true,
+        muted: j['muted'] as bool?,
       );
     }).toList();
+    // Legacy lists already arrive in recency order, with no timestamps.
+    if (threads.any((t) => t.pinned || t.lastAt != null)) {
+      threads.sort(DmThread.compare);
+    }
+    return threads;
+  }
+
+  Future<void> pinDm(String dmId, bool pinned) async {
+    final result = await _conn.request(
+      'dm_pin',
+      fields: {..._auth, 'dm_id': dmId, 'pinned': pinned},
+    );
+    _throwIfError(result);
+    if (result['type'] != 'dm_pinned' ||
+        result['dm_id'] != dmId ||
+        result['pinned'] != pinned) {
+      throw StateError('Unexpected dm_pin acknowledgement');
+    }
   }
 
   Future<List<Message>> historyChannel(
@@ -121,10 +148,19 @@ class ChatRepository {
     );
   }
 
-  Future<void> editMessage(String messageId, String text) async {
+  Future<void> editMessage(
+    String messageId,
+    String text, {
+    CaptionSide? captionSide,
+  }) async {
     final r = await _conn.request(
       'message_edit',
-      fields: {..._auth, 'message_id': messageId, 'text': text},
+      fields: {
+        ..._auth,
+        'message_id': messageId,
+        'text': text,
+        'caption_side': ?captionSide?.name,
+      },
     );
     _throwIfError(r);
   }
@@ -444,6 +480,35 @@ class ChatRepository {
         fields: {..._auth, 'alias': alias},
       ),
     );
+  }
+
+  Future<void> transferOwnership({
+    required String userId,
+    String? communityId,
+    String? channelId,
+  }) async {
+    if ((communityId == null) == (channelId == null) ||
+        userId.isEmpty ||
+        userId == _session.userId) {
+      throw ArgumentError('Invalid ownership transfer');
+    }
+    final reply = await _conn.request(
+      'ownership_transfer',
+      fields: {
+        ..._auth,
+        'community_id': ?communityId,
+        'channel_id': ?channelId,
+        'user_id': userId,
+        'confirm': true,
+      },
+    );
+    _throwIfError(reply);
+    if (reply['type'] != 'ownership_transferred' ||
+        reply['user_id'] != userId ||
+        reply['community_id'] != communityId ||
+        reply['channel_id'] != channelId) {
+      throw StateError('Unexpected ownership transfer receipt');
+    }
   }
 
   Future<void> channelGrant(

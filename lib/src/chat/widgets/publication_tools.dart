@@ -5,7 +5,27 @@ import '../../widgets/action_hints.dart';
 import '../../app/providers.dart';
 import '../../widgets/toast.dart';
 import '../models.dart';
+import '../home_state.dart';
 import '../post_repository.dart';
+
+class CaptionPositionField extends StatelessWidget {
+  const CaptionPositionField(this.side, this.onChanged, {super.key});
+  final CaptionSide? side;
+  final ValueChanged<CaptionSide?> onChanged;
+
+  @override
+  Widget build(BuildContext context) => DropdownButtonFormField<CaptionSide>(
+    initialValue: side,
+    isExpanded: true,
+    decoration: const InputDecoration(labelText: 'Расположение подписи'),
+    hint: const Text('Автоматически'),
+    items: const [
+      DropdownMenuItem(value: CaptionSide.above, child: Text('Сверху')),
+      DropdownMenuItem(value: CaptionSide.below, child: Text('Снизу')),
+    ],
+    onChanged: onChanged,
+  );
+}
 
 Future<DateTime?> choosePostTime(
   BuildContext context, {
@@ -207,16 +227,29 @@ class _PublicationQueueDialogState
 
   Future<void> _edit(ScheduledPost post) async {
     var text = post.text;
+    final positionable =
+        post.attachmentCount > 0 &&
+        ref.read(messageFeaturesProvider).value?.contains('caption_side_v') ==
+            true;
+    var side = post.captionSide;
     final edited = await showDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Запланированная публикация'),
-        content: TextFormField(
-          initialValue: post.text,
-          maxLength: 2000,
-          minLines: 2,
-          maxLines: 5,
-          onChanged: (value) => text = value,
+        scrollable: true,
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextFormField(
+              initialValue: post.text,
+              maxLength: 2000,
+              minLines: 2,
+              maxLines: 5,
+              onChanged: (value) => text = value,
+            ),
+            if (positionable)
+              CaptionPositionField(side, (value) => side = value),
+          ],
         ),
         actions: [
           TextButton(
@@ -230,9 +263,20 @@ class _PublicationQueueDialogState
         ],
       ),
     );
-    if (edited == null || edited.isEmpty || !mounted) return;
+    if (edited == null ||
+        (edited.isEmpty && post.attachmentCount == 0) ||
+        !mounted) {
+      return;
+    }
     final publishAt = await choosePostTime(context, initial: post.publishAt);
     if (publishAt == null || !mounted) return;
+    final changed = positionable && side != post.captionSide;
+    if (changed &&
+        ref.read(messageFeaturesProvider).value?.contains('caption_side_v') !=
+            true) {
+      Toast.error(context, 'Сервер больше не поддерживает выбор подписи');
+      return;
+    }
     await _change(
       () => ref
           .read(postRepositoryProvider)
@@ -241,6 +285,7 @@ class _PublicationQueueDialogState
             edited,
             publishAt,
             scheduleId: post.id,
+            captionSide: changed ? side : null,
             edit: true,
           ),
     );

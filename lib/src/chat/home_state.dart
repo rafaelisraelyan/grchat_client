@@ -562,11 +562,27 @@ class HomeState extends Notifier<HomeData> {
   }
 
   int _accessEpoch = 0;
+  int _dmEpoch = 0;
   int _settingsEpoch = 0;
   Timer? _settingsTimer;
   final _preferences = <String, bool>{};
 
   bool muted(String key) => _preferences[key] ?? false;
+
+  Future<void> setDmPinned(String id, bool pinned) async {
+    final session = ref.read(sessionProvider);
+    final flags = await ref.read(messageFeaturesProvider.future);
+    if (!ref.mounted ||
+        session == null ||
+        ref.read(sessionProvider) != session) {
+      return;
+    }
+    if (!flags.contains('dm_metadata_v')) throw StateError('Unsupported');
+    await ref.read(chatRepositoryProvider).pinDm(id, pinned);
+    if (ref.mounted && ref.read(sessionProvider) == session) {
+      await refreshDms();
+    }
+  }
 
   Future<void> setMuted(String key, bool mute) async {
     final session = ref.read(sessionProvider);
@@ -587,6 +603,9 @@ class HomeState extends Notifier<HomeData> {
     _preferences[key] = mute;
     if (_settingsUnconfirmed) _resyncPreferences();
     state = state.copyWith();
+    if (key.startsWith('d:') && flags.contains('dm_metadata_v')) {
+      await refreshDms();
+    }
     if (key.startsWith('c:')) {
       final local = (account: session.userId, channel: key.substring(2));
       await setBroadcastNotificationsMuted(local, mute);
@@ -782,6 +801,7 @@ class HomeState extends Notifier<HomeData> {
       _settingsUnconfirmed = true;
       _preferencesGeneration = null;
       _preferences.clear();
+      _dmEpoch++;
       _settingsEpoch++;
       _accessEpoch++;
       _resyncEpoch++;
@@ -810,7 +830,7 @@ class HomeState extends Notifier<HomeData> {
         chans = await repo.myChannels();
       } catch (_) {}
       if (!_isCurrentAccount(account)) return;
-      final dms = await repo.dmList();
+      final dms = await _readDms(repo);
       if (!_isCurrentAccount(account)) return;
       state = state.copyWith(
         communities: comms,
@@ -830,8 +850,8 @@ class HomeState extends Notifier<HomeData> {
       unawaited(_restoreReads());
       if (comms.isNotEmpty && comms.first.channels.isNotEmpty) {
         await selectChannel(comms.first, comms.first.channels.first);
-      } else if (dms.isNotEmpty) {
-        await selectDm(dms.first);
+      } else if (state.dms.isNotEmpty) {
+        await selectDm(state.dms.first);
       }
       if (!_isCurrentAccount(account)) return;
       await checkMissed();
@@ -1014,7 +1034,7 @@ class HomeState extends Notifier<HomeData> {
     try {
       chans = await repo.myChannels();
     } catch (_) {}
-    final dms = await repo.dmList();
+    final dms = await _readDms(repo);
     if (_isCurrentAccount(account)) {
       _stopRevokedPlayback(comms);
       state = state.copyWith(communities: comms, myChannels: chans, dms: dms);
@@ -1395,8 +1415,14 @@ class HomeState extends Notifier<HomeData> {
     );
   }
 
-  Future<void> editMessage(String messageId, String text) async {
-    await ref.read(chatRepositoryProvider).editMessage(messageId, text);
+  Future<void> editMessage(
+    String messageId,
+    String text, {
+    CaptionSide? captionSide,
+  }) async {
+    await ref
+        .read(chatRepositoryProvider)
+        .editMessage(messageId, text, captionSide: captionSide);
   }
 
   Future<void> deleteMessage(String messageId) async {
@@ -1457,6 +1483,14 @@ class HomeState extends Notifier<HomeData> {
         unawaited(refresh().catchError((Object _) {}));
       case 'notifications_changed':
         _resyncPreferences();
+        if (ref
+                .read(messageFeaturesProvider)
+                .value
+                ?.contains('dm_metadata_v') ==
+            true) {
+          unawaited(refreshDms());
+        }
+      case 'dms_changed':
       case 'account_changed':
         unawaited(refreshDms());
       case 'social_changed':
@@ -1505,6 +1539,7 @@ class HomeState extends Notifier<HomeData> {
           );
         }
       case 'message_edited':
+        _refreshDmPreview(ev);
         state = state.copyWith(
           messages: state.messages
               .map(
@@ -1518,6 +1553,9 @@ class HomeState extends Notifier<HomeData> {
                         text: (ev['text'] ?? m.text) as String,
                         createdAt: m.createdAt,
                         editedAt: ev['edited_at']?.toString(),
+                        captionSide:
+                            CaptionSide.parse(ev['caption_side']) ??
+                            m.captionSide,
                         attachments: m.attachments,
                         kind: m.kind,
                         call: m.call,
@@ -1534,6 +1572,7 @@ class HomeState extends Notifier<HomeData> {
               .toList(),
         );
       case 'message_deleted':
+        _refreshDmPreview(ev);
         _syncAfterPush(ev);
         final deletedId = ev['message_id']?.toString();
         if (deletedId != null) {
@@ -1577,7 +1616,7 @@ class HomeState extends Notifier<HomeData> {
         }
       case 'channel_role_changed':
         final channelId = ev['channel_id']?.toString();
-        if (channelId != null) _refreshStandaloneRole(channelId);
+        if (channelId != null) _refreshStandaloneRoles();
       case 'community_channel_acl_changed':
         final communityId = ev['community_id']?.toString();
         if (communityId != null) _refreshChannelAccess(communityId);
@@ -1599,13 +1638,49 @@ class HomeState extends Notifier<HomeData> {
     }
   }
 
+  void _refreshDmPreview(Map<String, dynamic> event) {
+    final id = event['message_id'];
+    if (id != null &&
+        state.dms.any(
+          (dm) =>
+              dm.lastMessageId == id ||
+              dm.lastMessageId == null && dm.id == event['dm_id'],
+        )) {
+      unawaited(refreshDms());
+    }
+  }
+
+  // A full refresh and a push can overlap on the same connection. Never let
+  // an older response undo a newer pin or resurrect a previous account's mute.
+  Future<List<DmThread>?> _readDms(ChatRepository repo) async {
+    final request = ++_dmEpoch;
+    final settings = _settingsEpoch;
+    final generation = ref.read(connectionProvider).socketGeneration;
+    final threads = await repo.dmList();
+    if (!ref.mounted ||
+        request != _dmEpoch ||
+        generation != ref.read(connectionProvider).socketGeneration) {
+      return null;
+    }
+    if (settings == _settingsEpoch) {
+      for (final thread in threads) {
+        if (thread.muted case final bool value) {
+          _preferences['d:${thread.id}'] = value;
+        }
+      }
+    }
+    return threads;
+  }
+
   /// Reloads the DM list (new/changed threads). Public for call
   /// escalation, which creates a group DM mid-call.
   Future<void> refreshDms() async {
     final account = ref.read(sessionProvider)?.userId;
     try {
-      final dms = await ref.read(chatRepositoryProvider).dmList();
-      if (_isCurrentAccount(account)) state = state.copyWith(dms: dms);
+      final dms = await _readDms(ref.read(chatRepositoryProvider));
+      if (dms != null && _isCurrentAccount(account)) {
+        state = state.copyWith(dms: dms);
+      }
     } catch (_) {}
   }
 
@@ -1634,22 +1709,35 @@ class HomeState extends Notifier<HomeData> {
     );
   }
 
-  Future<void> _refreshStandaloneRole(String channelId) async {
+  Future<void> refreshOwnership({String? channelId, String? communityId}) =>
+      channelId != null
+      ? _refreshStandaloneRoles()
+      : _refreshChannelAccess(communityId!);
+
+  int _standaloneEpoch = 0;
+  Future<void> _refreshStandaloneRoles() async {
+    final epoch = ++_standaloneEpoch;
     final account = ref.read(sessionProvider)?.userId;
     if (account == null) return;
     try {
       final channels = await ref.read(chatRepositoryProvider).myChannels();
-      if (!ref.mounted || ref.read(sessionProvider)?.userId != account) return;
+      if (epoch != _standaloneEpoch ||
+          !ref.mounted ||
+          ref.read(sessionProvider)?.userId != account) {
+        return;
+      }
       final scope = state.scope;
       state = state.copyWith(myChannels: channels);
-      if (scope is ChannelScope &&
-          scope.community == null &&
-          scope.channel.id == channelId) {
+      if (scope is ChannelScope && scope.community == null) {
         final updated = channels
-            .where((channel) => channel.id == channelId)
+            .where((channel) => channel.id == scope.channel.id)
             .firstOrNull;
         if (updated != null) {
-          state = state.copyWith(scope: ChannelScope(null, updated));
+          final next = ChannelScope(null, updated);
+          state = state.copyWith(scope: next);
+          if (lastTextScope?.key == next.key) lastTextScope = next;
+        } else if (scope.channel.role.isNotEmpty) {
+          _clearUnavailableChannel(scope);
         }
       }
     } catch (_) {

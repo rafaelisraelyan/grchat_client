@@ -43,6 +43,7 @@ extension AttachmentBatch on FileApi {
     String? dmId,
     required String text,
     bool silent = false,
+    CaptionSide? captionSide,
     required List<AttachmentSource> files,
     List<String?>? paths,
     ({String id, DateTime date})? schedule,
@@ -68,6 +69,7 @@ extension AttachmentBatch on FileApi {
       dmId,
       text,
       silent,
+      if (captionSide != null) captionSide.name,
       if (schedule != null)
         [schedule.id, schedule.date.toUtc().toIso8601String()],
       for (final file in files) [file.name, file.mime, file.length],
@@ -111,6 +113,7 @@ extension AttachmentBatch on FileApi {
           } else if (reliable)
             'reliable': true,
           'text': text,
+          'caption_side': ?captionSide?.name,
           if (silent) 'silent': true,
         },
       );

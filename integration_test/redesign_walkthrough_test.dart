@@ -47,6 +47,23 @@ import '../test/find_action_hint.dart';
 part 'atlas_spatial_capture.dart';
 part 'welcome_evidence.dart';
 
+// Exercise the real capability-gated routes without granting any authority
+// to the offline Demo or sending a transfer request.
+class _AtlasReviewConnection extends DemoConnection {
+  @override
+  Future<Map<String, dynamic>> request(
+    String type, {
+    String? reqId,
+    Map<String, dynamic> fields = const {},
+  }) async {
+    if (type == 'ownership_transfer') throw StateError('Unexpected transfer');
+    final response = await super.request(type, reqId: reqId, fields: fields);
+    return type == 'ping'
+        ? {...response, 'ownership_transfer_v': 1, 'caption_side_v': 1}
+        : response;
+  }
+}
+
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   if (const bool.fromEnvironment('GRCHAT_WELCOME2_SPATIAL')) {
@@ -74,7 +91,9 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
 
     SharedPreferences.setMockInitialValues({});
-    final connection = DemoConnection();
+    final connection = const bool.fromEnvironment('GRCHAT_ATLAS4')
+        ? _AtlasReviewConnection()
+        : DemoConnection();
     final cache = await tester.runAsync(
       () => Directory.systemTemp.createTemp('grchat-redesign-evidence-'),
     );
@@ -165,6 +184,48 @@ void main() {
       await tester.tap(find.byTooltip('Закрыть').last);
       await _settle(tester);
       expect(find.text('Начать общение'), findsNothing);
+      tester.view.physicalSize = const Size(1440, 900);
+      await _settle(tester);
+      await state.selectStandaloneChannel(home.myChannels.single);
+      await _settle(tester);
+      final post = find.byType(PostCard).first;
+      expect(tester.getSize(post).width, inInclusiveRange(610, 715));
+      await capture.save('channel323', 'dark');
+      await tester.tap(findActionHint('Действия канала'));
+      await _settle(tester);
+      await tester.tap(find.text('Передать владение'));
+      await _settle(tester);
+      await tester.enterText(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.byType(TextField),
+        ),
+        'Лена',
+      );
+      await tester.tap(find.text('Проверить'));
+      await _settle(tester);
+      expect(find.textContaining('@Лена'), findsOneWidget);
+      await capture.save('transfer323', 'dark');
+      await tester.tap(find.text('Отмена'));
+      await _settle(tester);
+      final media = find
+          .byWidgetPredicate(
+            (w) => w is PostCard && w.message.attachments.isNotEmpty,
+          )
+          .first;
+      await tester.ensureVisible(media);
+      await _settle(tester);
+      await tester.tapAt(
+        tester.getTopLeft(media) + const Offset(24, 22),
+        buttons: kSecondaryMouseButton,
+      );
+      await _settle(tester);
+      await tester.tap(find.text('Редактировать'));
+      await _settle(tester);
+      expect(find.text('Расположение подписи'), findsOneWidget);
+      await capture.save('caption323', 'dark');
+      await tester.tap(find.text('Отмена'));
+      await _settle(tester);
       expect(tester.takeException(), isNull);
       return;
     }
@@ -1146,6 +1207,7 @@ class AtlasEvidence {
         matching: find.text('Deep Petrol'),
       ),
       'feed.post': find.byType(PostCard).first,
+      'feed.column': find.byKey(const ValueKey('channel-editorial-column')),
       'feed.pinned': find
           .descendant(
             of: find.byType(PinnedPostBar),

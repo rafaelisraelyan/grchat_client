@@ -84,8 +84,21 @@ class ReviewedPublicationFile {
     this.previewImage,
     this.videoThumbnail, [
     this.others = const [],
+    this.captionSide,
   ]);
   final List<ReviewedPublicationFile> others;
+  final CaptionSide? captionSide;
+
+  ReviewedPublicationFile withCaption(CaptionSide? side) =>
+      ReviewedPublicationFile._(
+        _file,
+        _size,
+        _digest,
+        previewImage,
+        videoThumbnail,
+        others,
+        side,
+      );
   AttachmentSource source(String mime) => (
     name: name,
     mime: mime,
@@ -353,6 +366,11 @@ class _BroadcastComposerState extends ConsumerState<BroadcastComposer> {
     final snapshot = draft.text.text;
     final attachment = draft.attachment;
     final destination = widget.scope.title;
+    final above =
+        attachment?.captionSide == CaptionSide.above ||
+        (attachment?.captionSide == null &&
+            attachment?.isImage == true &&
+            attachment!.others.isEmpty);
     draft.setActivity(_DraftActivity.reviewing);
     try {
       await showEscDialog<void>(
@@ -367,12 +385,16 @@ class _BroadcastComposerState extends ConsumerState<BroadcastComposer> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text('Канал: $destination'),
+                  if (above && snapshot.trim().isNotEmpty) ...[
+                    const SizedBox(height: 12),
+                    SelectableText(snapshot.trim()),
+                  ],
                   if (attachment != null) ...[
                     const SizedBox(height: 12),
                     for (final item in [attachment, ...attachment.others])
                       _AttachmentPreview(file: item),
                   ],
-                  if (snapshot.trim().isNotEmpty) ...[
+                  if (!above && snapshot.trim().isNotEmpty) ...[
                     const SizedBox(height: 12),
                     SelectableText(snapshot.trim()),
                   ],
@@ -470,7 +492,10 @@ class _BroadcastComposerState extends ConsumerState<BroadcastComposer> {
 
   @override
   Widget build(BuildContext context) {
-    ref.watch(messageFeaturesProvider);
+    final features = ref.watch(messageFeaturesProvider).value;
+    final canPosition =
+        features?.contains('caption_side_v') == true &&
+        features?.contains('multi_attachment_v') == true;
     final draft = ref.watch(
       _publicationDraftProvider((
         account: widget.accountId,
@@ -486,7 +511,7 @@ class _BroadcastComposerState extends ConsumerState<BroadcastComposer> {
           scope: widget.scope,
           canRecord: !draft.busy,
           textBuilder: (context, recordActions) =>
-              _textComposer(context, draft, recordActions),
+              _textComposer(context, draft, recordActions, canPosition),
         ),
       ),
     );
@@ -496,6 +521,7 @@ class _BroadcastComposerState extends ConsumerState<BroadcastComposer> {
     BuildContext context,
     _PublicationDraft draft,
     Widget? recordActions,
+    bool canPosition,
   ) {
     final colors = GrchatColors.of(context);
     final input = TextField(
@@ -720,73 +746,132 @@ class _BroadcastComposerState extends ConsumerState<BroadcastComposer> {
                   ),
                 ),
               if (draft.attachment case final attachment?)
-                Row(
-                  children: [
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: _AttachmentPreview(
-                        file: attachment,
-                        compact: true,
-                      ),
-                    ),
-                    if (attachment.others.isNotEmpty)
-                      PopupMenuButton<ReviewedPublicationFile>(
-                        tooltip: 'Убрать отдельное вложение',
-                        enabled: !draft.busy,
-                        onSelected: (remove) {
-                          if (!identical(draft.attachment, attachment) ||
-                              draft.busy) {
-                            return;
-                          }
-                          final list = [attachment, ...attachment.others]
-                            ..remove(remove);
-                          final first = list.removeAt(0);
-                          draft.setAttachment(
-                            ReviewedPublicationFile._(
-                              first._file,
-                              first._size,
-                              first._digest,
-                              first.previewImage,
-                              first.videoThumbnail,
-                              list,
-                            ),
-                          );
-                        },
-                        itemBuilder: (_) => [
-                          for (final item in [attachment, ...attachment.others])
+                LayoutBuilder(
+                  builder: (context, bounds) {
+                    final preview = _AttachmentPreview(
+                      file: attachment,
+                      compact: true,
+                    );
+                    final controls = <Widget>[
+                      if (canPosition)
+                        PopupMenuButton<String>(
+                          tooltip: 'Расположение подписи',
+                          enabled: !draft.busy,
+                          initialValue: attachment.captionSide?.name ?? 'auto',
+                          icon: Icon(switch (attachment.captionSide) {
+                            CaptionSide.above => Icons.vertical_align_top,
+                            CaptionSide.below => Icons.vertical_align_bottom,
+                            null => Icons.format_align_left,
+                          }, size: 20),
+                          onSelected: (choice) {
+                            if (identical(draft.attachment, attachment) &&
+                                !draft.busy) {
+                              draft.setAttachment(
+                                attachment.withCaption(
+                                  CaptionSide.parse(choice),
+                                ),
+                              );
+                            }
+                          },
+                          itemBuilder: (_) => const [
                             PopupMenuItem(
-                              value: item,
-                              child: Row(
-                                children: [
-                                  const Icon(
-                                    Icons.remove_circle_outline,
-                                    size: 18,
-                                  ),
-                                  const SizedBox(width: 8),
-                                  Flexible(
-                                    child: Text(
-                                      item.name,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                  ),
-                                ],
-                              ),
+                              value: 'auto',
+                              child: Text('Автоматически'),
                             ),
-                        ],
-                        child: Padding(
-                          padding: const EdgeInsets.all(10),
-                          child: Text('+${attachment.others.length} ▾'),
+                            PopupMenuItem(
+                              value: 'above',
+                              child: Text('Подпись сверху'),
+                            ),
+                            PopupMenuItem(
+                              value: 'below',
+                              child: Text('Подпись снизу'),
+                            ),
+                          ],
                         ),
-                      ),
-                    IconButton(
-                      tooltip: 'Удалить вложение',
-                      onPressed: draft.busy
-                          ? null
-                          : () => draft.setAttachment(null),
-                      icon: const Icon(Icons.close, size: 18),
-                    ).labelOnly,
-                  ],
+                      if (attachment.others.isNotEmpty)
+                        PopupMenuButton<ReviewedPublicationFile>(
+                          tooltip: 'Убрать отдельное вложение',
+                          enabled: !draft.busy,
+                          onSelected: (remove) {
+                            if (!identical(draft.attachment, attachment) ||
+                                draft.busy) {
+                              return;
+                            }
+                            final list = [attachment, ...attachment.others]
+                              ..remove(remove);
+                            final first = list.removeAt(0);
+                            draft.setAttachment(
+                              ReviewedPublicationFile._(
+                                first._file,
+                                first._size,
+                                first._digest,
+                                first.previewImage,
+                                first.videoThumbnail,
+                                list,
+                                attachment.captionSide,
+                              ),
+                            );
+                          },
+                          itemBuilder: (_) => [
+                            for (final item in [
+                              attachment,
+                              ...attachment.others,
+                            ])
+                              PopupMenuItem(
+                                value: item,
+                                child: Row(
+                                  children: [
+                                    const Icon(
+                                      Icons.remove_circle_outline,
+                                      size: 18,
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Flexible(
+                                      child: Text(
+                                        item.name,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                          ],
+                          child: Padding(
+                            padding: const EdgeInsets.all(10),
+                            child: Text('+${attachment.others.length} ▾'),
+                          ),
+                        ),
+                      IconButton(
+                        tooltip: 'Удалить вложение',
+                        onPressed: draft.busy
+                            ? null
+                            : () => draft.setAttachment(null),
+                        icon: const Icon(Icons.close, size: 18),
+                      ).labelOnly,
+                    ];
+                    if (bounds.maxWidth < 390 ||
+                        MediaQuery.textScalerOf(context).scale(14) > 22) {
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          preview,
+                          Wrap(
+                            alignment: WrapAlignment.end,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: controls,
+                          ),
+                        ],
+                      );
+                    }
+                    return Row(
+                      children: [
+                        const SizedBox(width: 8),
+                        Expanded(child: preview),
+                        ...controls,
+                      ],
+                    );
+                  },
                 ),
               actions,
             ],
@@ -855,6 +940,8 @@ class _AttachmentPreview extends StatelessWidget {
     final name = Text(file.name, maxLines: 1, overflow: TextOverflow.ellipsis);
     final details = Text(
       '$extension · $length',
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
       style: Theme.of(context).textTheme.labelSmall,
     );
     final canPlay =
