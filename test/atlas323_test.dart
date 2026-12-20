@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:grchat_client/src/chat/file_api.dart';
 import 'package:grchat_client/src/search/search_address.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:grchat_client/src/app/theme.dart';
@@ -30,6 +31,21 @@ class _Peer extends GrchatConnection {
 }
 
 void main() {
+  test('media uploads satisfy FileService MIME families', () {
+    for (final family in {
+      'image': 'png jpg jpeg gif webp bmp svg ico heic heif',
+      'audio': 'mp3 wav ogg m4a flac',
+      'video': 'mp4 mov avi mkv webm',
+    }.entries) {
+      for (final ext in family.value.split(' ')) {
+        expect(
+          attachmentMime('file.name.${ext.toUpperCase()}'),
+          startsWith('${family.key}/'),
+        );
+      }
+    }
+    expect(attachmentMime('file.bin'), 'application/octet-stream');
+  });
   test('launcher addresses preserve explicit types and accept @nick', () {
     for (final input in ['@Лена', ' user/Лена ', 'Лена']) {
       expect(launcherAddress(input), (

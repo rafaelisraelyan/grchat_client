@@ -1,5 +1,36 @@
 part of 'file_api.dart';
 
+/// FileService validates the media family as well as the extension.
+/// Unknown names are still subject to the server's allowlist.
+String attachmentMime(String name) {
+  final ext = name.contains('.') ? name.split('.').last.toLowerCase() : '';
+  return switch (ext) {
+    'png' => 'image/png',
+    'jpg' || 'jpeg' => 'image/jpeg',
+    'gif' => 'image/gif',
+    'webp' => 'image/webp',
+    'bmp' => 'image/bmp',
+    'svg' => 'image/svg+xml',
+    'ico' => 'image/x-icon',
+    'heic' => 'image/heic',
+    'heif' => 'image/heif',
+    'mp3' => 'audio/mpeg',
+    'wav' => 'audio/wav',
+    'ogg' => 'audio/ogg',
+    'm4a' => 'audio/mp4',
+    'flac' => 'audio/flac',
+    'mov' => 'video/quicktime',
+    'avi' => 'video/x-msvideo',
+    'mkv' => 'video/x-matroska',
+    'webm' => 'video/webm',
+    'mp4' => 'video/mp4',
+    'pdf' => 'application/pdf',
+    'txt' || 'md' => 'text/plain',
+    'zip' => 'application/zip',
+    _ => 'application/octet-stream',
+  };
+}
+
 typedef AttachmentSource = ({
   String name,
   int length,

@@ -2406,7 +2406,9 @@ class ChatViewState extends ConsumerState<ChatView>
                 captionSide: attachment.captionSide,
                 schedule: (id: id, date: date),
                 paths: [for (final f in files) f.path],
-                files: [for (final f in files) f.source(_mimeOf(f.name))],
+                files: [
+                  for (final f in files) f.source(attachmentMime(f.name)),
+                ],
                 active: () =>
                     mounted &&
                     ref.read(homeStateProvider).scope?.key == scope.key &&
@@ -2655,22 +2657,6 @@ class ChatViewState extends ConsumerState<ChatView>
     }
   }
 
-  static String _mimeOf(String name) {
-    final ext = name.contains('.') ? name.split('.').last.toLowerCase() : '';
-    return switch (ext) {
-      'png' => 'image/png',
-      'jpg' || 'jpeg' => 'image/jpeg',
-      'gif' => 'image/gif',
-      'webp' => 'image/webp',
-      'mp3' => 'audio/mpeg',
-      'mp4' => 'video/mp4',
-      'pdf' => 'application/pdf',
-      'txt' || 'md' => 'text/plain',
-      'zip' => 'application/zip',
-      _ => 'application/octet-stream',
-    };
-  }
-
   Future<void> _publishBroadcast(
     ChannelScope target,
     String? account,
@@ -2723,7 +2709,7 @@ class ChatViewState extends ConsumerState<ChatView>
             text: text,
             files: [
               for (final f in [attachment, ...attachment.others])
-                f.source(_mimeOf(f.name)),
+                f.source(attachmentMime(f.name)),
             ],
             paths: [
               for (final f in [attachment, ...attachment.others]) f.path,
@@ -2751,7 +2737,7 @@ class ChatViewState extends ConsumerState<ChatView>
         dmId: scope is DmScope ? scope.thread.id : null,
         filename: filename,
         bytes: bytes,
-        mime: _mimeOf(filename),
+        mime: attachmentMime(filename),
         text: caption,
         onProgress: onProgress,
       );
@@ -2811,7 +2797,7 @@ class ChatViewState extends ConsumerState<ChatView>
               for (final f in picked)
                 (
                   name: f.name,
-                  mime: _mimeOf(f.name),
+                  mime: attachmentMime(f.name),
                   length: await f.length() ?? await f.xFile.length(),
                   open: () => f.readAsByteStream(),
                   digest: null,
