@@ -2,6 +2,15 @@ import 'dart:ffi';
 import 'dart:isolate';
 
 import 'package:ffi/ffi.dart';
+import 'package:path/path.dart' as p;
+
+/// WinRT StorageFile rejects dot segments and mixed separators accepted by
+/// dart:io. Leave verbatim device paths alone: their segments are literal.
+String windowsMediaPath(String source) {
+  if (source.contains('\u0000')) throw ArgumentError('Invalid media path');
+  if (source.startsWith(r'\\?\') || source.startsWith(r'\\.\')) return source;
+  return p.windows.normalize(source);
+}
 
 typedef NativeMediaEdit = ({
   int durationMs,
@@ -47,11 +56,9 @@ NativeMediaEdit _trim(
   return using((arena) {
     final metadata = arena<Uint32>(4);
     final peaks = arena<Uint8>(96);
-    // StorageFile.GetFileFromPathAsync requires native separators even on
-    // Windows paths that dart:io already accepts with forward slashes.
     final status = trim(
-      source.replaceAll('/', '\\').toNativeUtf16(allocator: arena),
-      destination.replaceAll('/', '\\').toNativeUtf16(allocator: arena),
+      windowsMediaPath(source).toNativeUtf16(allocator: arena),
+      windowsMediaPath(destination).toNativeUtf16(allocator: arena),
       video ? 1 : 0,
       startMs,
       endMs,

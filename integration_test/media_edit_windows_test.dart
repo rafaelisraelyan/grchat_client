@@ -80,7 +80,8 @@ void main() {
       final editedVoice = File('${root.path}\\cut.m4a');
       await editedVoice.create();
       final voice = await trimNativeMedia(
-        source: File('$_fixture/original.m4a').absolute.path,
+        // StorageFile also rejects the dot segment that dart:io accepts.
+        source: File('$_fixture/./original.m4a').absolute.path,
         destination: editedVoice.path,
         video: false,
         startMs: 640,

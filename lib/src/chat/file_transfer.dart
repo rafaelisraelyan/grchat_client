@@ -34,6 +34,17 @@ extension AddressedDownloads on FileApi {
       onProgress?.call(1);
       return;
     }
+    if (_conn is NativeGrchatConnection) {
+      await _pull(
+        attachment.fileId,
+        cancellation,
+        null,
+        attachment: attachment,
+        nativeTarget: target,
+        onProgress: onProgress,
+      );
+      return;
+    }
     final output = await target.open(mode: FileMode.write);
     try {
       await _pull(
@@ -53,8 +64,10 @@ extension AddressedDownloads on FileApi {
   Future<void> _pull(
     String fileId,
     MediaTransferCancellation? cancellation,
-    FutureOr<void> Function(Uint8List) consume, {
+    FutureOr<void> Function(Uint8List)? consume, {
     Attachment? attachment,
+    File? nativeTarget,
+    String? expectedSha256,
     void Function(double)? onProgress,
   }) async {
     final transfer = newClientRequestId();
@@ -81,6 +94,32 @@ extension AddressedDownloads on FileApi {
         throw GrchatException('INVALID_MEDIA_DOWNLOAD');
       }
       final window = begin['window'] == 4 ? 4 : 1;
+      if (_conn case final NativeGrchatConnection native) {
+        await _nativeBlocks(
+          generation: generation,
+          size: length,
+          writesFile: nativeTarget != null,
+          cancellation: cancellation,
+          consume: consume,
+          onProgress: onProgress,
+          open: () => native.openFileTransfer(
+            generation: generation,
+            token: _session.token,
+            fileId: fileId,
+            size: length,
+            start: (client, scope) => client.startDownload(
+              scope: scope,
+              transferId: transfer,
+              window: window,
+              hash: begin['hash'] == 'sha256',
+              path: nativeTarget?.absolute.path,
+              expectedSha256: expectedSha256,
+            ),
+          ),
+        );
+        finished = true;
+        return;
+      }
       final digest = _TransferDigest();
       final sink = sha256.startChunkedConversion(digest);
       var received = 0;
@@ -121,7 +160,7 @@ extension AddressedDownloads on FileApi {
             throw GrchatException('MEDIA_HASH_MISMATCH');
           }
         }
-        await consume(bytes);
+        await consume!(bytes);
         cancellation?._check();
         received += bytes.length;
         onProgress?.call(received / length);
@@ -135,6 +174,79 @@ extension AddressedDownloads on FileApi {
           // A disconnected connection cannot retain a cursor.
         }
       }
+    }
+  }
+
+  Future<void> _nativeBlocks({
+    required Future<NativeTransfer> Function() open,
+    required int generation,
+    required int size,
+    required MediaTransferCancellation? cancellation,
+    bool writesFile = false,
+    FutureOr<void> Function(Uint8List)? consume,
+    void Function(double)? onProgress,
+  }) async {
+    void check() {
+      cancellation?._check();
+      if (generation == 0 || generation != _conn.socketGeneration) {
+        throw const MediaTransferCancelled();
+      }
+    }
+
+    check();
+    try {
+      final cursor = await open();
+      try {
+        check();
+        cancellation?._listeners.add(cursor.cancel);
+        while (true) {
+          final batch = await cursor.advance();
+          // A completed disk download already passed Rust's final checks and
+          // no-clobber persist. Preserve that result across a late disconnect
+          // or cancellation, including cancellation from the last progress
+          // callback. Memory reads and uploads have no such commit point.
+          if (writesFile && batch.done && batch.serverError == null) {
+            if (batch.completed != size || batch.data.isNotEmpty) {
+              throw GrchatException('INCOMPLETE_TRANSFER');
+            }
+            if (cancellation?.isCancelled != true &&
+                _conn.socketGeneration == generation) {
+              onProgress?.call(1);
+            }
+            return;
+          }
+          check();
+          if (batch.serverError case final code?) throw GrchatException(code);
+          if (batch.data.isNotEmpty) await consume!(batch.data);
+          check();
+          onProgress?.call(batch.completed / size);
+          check();
+          if (batch.done) break;
+        }
+      } finally {
+        cancellation?._listeners.remove(cursor.cancel);
+        try {
+          await cursor.close();
+        } finally {
+          cursor.dispose();
+        }
+      }
+      check();
+    } on TransportFault catch (fault) {
+      check();
+      if (fault == TransportFault.cancelled) {
+        throw const MediaTransferCancelled();
+      }
+      if (fault == TransportFault.fileChanged) {
+        throw GrchatException('MEDIA_FILE_CHANGED');
+      }
+      if (fault == TransportFault.integrity) {
+        throw GrchatException('MEDIA_HASH_MISMATCH');
+      }
+      if (fault == TransportFault.timedOut) {
+        throw TimeoutException('file transfer deadline');
+      }
+      throw GrchatException('INCOMPLETE_TRANSFER');
     }
   }
 }

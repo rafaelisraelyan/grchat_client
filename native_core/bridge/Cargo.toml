@@ -1,0 +1,22 @@
+[package]
+name = "grchat-bridge"
+version.workspace = true
+edition = "2021"
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+name = "grchat_bridge"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[features]
+fixture-ca = ["grchat-core/fixture-ca"]
+
+[dependencies]
+flutter_rust_bridge = "=2.13.0"
+grchat-core.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(frb_expand)"] }

@@ -7,6 +7,8 @@ import 'package:crypto/crypto.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../auth/auth_repository.dart';
+import '../native_core/generated/api.dart' show NativeTransfer, TransportFault;
+import '../native_core/native_connection.dart';
 import '../transport/grchat_connection.dart';
 import 'models.dart';
 import 'video_thumbnail.dart';
@@ -19,10 +21,18 @@ const _chunkSize = 24576;
 
 class MediaTransferCancellation {
   bool _cancelled = false;
+  final _listeners = <void Function()>{};
 
   bool get isCancelled => _cancelled;
 
-  void cancel() => _cancelled = true;
+  void cancel() {
+    if (_cancelled) return;
+    _cancelled = true;
+    for (final notify in _listeners.toList()) {
+      notify();
+    }
+    _listeners.clear();
+  }
 
   void _check() {
     if (_cancelled) throw const MediaTransferCancelled();
@@ -45,7 +55,7 @@ class FileApi {
   Map<String, String> get _auth => {'session_token': _session.token};
 
   Future<bool> supportsMedia() async {
-    final response = await _conn.request('ping');
+    final response = await _conn.serverFeatures();
     return response['type'] == 'pong' && response['media_v'] == 1;
   }
 
@@ -135,6 +145,7 @@ class FileApi {
     }
     final digest = await _mediaDigest(file, cancellation);
     cancellation?._check();
+    final generation = _conn.socketGeneration;
     final offer = await _conn.request(
       'file_offer',
       fields: {
@@ -174,38 +185,64 @@ class FileApi {
         throw GrchatException('INVALID_MEDIA_OFFER');
       }
 
-      final input = await file.open();
-      try {
-        await input.setPosition(receivedBytes);
-        var sent = receivedBytes;
-        var index = sent ~/ chunkSize;
-        onProgress?.call(sent / size);
-        while (sent < size) {
-          cancellation?._check();
-          final expected = (size - sent).clamp(0, chunkSize);
-          final chunk = await input.read(expected);
-          if (chunk.length != expected) {
-            throw GrchatException('MEDIA_FILE_CHANGED');
-          }
-          cancellation?._check();
-          final ack = await _conn.request(
-            'file_chunk',
-            fields: {
-              ..._auth,
-              'file_id': fileId,
-              'index': index,
-              'data': base64Encode(chunk),
-            },
-          );
-          _throwIfError(ack);
-          sent += chunk.length;
-          index++;
+      if (_conn case final NativeGrchatConnection native) {
+        onProgress?.call(receivedBytes / size);
+        await _nativeBlocks(
+          generation: generation,
+          size: size,
+          cancellation: cancellation,
+          onProgress: onProgress,
+          open: () => native.openFileTransfer(
+            generation: generation,
+            token: _session.token,
+            fileId: fileId,
+            size: size,
+            start: (client, scope) => client.startUpload(
+              scope: scope,
+              path: file.absolute.path,
+              chunkSize: chunkSize,
+              received: receivedBytes,
+              sha256: digest,
+            ),
+          ),
+        );
+      } else {
+        final input = await file.open();
+        try {
+          await input.setPosition(receivedBytes);
+          var sent = receivedBytes;
+          var index = sent ~/ chunkSize;
           onProgress?.call(sent / size);
+          while (sent < size) {
+            cancellation?._check();
+            final expected = (size - sent).clamp(0, chunkSize);
+            final chunk = await input.read(expected);
+            if (chunk.length != expected) {
+              throw GrchatException('MEDIA_FILE_CHANGED');
+            }
+            cancellation?._check();
+            final ack = await _conn.request(
+              'file_chunk',
+              fields: {
+                ..._auth,
+                'file_id': fileId,
+                'index': index,
+                'data': base64Encode(chunk),
+              },
+            );
+            _throwIfError(ack);
+            sent += chunk.length;
+            index++;
+            onProgress?.call(sent / size);
+          }
+        } finally {
+          await input.close();
         }
-      } finally {
-        await input.close();
       }
       cancellation?._check();
+      if (_conn.socketGeneration != generation) {
+        throw const MediaTransferCancelled();
+      }
       // Commit is the point of no return. A lost acknowledgement is recovered
       // by the next offer with the same upload ID.
       final response = await _conn.request(
@@ -214,11 +251,12 @@ class FileApi {
       );
       _throwIfError(response);
     } on MediaTransferCancelled {
-      await _abortUpload(fileId);
+      if (_conn.socketGeneration == generation) await _abortUpload(fileId);
       rethrow;
     } on GrchatException catch (error) {
-      if (error.code == 'MEDIA_FILE_CHANGED' ||
-          cancellation?.isCancelled == true) {
+      if (_conn.socketGeneration == generation &&
+          (error.code == 'MEDIA_FILE_CHANGED' ||
+              cancellation?.isCancelled == true)) {
         await _abortUpload(fileId);
       }
       rethrow;
@@ -358,6 +396,17 @@ class FileApi {
     cancellation?._check();
     final fileId = attachment.fileId;
     if (_transfers?.call() == true) {
+      if (_conn is NativeGrchatConnection) {
+        await _pull(
+          fileId,
+          cancellation,
+          null,
+          attachment: attachment,
+          nativeTarget: target,
+          expectedSha256: media.sha256,
+        );
+        return;
+      }
       final output = await target.open(mode: FileMode.write);
       try {
         await _pull(

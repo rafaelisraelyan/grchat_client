@@ -1,0 +1,265 @@
+{
+  "base": "1723b53195acd5fad5e0fca45bc164a9f85071e9",
+  "inputs_sha256": "14F17F60D8BE60FB5F1DE8722396E459B8B703766FBFD3B044BC349B91A4545D",
+  "server": "6db587c9a1d2864be7419de458d4beccc9277208",
+  "start_utc": "2026-12-20T18:39:54.9724364Z",
+  "end_utc": "2026-12-20T18:40:48.5804062Z",
+  "overlap_samples": 0,
+  "calibration": false,
+  "pairs": 3,
+  "dart": {
+    "ui_us": {
+      "n": 540,
+      "p50": 1744,
+      "p95": 5884,
+      "p99": 7894,
+      "max": 9271,
+      "over_16_67_ms": 0
+    },
+    "raster_us": {
+      "n": 540,
+      "p50": 1632,
+      "p95": 2950,
+      "p99": 3636,
+      "max": 4446,
+      "over_16_67_ms": 0
+    },
+    "span_us": {
+      "n": 540,
+      "p50": 4222,
+      "p95": 10097,
+      "p99": 13640,
+      "max": 16247,
+      "over_16_67_ms": 0
+    },
+    "ping_us": {
+      "n": 30,
+      "p50": 5569,
+      "p95": 11208,
+      "p99": 12377,
+      "max": 12377
+    },
+    "page_us": {
+      "n": 6,
+      "p50": 8076,
+      "p95": 11306,
+      "p99": 11306,
+      "max": 11306
+    },
+    "push_us": {
+      "n": 6,
+      "p50": 15096,
+      "p95": 17026,
+      "p99": 17026,
+      "max": 17026
+    },
+    "download_us": {
+      "n": 6,
+      "p50": 291543,
+      "p95": 334606,
+      "p99": 334606,
+      "max": 334606
+    },
+    "recovery_us": {
+      "n": 3,
+      "p50": 1012901,
+      "p95": 1014502,
+      "p99": 1014502,
+      "max": 1014502
+    },
+    "process_cpu_us": {
+      "n": 3,
+      "p50": 1718750,
+      "p95": 1843750,
+      "p99": 1843750,
+      "max": 1843750
+    },
+    "duration_us": {
+      "n": 3,
+      "p50": 945359,
+      "p95": 971013,
+      "p99": 971013,
+      "max": 971013
+    },
+    "network_us": {
+      "n": 3,
+      "p50": 884399,
+      "p95": 899054,
+      "p99": 899054,
+      "max": 899054
+    },
+    "rss_samples_bytes": {
+      "n": 143,
+      "p50": 238780416,
+      "p95": 249663488,
+      "p99": 250445824,
+      "max": 250871808
+    },
+    "tls_client_rx_bytes": {
+      "n": 3,
+      "p50": 3361036,
+      "p95": 3361036,
+      "p99": 3361036,
+      "max": 3361036
+    },
+    "tls_client_tx_bytes": {
+      "n": 3,
+      "p50": 7019,
+      "p95": 7019,
+      "p99": 7019,
+      "max": 7019
+    },
+    "download_callbacks": {
+      "n": 3,
+      "p50": 22,
+      "p95": 22,
+      "p99": 22,
+      "max": 22
+    },
+    "miB_per_sec": 3.356,
+    "generation_10000_calls_median_us": {
+      "n": 3,
+      "p50": 14,
+      "p95": 29,
+      "p99": 29,
+      "max": 29
+    }
+  },
+  "rust": {
+    "ui_us": {
+      "n": 540,
+      "p50": 1783,
+      "p95": 6544,
+      "p99": 7944,
+      "max": 8780,
+      "over_16_67_ms": 0
+    },
+    "raster_us": {
+      "n": 540,
+      "p50": 1568,
+      "p95": 2904,
+      "p99": 3654,
+      "max": 4821,
+      "over_16_67_ms": 0
+    },
+    "span_us": {
+      "n": 540,
+      "p50": 4313,
+      "p95": 9176,
+      "p99": 11612,
+      "max": 14058,
+      "over_16_67_ms": 0
+    },
+    "ping_us": {
+      "n": 30,
+      "p50": 3039,
+      "p95": 6656,
+      "p99": 7671,
+      "max": 7671
+    },
+    "page_us": {
+      "n": 6,
+      "p50": 5362,
+      "p95": 13305,
+      "p99": 13305,
+      "max": 13305
+    },
+    "push_us": {
+      "n": 6,
+      "p50": 10489,
+      "p95": 18301,
+      "p99": 18301,
+      "max": 18301
+    },
+    "download_us": {
+      "n": 6,
+      "p50": 83166,
+      "p95": 90726,
+      "p99": 90726,
+      "max": 90726
+    },
+    "recovery_us": {
+      "n": 3,
+      "p50": 1012713,
+      "p95": 1013997,
+      "p99": 1013997,
+      "max": 1013997
+    },
+    "process_cpu_us": {
+      "n": 3,
+      "p50": 1375000,
+      "p95": 1390625,
+      "p99": 1390625,
+      "max": 1390625
+    },
+    "duration_us": {
+      "n": 3,
+      "p50": 832315,
+      "p95": 865957,
+      "p99": 865957,
+      "max": 865957
+    },
+    "network_us": {
+      "n": 3,
+      "p50": 289535,
+      "p95": 299668,
+      "p99": 299668,
+      "max": 299668
+    },
+    "rss_samples_bytes": {
+      "n": 131,
+      "p50": 251351040,
+      "p95": 263741440,
+      "p99": 266555392,
+      "max": 266686464
+    },
+    "tls_client_rx_bytes": {
+      "n": 3,
+      "p50": 3362125,
+      "p95": 3362125,
+      "p99": 3362125,
+      "max": 3362125
+    },
+    "tls_client_tx_bytes": {
+      "n": 3,
+      "p50": 8086,
+      "p95": 8086,
+      "p99": 8086,
+      "max": 8086
+    },
+    "download_callbacks": {
+      "n": 3,
+      "p50": 6,
+      "p95": 6,
+      "p99": 6,
+      "max": 6
+    },
+    "miB_per_sec": 12.005,
+    "generation_10000_calls_median_us": {
+      "n": 3,
+      "p50": 10891,
+      "p95": 10975,
+      "p99": 10975,
+      "max": 10975
+    }
+  },
+  "selected_sha256": {
+    "lib/src/native_core/generated/api.dart": "FF445EFA09864F7D044BE6C98EEF92EFDB43AFEC0A9F475BC06315E414807B8D",
+    "lib/src/native_core/generated/frb_generated.dart": "4A3BC91179C50A7791D69C573AEA3EFDDDAEDF26592BFC3610E2D3F488C4226A",
+    "lib/src/native_core/generated/frb_generated.io.dart": "DB663E84001B3D921FA209BFE9185A433D788C3B63D564FCE3BACC3B94BE97F1",
+    "lib/src/native_core/native_connection.dart": "FE79B812F9A302AAD67F7423BA77B912710A9B9D96D86EC783DB3EB5CDC4DDF3",
+    "lib/src/transport/request_budget.dart": "0CF9657D6C417CFA60B38E644C739CC9244BC72E58D2A50F7B3B24814651E8B3",
+    "native_core/test/profile_transport.dart": "9B40F3CDAE135BCDA86E8D624C5E10DE12D8A0FBFFC3E90F4A0630EE7FD43AE3",
+    "native_core/test/windows_metrics.dart": "7DAE43C11D11FE6828BEB411BA3A2BA42413F9FB9FC9FDE3EE965F5B1F77561B",
+    "native_core/test/windows_profile.dart": "1CA8A7FADD18B133F7DEADDD8FC864F765FC2EF2F73E7C6109C05A57BF0D72E9",
+    "lib/src/chat/file_api.dart": "3621672E209F30FDD046FA0328C7B72252793604520211B929D89211091A24F6",
+    "lib/src/chat/file_transfer.dart": "2E749E2719D85951A28D4E23BF04EAD85FA5924F85E2F8263228633F9856BB2B",
+    "lib/src/transport/client_request_id.dart": "0AD7ED9CC80910979783D8524721BFC4820C8D53845DBCAD3F07C9936EACFC8A",
+    "lib/src/transport/grchat_connection.dart": "52ABC3D1DD8A34BF02087744A3F9C8D33DE5A46CBC40077F4C85886DA8A09C2A",
+    "lib/src/transport/server_sign.dart": "68FE30584E5D927777F04B7E39B9C7888B6678B3F2C415DA2CC3F413BFB25142",
+    "pubspec.lock": "98F1DF86788BDCE166668C0A08468CE045A092FE052250B37E5D0E0A016B692D",
+    "pubspec.yaml": "3FDABB92AEAD00791C7466FE20D74EB4FB86090DD4C3BA7F048DE4A20C2645C0",
+    "lab/grchat_bridge.dll": "A7E7F52E2FABDA2DE96011987628048897CF8182D6495B339155B03BAAAD7BD2",
+    "profile/app.so": "8F577C3685D016476B6CF5355F179A08D1F58EB7642B29F4552AD725A3D1558F"
+  }
+}

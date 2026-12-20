@@ -1,10 +1,11 @@
 import 'package:riverpod/riverpod.dart';
 
 import '../auth/auth_repository.dart';
+import '../native_core/native_connection.dart';
 import '../transport/grchat_connection.dart';
 
 final connectionProvider = Provider<GrchatConnection>((ref) {
-  final c = GrchatConnection();
+  final c = applicationConnection();
   ref.onDispose(c.dispose);
   return c;
 });
