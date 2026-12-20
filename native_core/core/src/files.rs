@@ -12,7 +12,7 @@ use serde_json::json;
 use tempfile::TempPath;
 use tokio::{
     fs::File,
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
 };
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
@@ -21,7 +21,7 @@ use crate::{Client, Fault, Request};
 
 pub const CHUNK: u32 = 24 * 1024;
 const MAX_IN_MEMORY: u32 = 64 * 1024 * 1024;
-const MAX_UPLOAD_MEDIA: u32 = 24 * 1024 * 1024;
+const MAX_UPLOAD: u32 = 24 * 1024 * 1024;
 const BATCH: u32 = 4;
 
 pub struct Scope {
@@ -210,8 +210,27 @@ impl Cursor {
         received: u32,
         sha256: &str,
     ) -> Result<Self, Fault> {
+        Self::open_upload(scope, source, chunk_size, received, sha256, false).await
+    }
+
+    /// An ordinary offer has no resume offset. The review digest comes from
+    /// the selected stream, whereas the path is a separate picker hint.
+    /// Validate the open handle before sending even the first chunk. Keep
+    /// hashing bytes actually sent to catch writes during the transfer too.
+    pub async fn attachment(scope: Scope, source: PathBuf, sha256: &str) -> Result<Self, Fault> {
+        Self::open_upload(scope, source, CHUNK, 0, sha256, true).await
+    }
+
+    async fn open_upload(
+        scope: Scope,
+        source: PathBuf,
+        chunk_size: u32,
+        received: u32,
+        sha256: &str,
+        verify_path: bool,
+    ) -> Result<Self, Fault> {
         if !source.is_absolute()
-            || scope.size > MAX_UPLOAD_MEDIA
+            || scope.size > MAX_UPLOAD
             || !(1..=CHUNK).contains(&chunk_size)
             || received > scope.size
             || (received != scope.size && !received.is_multiple_of(chunk_size))
@@ -228,7 +247,7 @@ impl Cursor {
         // Verify the exact file against the original offer even on resume.
         // Consume an accepted prefix locally. Never resend its bytes.
         let mut digest = Context::new(&SHA256);
-        let mut prefix = received;
+        let mut prefix = if verify_path { scope.size } else { received };
         let mut buf = vec![0; CHUNK as usize];
         while prefix > 0 {
             let n = prefix.min(CHUNK);
@@ -239,8 +258,12 @@ impl Cursor {
             digest.update(&buf[..n as usize]);
             prefix -= n;
         }
-        if received == scope.size && digest.clone().finish().as_ref() != expected {
+        if (verify_path || received == scope.size) && digest.clone().finish().as_ref() != expected {
             return Err(Fault::FileChanged);
+        }
+        if verify_path {
+            source.rewind().await.map_err(|_| Fault::FileIo)?;
+            digest = Context::new(&SHA256);
         }
         Ok(Self {
             scope,
@@ -544,6 +567,39 @@ mod tests {
         token.cancel();
         drop(disk);
         assert_eq!(std::fs::read(output).unwrap(), b"new");
+    }
+
+    #[tokio::test]
+    async fn attachment_proves_the_selected_stream_before_first_exchange() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("draft.txt");
+        let mut data = vec![b'a'; CHUNK as usize + 1];
+        let sha = hex::encode(aws_lc_rs::digest::digest(&SHA256, &data));
+        let size = data.len() as u32;
+        std::fs::write(&path, &data).unwrap();
+        let mut cursor = Cursor::attachment(scope(size), path.clone(), &sha)
+            .await
+            .unwrap();
+        assert_eq!(cursor.position, 0);
+        let Direction::Upload(upload) = &mut cursor.direction else {
+            panic!("expected upload")
+        };
+        assert_eq!(upload.source.stream_position().await.unwrap(), 0);
+        drop(cursor);
+        *data.last_mut().unwrap() = b'b';
+        std::fs::write(&path, &data).unwrap();
+        assert!(matches!(
+            Cursor::attachment(scope(size), path.clone(), &sha).await,
+            Err(Fault::FileChanged)
+        ));
+        assert!(matches!(
+            Cursor::attachment(scope(MAX_UPLOAD + 1), path.clone(), &sha).await,
+            Err(Fault::Invalid)
+        ));
+        assert!(matches!(
+            Cursor::attachment(scope(size), "relative.txt".into(), &sha).await,
+            Err(Fault::Invalid)
+        ));
     }
 
     #[tokio::test]

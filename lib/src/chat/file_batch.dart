@@ -228,6 +228,21 @@ extension AttachmentBatch on FileApi {
         final path = paths != null && paths.length == files.length
             ? paths[keys.length]
             : null;
+        // A picker path alone does not identify the selected bytes. Use the
+        // reviewed fingerprint, the verified replay digest, or fingerprint
+        // the picker stream before offering an ordinary attachment.
+        final native = _conn;
+        final fingerprint =
+            native is NativeGrchatConnection &&
+                path != null &&
+                File(path).isAbsolute &&
+                file.length > 0 &&
+                file.length <= 24 * 1024 * 1024
+            ? expected.isNotEmpty
+                  ? expected[digests.length]
+                  : file.digest?.toString() ?? await _digestSource(file, check)
+            : null;
+        check();
         final thumb = reliable && file.mime.startsWith('video/') && path != null
             ? await boundedVideoThumbnail(File(path))
             : null;
@@ -247,6 +262,33 @@ extension AttachmentBatch on FileApi {
         _throwIfError(offered);
         final id = offered['file_id'] as String;
         keys.add(id);
+        if (native is NativeGrchatConnection &&
+            fingerprint != null &&
+            path != null &&
+            offered['chunk_size'] == _chunkSize) {
+          await _nativeBlocks(
+            generation: generation,
+            size: file.length,
+            cancellation: null,
+            checkBatch: check,
+            onProgress: (done) =>
+                onProgress?.call((sent + done * file.length) / total),
+            open: () => native.openFileTransfer(
+              generation: generation,
+              token: _session.token,
+              fileId: id,
+              size: file.length,
+              start: (client, scope) => client.startAttachment(
+                scope: scope,
+                path: path,
+                sha256: fingerprint,
+              ),
+            ),
+          );
+          sent += file.length;
+          digests.add(fingerprint);
+          continue;
+        }
         var index = 0, received = 0;
         Stream<List<int>> send() async* {
           final buffer = Uint8List(_chunkSize);

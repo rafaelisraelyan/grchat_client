@@ -9,6 +9,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:openmls/openmls.dart';
 import 'package:path_provider/path_provider.dart';
 
+import '../native_core/research_library.dart';
 import '../transport/client_request_id.dart';
 import 'device_directory.dart';
 
@@ -36,7 +37,7 @@ final class DeviceDirectoryStore {
     if (!Platform.isWindows || serverId.isEmpty || accountId.isEmpty) {
       throw UnsupportedError('Windows device vault required');
     }
-    await Openmls.init();
+    await ensureResearchLibrary();
     final app = testDirectory ?? await getApplicationSupportDirectory();
     final root = await Directory('${app.path}/mls1').create(recursive: true);
     final scope = sha256.convert(

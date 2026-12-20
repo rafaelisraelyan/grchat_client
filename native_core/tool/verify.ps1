@@ -5,6 +5,10 @@ param(
   [string]$Fixture,
   [switch]$Offline,
   [switch]$Regenerate,
+  [switch]$CheckLibraries,
+  [switch]$HandshakeProbe,
+  [switch]$HistoryProbe,
+  [switch]$ReconnectProbe,
   [switch]$Bench
 )
 $ErrorActionPreference = 'Stop'
@@ -17,6 +21,8 @@ $target = if ($env:CARGO_TARGET_DIR) {
   Join-Path $workspace 'target'
 }
 if ($Fixture) { $Fixture = (Resolve-Path -LiteralPath $Fixture).Path }
+if ($HistoryProbe -and !$Fixture) { throw 'HistoryProbe requires an isolated TLS fixture' }
+if ($ReconnectProbe -and !$Fixture) { throw 'ReconnectProbe requires an isolated TLS fixture' }
 
 function Invoke-VerifiedTool([string]$Tool, [string[]]$Arguments) {
   & $Tool @Arguments
@@ -43,6 +49,8 @@ try {
   }
   if ($Fixture) {
     Invoke-VerifiedTool cargo @('build','--locked','-p','grchat-bridge','--features','fixture-ca')
+  } elseif ($CheckLibraries -or $HandshakeProbe) {
+    Invoke-VerifiedTool cargo @('build','--locked','-p','grchat-bridge')
   }
 } finally {
   $env:CARGO_NET_OFFLINE = $previousOffline
@@ -53,6 +61,34 @@ Push-Location -LiteralPath $root
 try {
   Invoke-VerifiedTool dart.bat @('analyze','--fatal-infos','lib','test','native_core/test')
   Invoke-VerifiedTool flutter.bat @('test','--no-pub','test/native_core','test/media_file_api_test.dart')
+  if ($CheckLibraries -or $HandshakeProbe -or $Fixture) {
+    $dll = (Resolve-Path -LiteralPath (Join-Path $target 'debug\grchat_bridge.dll')).Path
+  }
+  if ($CheckLibraries) {
+    foreach ($first in @('false','true')) {
+      Invoke-VerifiedTool flutter.bat @(
+        'test','--no-pub','-r','expanded',
+        '--dart-define=GRCHAT_NATIVE_CORE=true',
+        "--dart-define=GRCHAT_NATIVE_TEST_DLL=$dll",
+        "--dart-define=GRCHAT_RESEARCH_FIRST=$first",
+        'native_core/test/library_pair_test.dart')
+    }
+    Invoke-VerifiedTool flutter.bat @(
+      'test','--no-pub','-r','expanded',
+      '--dart-define=GRCHAT_NATIVE_CORE=true',
+      "--dart-define=GRCHAT_NATIVE_TEST_DLL=$dll",
+      'native_core/test/ffi_lifecycle_test.dart')
+  }
+  if ($HandshakeProbe) {
+    foreach ($native in @('false','true')) {
+      Invoke-VerifiedTool flutter.bat @(
+        'test','--no-pub','-r','expanded',
+        '--dart-define=GRCHAT_REQUIRE_SIGNED=true',
+        "--dart-define=GRCHAT_NATIVE_TEST_DLL=$dll",
+        "--dart-define=GRCHAT_NATIVE_CORE=$native",
+        'native_core/test/handshake_probe_test.dart')
+    }
+  }
   if ($Fixture) {
     $f = Get-Content -Raw -LiteralPath $Fixture | ConvertFrom-Json
     $base = Split-Path -Parent $Fixture
@@ -64,10 +100,11 @@ try {
         (Test-Path -LiteralPath (Join-Path $base 'stopped.txt'))) {
       throw 'Invalid or inactive local fixture'
     }
-    $dll = (Resolve-Path -LiteralPath (Join-Path $target 'debug\grchat_bridge.dll')).Path
     Invoke-VerifiedTool flutter.bat @(
       'test','--no-pub','-r','expanded',
       '--dart-define=GRCHAT_NATIVE_CORE=true','--dart-define=GRCHAT_REQUIRE_SIGNED=true',
+      "--dart-define=GRCHAT_HISTORY_PROBE=$($HistoryProbe.IsPresent.ToString().ToLowerInvariant())",
+      "--dart-define=GRCHAT_RECONNECT_PROBE=$($ReconnectProbe.IsPresent.ToString().ToLowerInvariant())",
       "--dart-define=GRCHAT_NATIVE_TEST_DLL=$dll",
       "--dart-define=GRCHAT_SERVER_PUBKEY=$($f.signer)",
       "--dart-define=GRCHAT_DEV_CA=$($f.ca)",

@@ -51,18 +51,21 @@ struct Router<'a> {
 impl Router<'_> {
     fn deliver(&self, recipient: Recipient, result: Result<String, Fault>) -> Result<(), Fault> {
         match recipient {
-            Recipient::Application(ticket) => self.events.try_emit(match result {
-                Ok(line) => Event::Envelope {
-                    generation: self.generation,
-                    ticket: Some(ticket),
-                    line,
+            Recipient::Application(ticket, expected) => self.events.try_emit_reply(
+                match result {
+                    Ok(line) => Event::Envelope {
+                        generation: self.generation,
+                        ticket: Some(ticket),
+                        line,
+                    },
+                    Err(reason) => Event::Rejected {
+                        generation: self.generation,
+                        ticket,
+                        reason,
+                    },
                 },
-                Err(reason) => Event::Rejected {
-                    generation: self.generation,
-                    ticket,
-                    reason,
-                },
-            }),
+                expected,
+            ),
             Recipient::Internal(tx) => {
                 let _ = tx.send(result);
                 Ok(())
@@ -145,7 +148,7 @@ impl Router<'_> {
             Command::Cancel { generation, ticket } => {
                 if generation == self.generation
                     && let Some(id) = self.pending.iter().find_map(|(id, pending)| {
-                        matches!(pending.recipient, Recipient::Application(n) if n == ticket)
+                        matches!(pending.recipient, Recipient::Application(n, _) if n == ticket)
                             .then(|| id.clone())
                     })
                 {

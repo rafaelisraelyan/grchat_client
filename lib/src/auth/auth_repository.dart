@@ -52,13 +52,30 @@ Map<String, dynamic> _ok(Map<String, dynamic> r) {
   return r;
 }
 
-/// Auth API over an open [GrchatConnection]. Stateless besides [session].
+/// Sole owner of credentials and session lifetime for both transports.
 class AuthRepository {
   AuthRepository(this._conn);
   final GrchatConnection _conn;
-  Session? session;
+  Session? _session;
+  int _revision = 0;
+  int? _signingIn;
+  ({int revision, int generation, Future<bool> result})? _probe;
   String? _savedLogin;
   String? _savedPassword;
+
+  Session? get session => _session;
+
+  set session(Session? value) {
+    _revision++;
+    _session = value;
+    _savedLogin = null;
+    _savedPassword = null;
+    _probe = null;
+    _signingIn = null;
+  }
+
+  bool _active(int revision, int generation) =>
+      revision == _revision && generation == _conn.socketGeneration;
 
   Stream<String> get accountEvents => _conn.pushes
       .map((event) => event['type'])
@@ -166,51 +183,120 @@ class AuthRepository {
     required String login,
     required String password,
   }) async {
-    final r = _ok(
-      await _conn.request(
-        'login',
-        fields: {'login': login, 'password': password},
-      ),
+    final revision = ++_revision;
+    _signingIn = revision;
+    try {
+      return await _authenticate(
+        login,
+        password,
+        revision,
+        _conn.socketGeneration,
+      );
+    } finally {
+      if (_signingIn == revision) _signingIn = null;
+    }
+  }
+
+  Future<Session> _authenticate(
+    String login,
+    String password,
+    int revision,
+    int generation, {
+    String? expectedUser,
+  }) async {
+    final reply = await _conn.request(
+      'login',
+      fields: {'login': login, 'password': password},
     );
-    session = Session(
-      userId: r['user_id'] as String,
-      nick: r['nick'] as String,
-      token: r['session_token'] as String,
-      sessionId: r['account_v'] == 1 ? r['session_id'] as String? : null,
+    if (!_active(revision, generation)) throw GrchatException('BAD_RESPONSE');
+    final r = _ok(reply);
+    final userId = r['user_id'];
+    final nick = r['nick'];
+    final token = r['session_token'];
+    if (r['type'] != 'login_ok' ||
+        userId is! String ||
+        userId.isEmpty ||
+        nick is! String ||
+        nick.isEmpty ||
+        token is! String ||
+        token.isEmpty) {
+      throw GrchatException('BAD_RESPONSE');
+    }
+    if (expectedUser != null && userId != expectedUser) {
+      // An old nickname may have been reassigned. Reconnect cannot silently
+      // change the active account or continue retrying those credentials.
+      forget();
+      throw GrchatException('BAD_RESPONSE');
+    }
+    final id = r['session_id'];
+    final legacy = !r.containsKey('account_v') && !r.containsKey('session_id');
+    if (!legacy && (r['account_v'] != 1 || id is! String || id.isEmpty)) {
+      // Missing revocation metadata cannot turn a modern session into a
+      // legacy session that keeps the password around for silent sign-in.
+      throw GrchatException('BAD_RESPONSE');
+    }
+    final next = Session(
+      userId: userId,
+      nick: nick,
+      token: token,
+      sessionId: legacy ? null : id as String,
       profileV2: r['account_profile_v'] == 2,
     );
+    session = next;
     // Kept in memory only (never disk): lets reconnects re-auth silently.
     // A server supporting remote revocation must never silently sign a
     // revoked device back in with credentials from memory.
-    _savedLogin = session!.sessionId == null ? login : null;
-    _savedPassword = session!.sessionId == null ? password : null;
-    return session!;
+    _savedLogin = next.sessionId == null ? login : null;
+    _savedPassword = next.sessionId == null ? password : null;
+    return next;
   }
 
   /// True if the current session still works; re-logins with saved
   /// credentials when the server dropped it (e.g. server restart).
   /// Probes with a real authed call — unknown types bypass auth checks.
-  Future<bool> ensureSession() async {
+  Future<bool> ensureSession() {
     final s = session;
-    if (s == null) return false;
+    if (s == null || _signingIn != null) return Future.value(false);
+    final revision = _revision;
+    final generation = _conn.socketGeneration;
+    final current = _probe;
+    if (current != null &&
+        current.revision == revision &&
+        current.generation == generation) {
+      return current.result;
+    }
+    final result = _ensure(s, revision, generation);
+    _probe = (revision: revision, generation: generation, result: result);
+    return result.whenComplete(() {
+      if (identical(_probe?.result, result)) _probe = null;
+    });
+  }
+
+  Future<bool> _ensure(Session s, int revision, int generation) async {
     try {
       final r = await _conn.request(
         'list_my_communities',
         fields: {'session_token': s.token},
       );
+      if (!_active(revision, generation)) return false;
       if (r['type'] != 'error') return true;
       if (r['code']?.toString() != 'NOT_AUTHENTICATED') return true;
     } catch (_) {
       return false;
     }
-    if (!identical(s, session)) return session != null;
     if (s.sessionId != null) {
       forget();
       return false;
     }
     if (_savedLogin == null || _savedPassword == null) return false;
     try {
-      await login(login: _savedLogin!, password: _savedPassword!);
+      await _authenticate(
+        _savedLogin!,
+        _savedPassword!,
+        revision,
+        generation,
+        expectedUser: s.userId,
+      );
       return true;
     } catch (_) {
       return false;
@@ -223,10 +309,12 @@ class AuthRepository {
   ]) async {
     final s = session;
     if (s?.sessionId == null) throw GrchatException('NOT_AUTHENTICATED');
+    final revision = _revision;
+    final generation = _conn.socketGeneration;
     final response = _ok(
       await _conn.request(type, fields: {...fields, 'session_token': s!.token}),
     );
-    if (!identical(s, session) || response['type'] != '${type}_ok') {
+    if (!_active(revision, generation) || response['type'] != '${type}_ok') {
       throw GrchatException('BAD_RESPONSE');
     }
     return response;
@@ -234,19 +322,18 @@ class AuthRepository {
 
   Future<void> logout() async {
     final s = session;
+    final revision = ++_revision;
     try {
       if (s?.sessionId != null) {
         await accountRequest('session_revoke', {'session_id': s!.sessionId});
       }
     } finally {
-      if (identical(s, session)) forget();
+      if (_revision == revision) forget();
     }
   }
 
   void forget() {
     session = null;
-    _savedLogin = null;
-    _savedPassword = null;
   }
 
   Future<void> forgot({

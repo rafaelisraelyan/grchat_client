@@ -14,6 +14,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../auth/auth_repository.dart';
 import '../chat/file_api.dart' show MediaTransferCancellation;
+import '../native_core/research_library.dart';
 import '../transport/client_request_id.dart';
 import 'secure_media.dart';
 
@@ -147,7 +148,6 @@ class SecureDm {
   int get unread => readable ? _data['unread'] as int? ?? 0 : 0;
   int get readThrough => _data['read_through'] as int? ?? 0;
   String? _serverDevice;
-  static Future<void>? _runtime;
 
   SecurePhase get phase => _phase;
   bool _supportsRetirement = false;
@@ -192,7 +192,7 @@ class SecureDm {
   }) async {
     if (!Platform.isWindows) throw UnsupportedError('MLS');
     _require([serverId, accountId, dmId].every((v) => v.trim().isNotEmpty));
-    if (exchangeEnabled) await (_runtime ??= Openmls.init());
+    if (exchangeEnabled) await ensureResearchLibrary();
     final vault = await _Vault.open(
       testDirectory ?? await getApplicationSupportDirectory(),
       [serverId, accountId, dmId],

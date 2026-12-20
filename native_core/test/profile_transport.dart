@@ -6,13 +6,10 @@ import 'dart:math';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
-    show ExternalLibrary;
 import 'package:grchat_client/src/auth/auth_repository.dart';
 import 'package:grchat_client/src/chat/file_api.dart';
 import 'package:grchat_client/src/chat/models.dart';
 import 'package:grchat_client/src/native_core/generated/api.dart';
-import 'package:grchat_client/src/native_core/generated/frb_generated.dart';
 import 'package:grchat_client/src/native_core/native_connection.dart';
 import 'package:grchat_client/src/transport/grchat_connection.dart';
 import 'package:grchat_client/src/transport/server_sign.dart';
@@ -170,10 +167,7 @@ class TransportProfile {
     );
     final GrchatConnection client;
     if (mode == 'rust') {
-      final path = File(Platform.resolvedExecutable).parent.uri
-          .resolve('grchat_bridge.dll')
-          .toFilePath();
-      await GrchatNative.init(externalLibrary: ExternalLibrary.open(path));
+      await ensureCoreLibrary();
       // The profile runner has its own loopback-only connection factory.
       // No dev CA or path override is enabled in the normal profile app.
       // ignore: invalid_use_of_visible_for_testing_member

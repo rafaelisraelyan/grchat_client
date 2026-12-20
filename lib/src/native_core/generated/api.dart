@@ -28,6 +28,12 @@ Future<Transport> openTransport({
 
 String operationId() => GrchatNative.instance.api.crateApiOperationId();
 
+// Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<NativeHistoryPlan>>
+abstract class NativeHistoryPlan implements RustOpaqueInterface {
+  /// Only called for split pages. No network or blocking lock here.
+  HistoryStep? advance({List<String>? ids});
+}
+
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<NativeTransfer>>
 abstract class NativeTransfer implements RustOpaqueInterface {
   Future<TransferBatch> advance();
@@ -47,6 +53,18 @@ abstract class Transport implements RustOpaqueInterface {
   int liveGeneration();
 
   Future<List<TransportEvent>> nextBatch();
+
+  NativeHistoryPlan splitHistory({
+    required int generation,
+    required int limit,
+    String? beforeId,
+  });
+
+  Future<NativeTransfer> startAttachment({
+    required TransferScope scope,
+    required String path,
+    required String sha256,
+  });
 
   Future<NativeTransfer> startDownload({
     required TransferScope scope,
@@ -72,7 +90,50 @@ abstract class Transport implements RustOpaqueInterface {
     String? reqId,
     required String fields,
   });
+
+  int submitHistory({
+    required int generation,
+    required String token,
+    required NativeTarget target,
+    required String targetId,
+    required int limit,
+    String? beforeId,
+  });
+
+  int submitListing({
+    required int generation,
+    required String token,
+    required NativeListing listing,
+  });
+
+  int submitLogin({
+    required int generation,
+    required String login,
+    required String password,
+  });
 }
+
+class HistoryStep {
+  final int limit;
+  final String? beforeId;
+
+  const HistoryStep({required this.limit, this.beforeId});
+
+  @override
+  int get hashCode => limit.hashCode ^ beforeId.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is HistoryStep &&
+          runtimeType == other.runtimeType &&
+          limit == other.limit &&
+          beforeId == other.beforeId;
+}
+
+enum NativeListing { communities, dialogs }
+
+enum NativeTarget { channel, dialog }
 
 class TransferBatch {
   final int completed;

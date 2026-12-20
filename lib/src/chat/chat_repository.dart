@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import '../auth/auth_repository.dart';
+import '../native_core/native_connection.dart';
 import '../search/search_results.dart';
 import '../transport/grchat_connection.dart';
 import 'models.dart';
@@ -32,7 +33,11 @@ class ChatRepository {
   }
 
   Future<List<DmThread>> dmList() async {
+    final generation = _conn.socketGeneration;
     final r = await _conn.request('dm_list', fields: _auth);
+    if (_conn.socketGeneration != generation) {
+      throw StateError('connection changed during dialog refresh');
+    }
     _throwIfError(r);
     final threads = ((r['dms'] as List?) ?? const []).map((d) {
       final j = d as Map<String, dynamic>;
@@ -99,6 +104,22 @@ class ChatRepository {
     int limit,
     String? beforeId,
   ) {
+    List<Message> decode(Map<String, dynamic> r) {
+      _throwIfError(r);
+      return ((r['messages'] as List?) ?? const [])
+          .map((m) => Message.fromJson(m as Map<String, dynamic>))
+          .toList();
+    }
+
+    if (_conn case final NativeGrchatConnection native) {
+      return native.readHistory<Message>(
+        fields: {..._auth, ...scope},
+        limit: limit.clamp(1, 100),
+        beforeId: beforeId,
+        decode: decode,
+        messageId: (message) => message.id,
+      );
+    }
     final generation = _conn.socketGeneration;
     Future<List<Message>> read(int size, String? cursor, int depth) async {
       if (_conn.socketGeneration != generation) {
@@ -123,10 +144,7 @@ class ChatRepository {
         final older = await read(size - half, newer.first.id, depth + 1);
         return [...older, ...newer];
       }
-      _throwIfError(r);
-      return ((r['messages'] as List?) ?? const [])
-          .map((m) => Message.fromJson(m as Map<String, dynamic>))
-          .toList();
+      return decode(r);
     }
 
     return read(limit.clamp(1, 100), beforeId, 0);

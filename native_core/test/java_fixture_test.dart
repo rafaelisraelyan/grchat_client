@@ -1,5 +1,6 @@
 // Deliberately separate from the hermetic Flutter test suite.
 // The fixture is mandatory here. No server, CA or bridge means a failed run.
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -7,14 +8,22 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:grchat_client/src/auth/auth_repository.dart';
+import 'package:grchat_client/src/chat/chat_repository.dart';
 import 'package:grchat_client/src/chat/file_api.dart';
 import 'package:grchat_client/src/chat/models.dart';
 import 'package:grchat_client/src/native_core/generated/api.dart';
 import 'package:grchat_client/src/native_core/native_connection.dart';
 import 'package:grchat_client/src/transport/grchat_connection.dart';
 import 'package:grchat_client/src/transport/server_sign.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
-import '../../test/stage2b_live_test.dart' show Proxy, mailCode;
+import '../../test/native_core/fixture_preferences.dart';
+import '../../test/stage2b_live_test.dart' show mailCode;
+import 'windows_metrics.dart';
+
+part 'attachment_cases.dart';
+part 'history_probe.dart';
+part 'reconnect_probe.dart';
 
 const port = int.fromEnvironment('GRCHAT_STAGE2B_PORT');
 const testId = String.fromEnvironment('GRCHAT_FIXTURE_SHA');
@@ -180,19 +189,38 @@ void main() {
     expect(Platform.isWindows, isTrue);
   });
 
+  if (const bool.fromEnvironment('GRCHAT_HISTORY_PROBE')) {
+    test(
+      'signed history pages and lost confirmations across reconnect',
+      _historyProbe,
+      timeout: const Timeout(Duration(minutes: 5)),
+    );
+  }
+
+  if (const bool.fromEnvironment('GRCHAT_RECONNECT_PROBE')) {
+    test(
+      'signed reconnect retires pending reads and recovers the same session',
+      _reconnectProbe,
+      timeout: const Timeout(Duration(minutes: 5)),
+    );
+  }
+
   test(
     'FFI and reference transport exchange signed requests and pushes with Java',
     () async {
       final native = applicationConnection();
       final reference = _reference();
-      final proxy = await Proxy.start(port);
+      resetFixturePreferences();
+      final proxy = await _TlsGate.start(port);
+      final referenceProxy = await _TlsGate.start(port);
       addTearDown(proxy.close);
+      addTearDown(referenceProxy.close);
       addTearDown(reference.dispose);
       addTearDown(native.dispose);
       expect(native, isA<NativeGrchatConnection>());
       await Future.wait([
         native.connect('127.0.0.1', proxy.port),
-        reference.connect('127.0.0.1', port),
+        reference.connect('127.0.0.1', referenceProxy.port),
       ]);
       final run = operationId().substring(0, 8);
       final sender = await _login(native, 'u$run');
@@ -255,6 +283,16 @@ void main() {
       });
       expect(older['messages'], hasLength(1));
       expect(older['messages'][0]['message_id'], isNot(messageId));
+      final chats = ChatRepository(native, sender);
+      final dialogs = await chats.dmList();
+      final thread = dialogs.singleWhere((thread) => thread.id == dm);
+      expect(thread.lastMessageId, messageId);
+      expect(
+        thread.members.any((member) => member.userId == peer.userId),
+        isTrue,
+      );
+      final page = await chats.historyDm(dm, limit: 1, beforeId: messageId);
+      expect(page.single.id, older['messages'][0]['message_id']);
 
       final sample = Uint8List.fromList(List.generate(270419, (i) => i % 251));
       final files = FileApi(native, sender, transfers: () => true);
@@ -279,6 +317,15 @@ void main() {
         );
       }
       await _resumeMedia(native, sender, dm, files);
+      await _exerciseAttachments(
+        reference,
+        peer,
+        referenceProxy,
+        native,
+        sender,
+        dm,
+      );
+      await _exerciseAttachments(native, sender, proxy, reference, peer, dm);
       expect(sender.sessionId, isNotNull);
       await _call(native, sender, 'session_revoke', {
         'session_id': sender.sessionId,
@@ -291,7 +338,7 @@ void main() {
         throwsA(isA<NotConnectedException>()),
       );
     },
-    timeout: const Timeout(Duration(seconds: 120)),
+    timeout: const Timeout(Duration(seconds: 180)),
   );
 
   test(
@@ -327,6 +374,17 @@ void main() {
         }
         final generation = transport.liveGeneration();
         expect(generation, 1);
+        final plan = transport.splitHistory(generation: generation, limit: 5);
+        try {
+          expect(plan.advance()!.limit, 2);
+          final older = plan.advance(ids: ['4', '5'])!;
+          expect(older.limit, 3);
+          expect(older.beforeId, '4');
+          expect(plan.advance(ids: ['1', '2', '3']), isNull);
+          expect(() => plan.advance(), throwsA(TransportFault.invalid));
+        } finally {
+          plan.dispose();
+        }
         expect(
           () => transport.submit(
             generation: generation,
@@ -345,9 +403,19 @@ void main() {
         expect(rejection.ticket, ticket);
         expect(rejection.kind, TransportKind.rejected);
         expect(rejection.fault, TransportFault.invalid);
-        final poll = transport.nextBatch();
-        await Future.wait([transport.close(), transport.close()]);
-        expect(await poll, isEmpty);
+        final stale = transport.splitHistory(generation: generation, limit: 3);
+        try {
+          expect(stale.advance()!.limit, 1);
+          final poll = transport.nextBatch();
+          await Future.wait([transport.close(), transport.close()]);
+          expect(await poll, isEmpty);
+          expect(
+            () => stale.advance(ids: ['old']),
+            throwsA(TransportFault.offline),
+          );
+        } finally {
+          stale.dispose();
+        }
         expect(transport.liveGeneration(), 0);
         expect(
           () => transport.submit(

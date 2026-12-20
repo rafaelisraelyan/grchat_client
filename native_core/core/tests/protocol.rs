@@ -117,6 +117,100 @@ fn operation_id_contract() {
     }
 }
 
+#[test]
+fn read_buffer_boundary_preserves_a_payload_cr_and_rejects_an_extra_byte() {
+    let packet = [b'p'; 8192];
+    for suffix in [b"\r\n".as_slice(), b"x\nnext\n"] {
+        let mut lines = Lines::default();
+        let mut remaining = MAX_RESPONSE - 1;
+        while remaining != 0 {
+            let count = remaining.min(packet.len());
+            lines
+                .feed(&packet[..count], |_| panic!("incomplete frame"))
+                .unwrap();
+            remaining -= count;
+        }
+        lines.feed(b"\r", |_| panic!("pending payload CR")).unwrap();
+        let mut accepted = 0;
+        let result = lines.feed(suffix, |line| {
+            accepted += 1;
+            assert_eq!(line.len(), MAX_RESPONSE);
+            assert_eq!(line.last(), Some(&b'\r'));
+            Ok(())
+        });
+        if suffix[0] == b'\r' {
+            assert_eq!(result, Ok(()));
+            assert_eq!(accepted, 1);
+            assert!(!lines.incomplete());
+        } else {
+            assert_eq!(result, Err(Fault::Oversized));
+            assert_eq!(accepted, 0);
+        }
+    }
+}
+
+#[test]
+fn cancellation_stops_this_packet_and_a_new_stream_starts_clean() {
+    let mut frames = Lines::default();
+    frames.feed(b"par", |_| panic!("partial frame")).unwrap();
+    let mut seen = Vec::new();
+    let result = frames.feed(b"tial\nretired\n", |line| {
+        seen.push(line.to_vec());
+        Err(Fault::Cancelled)
+    });
+    assert_eq!(result, Err(Fault::Cancelled));
+    // A transport error retires the decoder together with its socket.
+    Lines::default()
+        .feed(b"new\n", |line| {
+            seen.push(line.to_vec());
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(seen, [b"partial".to_vec(), b"new".to_vec()]);
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: 1024,
+        rng_seed: proptest::test_runner::RngSeed::Fixed(324),
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    })]
+    #[test]
+    fn mixed_jsonl_chunk_boundaries(
+        rows in 1usize..20,
+        repeats in 0usize..90,
+        widths in proptest::collection::vec(1usize..8193, 1..16),
+    ) {
+        let mut packet = Vec::new();
+        let mut expected = Vec::new();
+        for i in 0..rows {
+            let item = serde_json::json!({
+                "type": "sample", "index": i, "text": "Я\n\"\\\r🦀".repeat(repeats)
+            });
+            let encoded = serde_json::to_vec(&item).unwrap();
+            packet.extend_from_slice(&encoded);
+            packet.extend_from_slice(if i % 2 == 0 { b"\r\n" } else { b"\n\n" });
+            expected.push(encoded);
+        }
+        // Force a split in the header, then vary each subsequent read size.
+        let mut lines = Lines::default();
+        let mut accepted = Vec::new();
+        let mut offset = 0;
+        for size in std::iter::once(1).chain(widths.into_iter().cycle()) {
+            let end = packet.len().min(offset + size);
+            lines.feed(&packet[offset..end], |line| {
+                accepted.push(line.to_vec());
+                Ok(())
+            }).unwrap();
+            offset = end;
+            if offset == packet.len() { break }
+        }
+        prop_assert!(!lines.incomplete());
+        prop_assert_eq!(accepted, expected);
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 4000, failure_persistence: None, ..ProptestConfig::default() })]
     #[test]

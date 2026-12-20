@@ -6,6 +6,7 @@ mod endpoint;
 pub mod files;
 pub mod protocol;
 mod socket;
+pub mod sync;
 
 pub use client::{Client, Event, Request};
 pub use endpoint::Endpoint;

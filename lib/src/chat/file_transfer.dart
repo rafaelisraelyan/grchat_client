@@ -183,11 +183,13 @@ extension AddressedDownloads on FileApi {
     required int size,
     required MediaTransferCancellation? cancellation,
     bool writesFile = false,
+    void Function()? checkBatch,
     FutureOr<void> Function(Uint8List)? consume,
     void Function(double)? onProgress,
   }) async {
     void check() {
       cancellation?._check();
+      checkBatch?.call();
       if (generation == 0 || generation != _conn.socketGeneration) {
         throw const MediaTransferCancelled();
       }
@@ -199,6 +201,7 @@ extension AddressedDownloads on FileApi {
       try {
         check();
         cancellation?._listeners.add(cursor.cancel);
+        var completed = 0;
         while (true) {
           final batch = await cursor.advance();
           // A completed disk download already passed Rust's final checks and
@@ -217,6 +220,15 @@ extension AddressedDownloads on FileApi {
           }
           check();
           if (batch.serverError case final code?) throw GrchatException(code);
+          if (batch.completed <= completed ||
+              batch.completed > size ||
+              batch.done != (batch.completed == size) ||
+              (writesFile || consume == null
+                  ? batch.data.isNotEmpty
+                  : batch.data.length != batch.completed - completed)) {
+            throw GrchatException('INCOMPLETE_TRANSFER');
+          }
+          completed = batch.completed;
           if (batch.data.isNotEmpty) await consume!(batch.data);
           check();
           onProgress?.call(batch.completed / size);
@@ -238,7 +250,9 @@ extension AddressedDownloads on FileApi {
         throw const MediaTransferCancelled();
       }
       if (fault == TransportFault.fileChanged) {
-        throw GrchatException('MEDIA_FILE_CHANGED');
+        throw GrchatException(
+          checkBatch == null ? 'MEDIA_FILE_CHANGED' : 'BAD_DIGEST',
+        );
       }
       if (fault == TransportFault.integrity) {
         throw GrchatException('MEDIA_HASH_MISMATCH');

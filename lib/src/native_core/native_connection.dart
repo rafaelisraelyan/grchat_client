@@ -11,6 +11,7 @@ import '../transport/request_budget.dart';
 import '../transport/server_sign.dart';
 import 'generated/api.dart';
 import 'generated/frb_generated.dart';
+import 'windows_library.dart';
 
 /// Selected once before a connection exists. A failed operation is never
 /// retried by switching implementations.
@@ -26,26 +27,19 @@ _Reply _decode(String line) => jsonDecode(line) as _Reply;
 
 Future<void>? _library;
 
-Future<void> _ensureLibrary() => _library ??= _loadLibrary();
+Future<void> ensureCoreLibrary() => _library ??= _loadLibrary();
 
 Future<void> _loadLibrary() async {
   if (!Platform.isWindows || kReleaseMode) {
     throw UnsupportedError('GRChat Core is not qualified for this build');
   }
-  // Load only from the application folder. Flutter tests run in flutter_tester,
-  // so their debug build may also pin the absolute DLL path at compile time.
-  const test = String.fromEnvironment('GRCHAT_NATIVE_TEST_DLL');
-  final path = kDebugMode && test.isNotEmpty
-      ? test
-      : File(Platform.resolvedExecutable).parent.uri
-            .resolve('grchat_bridge.dll')
-            .toFilePath();
-  if (!File(path).isAbsolute) throw StateError('Expected absolute DLL path');
-  await GrchatNative.init(externalLibrary: ExternalLibrary.open(path));
+  await WindowsLibrary.core.initialize(
+    (path) => GrchatNative.init(externalLibrary: ExternalLibrary.open(path)),
+  );
 }
 
 Future<Transport> _open(String host, int port, int limit) async {
-  await _ensureLibrary();
+  await ensureCoreLibrary();
   const caPath = String.fromEnvironment('GRCHAT_DEV_CA');
   Uint8List? ca;
   if (shouldTrustDevCa(isDebug: kDebugMode, caPath: caPath)) {
@@ -311,15 +305,133 @@ final class NativeGrchatConnection extends GrchatConnection {
       return Future.error(_failure(TransportFault.offline));
     }
     try {
-      final ticket = client.submit(
-        generation: _wire,
-        verb: type,
-        reqId: reqId,
-        fields: jsonEncode(fields),
-      );
+      final ticket = _submit(client, type, fields, reqId);
       return (_pending[ticket] = Completer<_Reply>()).future;
     } on TransportFault catch (error) {
       return Future.error(_failure(error));
+    }
+  }
+
+  // Select a typed command only after RequestBudget has admitted it. A
+  // caller-supplied identity or extension field must survive unchanged.
+  int _submit(Transport client, String type, _Reply fields, String? reqId) {
+    if (reqId == null) {
+      switch ((type, fields)) {
+        case ('login', {'login': String login, 'password': String password})
+            when fields.length == 2:
+          return client.submitLogin(
+            generation: _wire,
+            login: login,
+            password: password,
+          );
+        case (
+              'dm_list' || 'list_my_communities',
+              {'session_token': String token},
+            )
+            when fields.length == 1:
+          return client.submitListing(
+            generation: _wire,
+            token: token,
+            listing: type == 'dm_list'
+                ? NativeListing.dialogs
+                : NativeListing.communities,
+          );
+        case ('history', {'session_token': String token, 'limit': int limit})
+            when limit >= 1 && limit <= 100:
+          final dm = fields['dm_id'];
+          final channel = fields['channel_id'];
+          final before = fields['before_id'];
+          if ((dm is String) != (channel is String) &&
+              (before == null || before is String) &&
+              fields.length == (before == null ? 3 : 4)) {
+            return client.submitHistory(
+              generation: _wire,
+              token: token,
+              target: dm is String ? NativeTarget.dialog : NativeTarget.channel,
+              targetId: dm is String ? dm : channel as String,
+              limit: limit,
+              beforeId: before as String?,
+            );
+          }
+      }
+    }
+    return client.submit(
+      generation: _wire,
+      verb: type,
+      reqId: reqId,
+      fields: jsonEncode(fields),
+    );
+  }
+
+  /// Unsplit pages take one normal roundtrip. On a confirmed frame limit,
+  /// Rust chooses subsequent cursors. Every physical page still goes through
+  /// the socket's read budget and the same ordered verifier.
+  Future<List<T>> readHistory<T>({
+    required Map<String, String> fields,
+    required int limit,
+    String? beforeId,
+    required List<T> Function(Map<String, dynamic>) decode,
+    required String Function(T) messageId,
+  }) async {
+    final client = _client;
+    final generation = socketGeneration;
+    if (client == null || generation == 0) {
+      throw _failure(TransportFault.offline);
+    }
+    void check() {
+      if (generation != socketGeneration) {
+        throw StateError('connection changed during history pagination');
+      }
+    }
+
+    NativeHistoryPlan? plan;
+    var size = limit;
+    var cursor = beforeId;
+    final pages = <List<T>>[];
+    try {
+      while (true) {
+        check();
+        final response = await request(
+          'history',
+          fields: {...fields, 'limit': size, 'before_id': ?cursor},
+        );
+        check();
+        final oversized =
+            response['type'] == 'error' &&
+            response['code'] == 'FRAME_TOO_LARGE';
+        List<String>? ids;
+        if (oversized) {
+          plan ??= client.splitHistory(
+            generation: _wire,
+            limit: limit,
+            beforeId: beforeId,
+          );
+        } else {
+          final page = decode(response);
+          if (plan == null) return page;
+          pages.add(page);
+          ids = page.map(messageId).toList(growable: false);
+        }
+        final HistoryStep? step;
+        try {
+          step = plan.advance(ids: ids);
+        } on TransportFault catch (error) {
+          // Preserve the server's original error once the split limit is hit.
+          if (oversized && error == TransportFault.oversized) {
+            return decode(response);
+          }
+          rethrow;
+        }
+        if (step == null) {
+          return [for (final page in pages.reversed) ...page];
+        }
+        size = step.limit;
+        cursor = step.beforeId;
+      }
+    } on TransportFault catch (fault) {
+      throw _failure(fault);
+    } finally {
+      plan?.dispose();
     }
   }
 

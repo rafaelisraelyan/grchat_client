@@ -3,6 +3,7 @@
 use flutter_rust_bridge::frb;
 use grchat_core::{
     files::{Cursor, Scope, TransferError},
+    sync::{HistoryPlan, Listing, SyncRequest, Target},
     Client, Endpoint, Event, Fault, Request,
 };
 use std::sync::Arc;
@@ -64,6 +65,43 @@ pub enum TransportKind {
     Reply,
     Push,
     Rejected,
+}
+
+pub enum NativeListing {
+    Communities,
+    Dialogs,
+}
+
+pub enum NativeTarget {
+    Channel,
+    Dialog,
+}
+
+pub struct HistoryStep {
+    pub limit: u32,
+    pub before_id: Option<String>,
+}
+
+#[frb(opaque)]
+pub struct NativeHistoryPlan {
+    generation: u32,
+    client: Arc<Client>,
+    plan: Mutex<HistoryPlan>,
+}
+
+impl NativeHistoryPlan {
+    /// Only called for split pages. No network or blocking lock here.
+    #[frb(sync)]
+    pub fn advance(&self, ids: Option<Vec<String>>) -> Result<Option<HistoryStep>, TransportFault> {
+        if self.client.generation() != self.generation {
+            return Err(TransportFault::Offline);
+        }
+        let mut plan = self.plan.try_lock().map_err(|_| TransportFault::Busy)?;
+        Ok(plan.advance(ids)?.map(|page| HistoryStep {
+            limit: page.limit,
+            before_id: page.before,
+        }))
+    }
 }
 
 pub struct TransportEvent {
@@ -166,6 +204,67 @@ impl Transport {
     }
 
     #[frb(sync)]
+    pub fn submit_login(
+        &self,
+        generation: u32,
+        login: String,
+        password: String,
+    ) -> Result<u32, TransportFault> {
+        let request = SyncRequest::login(login, password)?;
+        Ok(self.client.submit_sync(generation, request)?)
+    }
+
+    #[frb(sync)]
+    pub fn submit_listing(
+        &self,
+        generation: u32,
+        token: String,
+        listing: NativeListing,
+    ) -> Result<u32, TransportFault> {
+        let listing = match listing {
+            NativeListing::Communities => Listing::Communities,
+            NativeListing::Dialogs => Listing::Dialogs,
+        };
+        let request = SyncRequest::listing(token, listing)?;
+        Ok(self.client.submit_sync(generation, request)?)
+    }
+
+    #[frb(sync)]
+    pub fn submit_history(
+        &self,
+        generation: u32,
+        token: String,
+        target: NativeTarget,
+        target_id: String,
+        limit: u32,
+        before_id: Option<String>,
+    ) -> Result<u32, TransportFault> {
+        let target = match target {
+            NativeTarget::Channel => Target::Channel(target_id),
+            NativeTarget::Dialog => Target::Dialog(target_id),
+        };
+        let request = SyncRequest::history(token, target, limit, before_id)?;
+        Ok(self.client.submit_sync(generation, request)?)
+    }
+
+    #[frb(sync)]
+    pub fn split_history(
+        &self,
+        generation: u32,
+        limit: u32,
+        before_id: Option<String>,
+    ) -> Result<NativeHistoryPlan, TransportFault> {
+        if generation == 0 || self.client.generation() != generation {
+            return Err(TransportFault::Offline);
+        }
+        Ok(NativeHistoryPlan {
+            generation,
+            client: self.client.clone(),
+            plan: Mutex::new(HistoryPlan::start(limit, before_id)?),
+        })
+    }
+
+    #[frb(sync)]
     pub fn cancel(&self, generation: u32, ticket: u32) -> Result<(), TransportFault> {
         Ok(self.client.cancel(generation, ticket)?)
     }
@@ -193,6 +292,17 @@ impl Transport {
     ) -> Result<NativeTransfer, TransportFault> {
         let scope = checked_scope(&self.client, scope)?;
         let cursor = Cursor::upload(scope, path.into(), chunk_size, received, &sha256).await?;
+        Ok(wrap_transfer(self.client.clone(), cursor))
+    }
+
+    pub async fn start_attachment(
+        &self,
+        scope: TransferScope,
+        path: String,
+        sha256: String,
+    ) -> Result<NativeTransfer, TransportFault> {
+        let scope = checked_scope(&self.client, scope)?;
+        let cursor = Cursor::attachment(scope, path.into(), &sha256).await?;
         Ok(wrap_transfer(self.client.clone(), cursor))
     }
 

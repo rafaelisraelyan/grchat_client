@@ -62,6 +62,48 @@ async fn close_interrupts_handshake_and_waiting_poll() {
     assert_eq!(client.generation(), 0);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn repeated_close_or_last_owner_drop_reaps_unfinished_handshakes() {
+    use std::{io::ErrorKind, sync::Arc, time::Duration};
+    use tokio::{io::AsyncReadExt, net::TcpListener, time::timeout};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    timeout(Duration::from_secs(30), async {
+        for cycle in 0..32 {
+            let endpoint = Endpoint::new("127.0.0.1".into(), port, KEY, true, None).unwrap();
+            let client = Arc::new(Client::start(endpoint, 1).unwrap());
+            let observer = Arc::downgrade(&client);
+            let (mut peer, _) = listener.accept().await.unwrap();
+            // This loopback peer never authenticates or returns application data.
+            peer.read_exact(&mut [0u8]).await.unwrap();
+            assert_eq!(client.next_batch().await.len(), 1);
+            if cycle % 2 == 0 {
+                let mut tasks = tokio::task::JoinSet::new();
+                for _ in 0..4 {
+                    let active = Arc::clone(&client);
+                    tasks.spawn(async move { assert!(active.next_batch().await.is_empty()) });
+                }
+                tokio::task::yield_now().await;
+                tokio::join!(client.close(), client.close());
+                while let Some(completed) = tasks.join_next().await {
+                    completed.unwrap();
+                }
+                assert_eq!(client.generation(), 0);
+            }
+            drop(client);
+            assert!(observer.upgrade().is_none());
+            // The peer must observe a real terminal event even when the owner
+            // disappears without waiting for close. Discard handshake bytes.
+            if let Err(error) = tokio::io::copy(&mut peer, &mut tokio::io::sink()).await {
+                assert_eq!(error.kind(), ErrorKind::ConnectionReset);
+            }
+        }
+    })
+    .await
+    .expect("closing or dropping a client must retire its socket");
+}
+
 /// These tests always use a fresh isolated loopback TLS endpoint. Release
 /// builds (including --all-features) cannot opt into this fixture trust.
 #[cfg(all(feature = "fixture-ca", debug_assertions))]
@@ -189,6 +231,43 @@ mod tls {
             assert_eq!(f.client.generation(), 0);
             f.client.close().await;
         }
+    }
+
+    #[tokio::test]
+    async fn checked_replies_retain_wire_order_and_reject_only_the_wrong_ticket() {
+        use grchat_core::sync::{SyncRequest, Target};
+        use serde_json::json;
+        let mut fixture = Fixture::new(32, true, "127.0.0.1").await;
+        let mut peer = fixture.accept(1).await;
+        let history =
+            || SyncRequest::history("fixture".into(), Target::Dialog("d".into()), 2, None).unwrap();
+        let a = fixture.client.submit_sync(1, history()).unwrap();
+        let b = fixture.client.submit_sync(1, history()).unwrap();
+        let first = read(&mut peer).await;
+        let second = read(&mut peer).await;
+        assert_eq!(first["type"], "history");
+        assert_eq!(first["dm_id"], "d");
+        let wrong = json!({"type":"history","req_id":second["req_id"],"messages":[{"message_id":"1","dm_id":"other"}]});
+        let correct = json!({"type":"history","req_id":first["req_id"],"messages":[{"message_id":"2","dm_id":"d","future_extension":42}]});
+        write(&mut peer, &wrong.to_string()).await;
+        write(&mut peer, r#"{"type":"ice","seq":2}"#).await;
+        let correct = correct.to_string();
+        write(&mut peer, &correct).await;
+        assert!(
+            matches!(fixture.event().await, Event::Rejected {generation:1,ticket,reason:Fault::Invalid} if ticket == b)
+        );
+        assert!(matches!(
+            fixture.event().await,
+            Event::Envelope {
+                generation: 1,
+                ticket: None,
+                ..
+            }
+        ));
+        assert!(
+            matches!(fixture.event().await, Event::Envelope {generation:1,ticket:Some(ticket),line} if ticket == a && line == correct)
+        );
+        fixture.client.close().await;
     }
 
     #[tokio::test]

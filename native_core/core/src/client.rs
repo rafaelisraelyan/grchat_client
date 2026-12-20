@@ -13,7 +13,12 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
-use crate::{Endpoint, Fault, protocol::MAX_REQUEST, socket};
+use crate::{
+    Endpoint, Fault,
+    protocol::MAX_REQUEST,
+    socket,
+    sync::{Expected, SyncRequest},
+};
 
 const MAX_COMMANDS: usize = 128;
 const MAX_EVENT_BYTES: usize = 16 * 1024 * 1024;
@@ -76,7 +81,7 @@ pub enum Event {
 }
 
 pub(crate) enum Recipient {
-    Application(u32),
+    Application(u32, Expected),
     Internal(oneshot::Sender<Result<String, Fault>>),
 }
 
@@ -94,6 +99,7 @@ pub(crate) enum Command {
 
 struct Queued {
     event: Event,
+    expected: Expected,
     _bytes: Option<OwnedSemaphorePermit>,
 }
 
@@ -106,6 +112,10 @@ impl Events {
     // Never await space here: blocking the socket actor hides a stalled
     // consumer. Overflow retires the socket and sends a reliable control event.
     pub fn try_emit(&self, event: Event) -> Result<(), Fault> {
+        self.try_emit_reply(event, Expected::Any)
+    }
+
+    pub fn try_emit_reply(&self, event: Event, expected: Expected) -> Result<(), Fault> {
         let bytes = if let Event::Envelope { line, .. } = &event {
             Some(
                 self.bytes
@@ -119,6 +129,7 @@ impl Events {
         self.output
             .try_send(Queued {
                 event,
+                expected,
                 _bytes: bytes,
             })
             .map_err(|_| Fault::Overflow)
@@ -128,6 +139,7 @@ impl Events {
         self.output
             .send(Queued {
                 event,
+                expected: Expected::Any,
                 _bytes: None,
             })
             .await
@@ -202,6 +214,16 @@ impl Client {
     /// Nonblocking admission only. All parsing, framing and I/O happen on
     /// the supervisor. The returned local ticket never leaves the client.
     pub fn submit(&self, generation: u32, request: Request) -> Result<u32, Fault> {
+        self.submit_sync(
+            generation,
+            SyncRequest {
+                request,
+                expected: Expected::Any,
+            },
+        )
+    }
+
+    pub fn submit_sync(&self, generation: u32, command: SyncRequest) -> Result<u32, Fault> {
         let ticket = self
             .tickets
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
@@ -210,8 +232,8 @@ impl Client {
             generation,
             Command::Submit(Submission {
                 generation,
-                request,
-                recipient: Recipient::Application(ticket),
+                request: command.request,
+                recipient: Recipient::Application(ticket, command.expected),
                 deadline: Instant::now() + REQUEST_TIMEOUT,
             }),
         )?;
@@ -268,8 +290,23 @@ impl Client {
             {
                 continue;
             }
-            if let Event::Envelope { line, .. } = &queued.event {
+            if let Event::Envelope {
+                generation,
+                ticket,
+                line,
+            } = &queued.event
+            {
                 size += line.len();
+                if let Some(ticket) = ticket
+                    && let Err(reason) = queued.expected.validate(line)
+                {
+                    events.push(Event::Rejected {
+                        generation: *generation,
+                        ticket: *ticket,
+                        reason,
+                    });
+                    continue;
+                }
             }
             events.push(queued.event);
         }
@@ -316,6 +353,7 @@ async fn supervise(
                     event: Event::Connected {
                         generation: counter,
                     },
+                    expected: Expected::Any,
                     _bytes: None,
                 });
                 let reason = socket::drive(

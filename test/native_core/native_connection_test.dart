@@ -3,13 +3,20 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:grchat_client/src/auth/auth_repository.dart';
+import 'package:grchat_client/src/chat/chat_repository.dart';
 import 'package:grchat_client/src/chat/file_api.dart';
 import 'package:grchat_client/src/chat/models.dart';
 import 'package:grchat_client/src/native_core/generated/api.dart';
 import 'package:grchat_client/src/native_core/native_connection.dart';
 import 'package:grchat_client/src/transport/grchat_connection.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'fixture_preferences.dart';
+
+typedef _Response = Map<String, dynamic>;
 
 final class _Transport implements Transport {
   final input = StreamController<List<TransportEvent>>();
@@ -19,6 +26,9 @@ final class _Transport implements Transport {
   bool disposed = false;
   int live = 0;
   NativeTransfer? download;
+  _Response Function(String, _Response)? respond;
+  Future<NativeTransfer> Function(TransferScope, String, String)? attachment;
+  _SplitPlan? plan;
 
   @override
   int liveGeneration() => live;
@@ -61,6 +71,10 @@ final class _Transport implements Transport {
     expect(disposed, isFalse);
     expect(jsonDecode(fields), isA<Map>());
     calls.add((generation, verb, reqId));
+    if (respond case final answer?) {
+      final response = answer(verb, jsonDecode(fields) as _Response);
+      input.add([_reply(generation, calls.length, jsonEncode(response))]);
+    }
     if (verb == 'file_get' && download != null) {
       input.add([
         _reply(
@@ -81,6 +95,55 @@ final class _Transport implements Transport {
   }
 
   @override
+  int submitLogin({
+    required int generation,
+    required String login,
+    required String password,
+  }) => submit(generation: generation, verb: 'typed-login', fields: '{}');
+
+  @override
+  int submitListing({
+    required int generation,
+    required String token,
+    required NativeListing listing,
+  }) => submit(
+    generation: generation,
+    verb: 'typed-${listing.name}',
+    fields: '{}',
+  );
+
+  @override
+  int submitHistory({
+    required int generation,
+    required String token,
+    required NativeTarget target,
+    required String targetId,
+    required int limit,
+    String? beforeId,
+  }) => submit(
+    generation: generation,
+    verb: 'typed-history',
+    fields: jsonEncode({
+      'scope': target.name,
+      'id': targetId,
+      'limit': limit,
+      'before': ?beforeId,
+    }),
+  );
+
+  @override
+  NativeHistoryPlan splitHistory({
+    required int generation,
+    required int limit,
+    String? beforeId,
+  }) {
+    expect(generation, live);
+    expect(limit, 3);
+    expect(beforeId, '4');
+    return plan = _SplitPlan();
+  }
+
+  @override
   void cancel({required int generation, required int ticket}) {}
 
   @override
@@ -94,6 +157,15 @@ final class _Transport implements Transport {
   }) async => download ?? fail('unexpected download');
 
   @override
+  Future<NativeTransfer> startAttachment({
+    required TransferScope scope,
+    required String path,
+    required String sha256,
+  }) async =>
+      await attachment?.call(scope, path, sha256) ??
+      fail('unexpected attachment');
+
+  @override
   Future<NativeTransfer> startUpload({
     required TransferScope scope,
     required String path,
@@ -101,6 +173,51 @@ final class _Transport implements Transport {
     required int received,
     required String sha256,
   }) async => fail('unexpected upload');
+}
+
+final class _SplitPlan implements NativeHistoryPlan {
+  @override
+  bool isDisposed = false;
+
+  final steps = <List<String>?>[];
+
+  @override
+  HistoryStep? advance({List<String>? ids}) {
+    expect(isDisposed, isFalse);
+    steps.add(ids);
+    return switch (steps.length) {
+      1 => const HistoryStep(limit: 1, beforeId: '4'),
+      2 => HistoryStep(limit: 2, beforeId: ids!.first),
+      3 => null,
+      _ => fail('extra split'),
+    };
+  }
+
+  @override
+  void dispose() => isDisposed = true;
+}
+
+final class _Upload implements NativeTransfer {
+  _Upload(this.advanceBatch);
+  final TransferBatch Function() advanceBatch;
+  @override
+  bool isDisposed = false;
+  bool closed = false;
+
+  @override
+  Future<TransferBatch> advance() async => advanceBatch();
+
+  @override
+  void cancel() {}
+
+  @override
+  Future<void> close() async => closed = true;
+
+  @override
+  void dispose() {
+    expect(closed, isTrue);
+    isDisposed = true;
+  }
 }
 
 final class _CompletedDownload implements NativeTransfer {
@@ -151,6 +268,271 @@ TransportEvent _push(int generation, String text) => TransportEvent(
 );
 
 void main() {
+  for (final native in [false, true]) {
+    test(
+      'batch cancellation, revocation and receipts, native=$native',
+      () async {
+        resetFixturePreferences();
+        final wire = _Transport();
+        final client = NativeGrchatConnection.testing((_, _, _) async => wire);
+        addTearDown(client.dispose);
+        wire.input.add([_online(8)]);
+        await client.connect('fixture', 8443);
+        var reliable = true;
+        final api = FileApi(
+          client,
+          Session(userId: 'id', nick: 'n', token: 'fixture'),
+          recovery: () => reliable,
+        );
+        final path = File('picked.txt').absolute.path;
+        const chunk = 24576;
+        final content = Uint8List(chunk + 1);
+        final alternative = Uint8List.fromList(content)..last = 1;
+        final cursors = <_Upload>[];
+        final commits = <String>[];
+        final aborts = <String>[];
+        var offers = 0;
+        var received = 0;
+        String? failure;
+        var disk = content;
+        wire.respond = (verb, fields) {
+          switch (verb) {
+            case 'file_offer':
+              received = 0;
+              return {
+                'type': 'file_offered',
+                'file_id': 'f${++offers}',
+                'chunk_size': chunk,
+              };
+            case 'file_chunk':
+              expect(native, isFalse);
+              received += base64Decode(fields['data'] as String).length;
+              return {'type': 'file_chunk_ok', 'received_bytes': received};
+            case 'file_commit':
+              commits.add(fields['file_id'] as String);
+              if (failure != null) return {'type': 'error', 'code': failure};
+              return {'type': 'message_sent', 'message_id': 'saved'};
+            case 'file_abort':
+              aborts.add(fields['file_id'] as String);
+              return {'type': 'file_aborted'};
+            default:
+              fail('unexpected command $verb');
+          }
+        };
+        wire.attachment = (scope, source, digest) async {
+          expect(scope.generation, 8);
+          expect(scope.size, content.length);
+          expect(source, path);
+          if (digest != sha256.convert(disk).toString()) {
+            throw TransportFault.fileChanged;
+          }
+          final cursor = _Upload(() {
+            received = received == 0 ? chunk : scope.size;
+            return TransferBatch(
+              completed: received,
+              done: received == scope.size,
+              data: Uint8List(0),
+            );
+          });
+          cursors.add(cursor);
+          return cursor;
+        };
+
+        Future<void> send(
+          Uint8List bytes, {
+          bool interrupt = false,
+          Digest? reviewed,
+        }) {
+          disk = bytes;
+          var active = true;
+          return api.uploadFiles(
+            dmId: 'target',
+            text: 'caption',
+            active: () => active,
+            paths: native ? [path] : null,
+            files: [
+              (
+                name: 'picked.txt',
+                mime: 'text/plain',
+                length: bytes.length,
+                digest: reviewed,
+                open: () => Stream.value(bytes),
+              ),
+            ],
+            onProgress: (done) {
+              if (interrupt && done > 0) active = false;
+            },
+          );
+        }
+
+        Matcher code(String value) => throwsA(
+          isA<GrchatException>().having((e) => e.code, 'code', value),
+        );
+        final preferences = await SharedPreferences.getInstance();
+        await expectLater(
+          send(content, interrupt: true),
+          throwsA(isA<MediaTransferCancelled>()),
+        );
+        expect(received, chunk);
+        expect(aborts, ['f1']);
+        expect(commits, isEmpty);
+        expect(preferences.getKeys(), isEmpty);
+        await expectLater(
+          send(alternative, reviewed: sha256.convert(content)),
+          code('BAD_DIGEST'),
+        );
+        expect(aborts, ['f1', 'f2']);
+        expect(commits, isEmpty);
+        failure = 'NOT_MEMBER';
+        await expectLater(send(content), code('NOT_MEMBER'));
+        expect(aborts.last, 'f3');
+        expect(preferences.getKeys(), isEmpty);
+        failure = 'SERVER_ERROR';
+        await expectLater(send(content), code('BATCH_PENDING'));
+        expect(offers, 4);
+        expect(commits, ['f3', 'f4']);
+        expect(preferences.getKeys(), hasLength(1));
+        failure = null;
+        final before = wire.calls.length;
+        reliable = false;
+        await expectLater(send(content), code('BATCH_PENDING'));
+        expect(wire.calls, hasLength(before));
+        reliable = true;
+        final key = preferences.getKeys().single;
+        final receipt = preferences.getStringList(key)!;
+        await preferences.setStringList(key, ['wrong-id', receipt.last]);
+        await expectLater(send(content), code('BATCH_PENDING'));
+        expect(wire.calls, hasLength(before));
+        await preferences.setStringList(key, receipt);
+        await send(alternative);
+        expect(commits.last, 'f5');
+        expect(preferences.getKeys(), hasLength(1));
+        await send(content);
+        expect(offers, 5);
+        expect(commits, ['f3', 'f4', 'f5', 'f4']);
+        expect(preferences.getKeys(), isEmpty);
+        expect(cursors, hasLength(native ? 4 : 0));
+        expect(cursors.every((c) => c.isDisposed), isTrue);
+      },
+    );
+  }
+
+  test(
+    'typed reads share the socket budget and keep extension fields',
+    () async {
+      final wire = _Transport();
+      addTearDown(() => expect(wire.disposed, isTrue));
+      final client = NativeGrchatConnection.testing((_, _, _) async => wire);
+      addTearDown(client.dispose);
+      wire.input.add([_online(8)]);
+      await client.connect('fixture', 8443);
+      var rateRejected = false;
+      wire.respond = (verb, fields) {
+        switch (verb) {
+          case 'typed-login':
+            return {
+              'type': 'login_ok',
+              'account_v': 1,
+              'session_id': 's',
+              'session_token': 'fixture',
+              'user_id': 'user',
+              'nick': 'name',
+            };
+          case 'typed-communities':
+            return {'type': 'my_communities', 'communities': []};
+          case 'typed-dialogs':
+            if (!rateRejected) {
+              rateRejected = true;
+              return {
+                'type': 'error',
+                'code': 'RATE_LIMITED',
+                'rate_scope': 'connection',
+                'retry_after_ms': 2,
+              };
+            }
+            return {
+              'type': 'dm_list',
+              'dms': [
+                {'dm_id': 'target', 'members': [], 'pinned': true},
+              ],
+            };
+          case 'dm_list':
+            expect(fields['future_extension'], 12);
+            return {'type': 'dm_list', 'dms': []};
+          case 'history':
+            return {'type': 'history', 'messages': []};
+          default:
+            fail('unexpected command $verb');
+        }
+      };
+      final auth = AuthRepository(client);
+      final session = await auth.login(login: 'name', password: 'synthetic');
+      final chats = ChatRepository(client, session);
+      expect(await auth.ensureSession(), isTrue);
+      final reads = await Future.wait([chats.dmList(), chats.dmList()]);
+      expect(reads.map((list) => list.single.id), ['target', 'target']);
+      await client.request(
+        'dm_list',
+        fields: {'session_token': session.token, 'future_extension': 12},
+      );
+      await client.request(
+        'history',
+        reqId: 'original',
+        fields: {'session_token': session.token, 'dm_id': 'target', 'limit': 1},
+      );
+      expect(wire.calls, [
+        (8, 'typed-login', null),
+        (8, 'typed-communities', null),
+        (8, 'typed-dialogs', null),
+        (8, 'typed-dialogs', null),
+        (8, 'dm_list', null),
+        (8, 'history', 'original'),
+      ]);
+    },
+  );
+
+  test(
+    'a split native history keeps all messages in ascending order',
+    () async {
+      final wire = _Transport();
+      final client = NativeGrchatConnection.testing((_, _, _) async => wire);
+      addTearDown(client.dispose);
+      wire.input.add([_online(8)]);
+      await client.connect('fixture', 8443);
+      final queries = <(int, String)>[];
+      wire.respond = (verb, fields) {
+        expect(verb, 'typed-history');
+        expect(fields['scope'], 'dialog');
+        expect(fields['id'], 'dm');
+        queries.add((fields['limit'] as int, fields['before'] as String));
+        if (queries.length == 1) {
+          return {'type': 'error', 'code': 'FRAME_TOO_LARGE'};
+        }
+        return {
+          'type': 'history',
+          'messages': [
+            for (final id in queries.length == 2 ? ['3'] : ['1', '2'])
+              {'message_id': id, 'dm_id': 'dm', 'text': 'message-$id'},
+          ],
+        };
+      };
+      final chats = ChatRepository(
+        client,
+        Session(userId: 'id', nick: 'n', token: 'fixture'),
+      );
+      final page = await chats.historyDm('dm', beforeId: '4', limit: 3);
+      expect(page.map((message) => message.id), ['1', '2', '3']);
+      expect(page.last.text, 'message-3');
+      expect(queries, [(3, '4'), (1, '4'), (2, '3')]);
+      expect(wire.plan!.steps, [
+        null,
+        ['3'],
+        ['1', '2'],
+      ]);
+      expect(wire.plan!.isDisposed, isTrue);
+    },
+  );
+
   test('native library is opt-in before opening the first socket', () async {
     final connection = applicationConnection();
     expect(connection is NativeGrchatConnection, nativeCoreEnabled);
