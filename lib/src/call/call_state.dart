@@ -6,10 +6,16 @@ import 'package:riverpod/riverpod.dart';
 
 import '../app/providers.dart';
 import '../auth/auth_repository.dart';
+import '../secure/secure_call.dart';
+import '../transport/grchat_connection.dart';
 import 'call_api.dart';
 import 'call_diagnostics.dart';
 import 'call_tones.dart';
+import 'ice_server_plan.dart';
+import 'p2p_media_recovery.dart';
+import 'perfect_negotiation.dart';
 import 'reconnect_watch.dart';
+import 'signal_recovery.dart';
 import 'sdp_tuning.dart';
 import 'group_call.dart' show groupCallProvider;
 import 'media_session.dart';
@@ -37,6 +43,7 @@ class ActiveCall {
     this.minimized = false,
     this.ringCameraOn = true,
     this.dmId,
+    this.protection,
   });
 
   final String callId;
@@ -66,6 +73,7 @@ class ActiveCall {
   /// DM this call belongs to, if dialed by dm (group redial needs it:
   /// group calls have no peer nick).
   final String? dmId;
+  final CallProtection? protection;
 
   ActiveCall copyWith({
     CallPhase? phase,
@@ -77,6 +85,7 @@ class ActiveCall {
     bool? minimized,
     bool? video,
     bool? ringCameraOn,
+    CallProtection? protection,
   }) => ActiveCall(
     callId: callId,
     peerNick: peerNick,
@@ -93,6 +102,7 @@ class ActiveCall {
     minimized: minimized ?? this.minimized,
     ringCameraOn: ringCameraOn ?? this.ringCameraOn,
     dmId: dmId,
+    protection: protection ?? this.protection,
   );
 }
 
@@ -122,6 +132,139 @@ ActiveCall incomingRingingCall({
   remoteVideo: remoteVideoArrived,
   phase: CallPhase.ringing,
 );
+
+/// TEST-ONLY (§2C.4a): decides whether the compile-time relay flag may take
+/// effect.
+///
+/// Kept as a PURE function on purpose: the four combinations (flag on/off ×
+/// debug/release) must be assertable in a unit test, because the dangerous
+/// case is "flag leaked into a release build" and that cannot be observed by
+/// reading the call site alone.
+///
+/// Returns the ICE transport policy to force, or null for the normal policy.
+@visibleForTesting
+String? testRelayPolicyOverride({required bool flag, required bool debug}) {
+  if (!flag) return null;
+  if (!debug) return null;
+  return 'relay';
+}
+
+/// §2C.4l: may a diagnostic snapshot run right now?
+///
+/// A snapshot taken after teardown starts (or with no transport) reads a
+/// native PeerConnection that is already closed and produces noise like
+/// `getSignalingState() peerConnection is null`. That is expected, not a fault.
+bool diagnosticsAllowed({
+  required bool hasTransport,
+  required bool tearingDown,
+}) => hasTransport && !tearingDown;
+
+/// §2C.4l: one structured line per call termination.
+///
+/// Kept pure so the formatting and the unknown-initiator rule are testable
+/// without a live CallState. Never guesses: a missing initiator stays
+/// `unknown` rather than being derived from the last ICE event.
+String terminationLine({
+  required String? callId,
+  required int epoch,
+  required String? initiator,
+  required String? reason,
+  required bool teardown,
+}) {
+  final id = (callId == null || callId.isEmpty)
+      ? 'unknown'
+      : (callId.length <= 8 ? callId : callId.substring(0, 8));
+  return 'call termination: call=$id epoch=$epoch '
+      'initiator=${(initiator == null || initiator.isEmpty) ? 'unknown' : initiator} '
+      'reason=${(reason == null || reason.isEmpty) ? 'unknown' : reason} '
+      'teardown=$teardown';
+}
+
+/// Outcome of a diagnostics sample (§2C.4l).
+enum DiagnosticsOutcome {
+  /// Sample is valid: log it.
+  emit,
+
+  /// Transport is gone or going away: stay silent, this is expected.
+  drop,
+
+  /// The call is still live but the diagnostic failed: this is a REAL error
+  /// and must be written to the log, never swallowed.
+  reportFailure,
+}
+
+/// Classifies a diagnostics summary.
+///
+/// The distinction matters: `diagnosticsSummary()` returns `stats failed: …`
+/// for ANY exception, so silence is only correct while a transport is gone.
+/// During a live call that same string means the diagnostic itself broke and
+/// hiding it would mask a real WebRTC problem.
+DiagnosticsOutcome classifyDiagnostics({
+  required String summary,
+  required bool hasTransport,
+  required bool tearingDown,
+}) {
+  if (!hasTransport || tearingDown) return DiagnosticsOutcome.drop;
+  return summary.startsWith('stats failed')
+      ? DiagnosticsOutcome.reportFailure
+      : DiagnosticsOutcome.emit;
+}
+
+/// Bind a muted replacement, then consult the live session again. A mute or
+/// hangup between the native request and its completion must take effect before
+/// the first enabled sample. Adoption runs synchronously with that decision.
+@visibleForTesting
+Future<bool> bindReplacementTrack({
+  required MediaStreamTrack track,
+  required RTCRtpSender sender,
+  required bool Function() current,
+  required bool Function() shouldSend,
+  required VoidCallback adopt,
+}) async {
+  if (!current()) return false;
+  track.enabled = false;
+  await sender.replaceTrack(track);
+  if (!current()) return false;
+  if (shouldSend()) track.enabled = true;
+  adopt();
+  return true;
+}
+
+/// Null means that device permissions or redaction prevent a conclusion.
+/// An empty or anonymized list cannot prove that a saved device disappeared.
+@visibleForTesting
+bool? inputListed(
+  Iterable<MediaDeviceInfo> inputs,
+  String kind,
+  String expected,
+) {
+  var complete = true;
+  var any = false;
+  for (final input in inputs) {
+    if (input.kind != kind) continue;
+    any = true;
+    if (input.deviceId == expected && expected.isNotEmpty) return true;
+    if (input.deviceId.isEmpty || input.label.isEmpty) complete = false;
+  }
+  return any && complete ? false : null;
+}
+
+Future<bool?> _listedInput(String kind, String id) async {
+  try {
+    return inputListed(
+      await navigator.mediaDevices.enumerateDevices(),
+      kind,
+      id,
+    );
+  } catch (_) {
+    return null;
+  }
+}
+
+bool get _windowsInput =>
+    !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
+
+enum _MicState { ready, switching, unavailable }
 
 class CallState extends Notifier<ActiveCall?> {
   RTCPeerConnection? _pc;
@@ -169,6 +312,11 @@ class CallState extends Notifier<ActiveCall?> {
   /// getUserMedia. Disposed with the transport like [_local].
   MediaStream? _localVideo;
 
+  /// A microphone switched mid-call owns a separate capture stream. The
+  /// startup stream may still hold the camera and must remain alive.
+  MediaStream? _localMic;
+  _MicState _micState = _MicState.ready;
+
   /// Mid-call renegotiation (late camera enable) is serialized: one
   /// offer/answer round at a time, the progress signalled by [_renegoWait].
   bool _renegoLock = false;
@@ -187,21 +335,16 @@ class CallState extends Notifier<ActiveCall?> {
   /// Every async boundary checks this BEFORE touching live state, and the
   /// acquired capture is released rather than attached to somebody else's
   /// PeerConnection.
-  bool _cameraWorkIsStale(int epoch, String callId) {
-    final cur = state;
-    if (epoch != _epoch) return true;
-    if (cur == null || cur.callId != callId) return true;
-    return false;
-  }
+  Object _cameraOwner = Object();
+  int _cameraTurn = 0;
 
-  /// Releases a capture that must never reach the wire.
-  Future<void> _discardStaleCapture(MediaStream? cam, String why) async {
-    if (cam == null) return;
-    dlog('stale camera capture released: $why');
-    await _releaseStream(cam, 'stale capture ($why)');
-  }
+  bool _cameraWorkIsStale(int epoch, String callId) =>
+      !ref.mounted ||
+      _tearingDown ||
+      epoch != _epoch ||
+      state?.callId != callId;
 
-/// Inbound-counter watchdog for the remote camera (§remote-mute).
+  /// Inbound-counter watchdog for the remote camera (§remote-mute).
   final _remoteVideoWatch = RemoteVideoWatch();
 
   /// Why the last camera open failed, so every caller shows the SAME honest
@@ -219,8 +362,26 @@ class CallState extends Notifier<ActiveCall?> {
   int get callEpoch => _epoch;
 
   /// Link-loss machine + its grace timer (§reconnect).
-  final _reconnect = ReconnectWatch();
+  /// Stage 2C.3: SINGLE OWNER of media recovery for P2P. Replaces
+  /// [ReconnectWatch], which treated `failed` and `closed` identically and so
+  /// killed a call that an ICE restart could have repaired in place.
+  ///
+  /// This object only DECIDES. CallState keeps the PeerConnection, the capture
+  /// tracks, callId/epoch, the timers and the teardown - exactly as before.
+  final _recovery = P2PMediaRecovery();
+
+  /// Stage 2C.3: SDP glare arbitration (R5.4 proved rollback keeps real RTP).
+  /// Created per session; roles come from the already-relayed `from_id`, so no
+  /// server protocol change is involved.
+  PerfectNegotiation? _negotiation;
   Timer? _reconnectTimer;
+
+  /// Stage 2B: signaling-side recovery (separate axis from the ICE machine
+  /// above - a TCP blip is not a media failure).
+  late final SignalRecovery _signalRecovery = SignalRecovery(
+    resume: (callId) => ref.read(callApiProvider).resume(callId),
+  );
+  StreamSubscription<ConnStatus>? _statusSub;
 
   /// Pending simulated recovery of [debugSimulateLinkState] (debug builds).
   Timer? _debugLinkTimer;
@@ -234,6 +395,13 @@ class CallState extends Notifier<ActiveCall?> {
   /// longer existed (2026-10-14 19:11:48).
   bool _tearingDown = false;
 
+  /// §2C.4l: who ended the call and why. Recorded by each real termination
+  /// path and emitted exactly once by [_cleanup], so a single structured line
+  /// explains the end instead of leaving ICE Disconnected as the only clue.
+  String? _endInitiator;
+  String? _endReason;
+  bool _endLogged = false;
+
   /// Sanitizes a capture-side fps reading before it may become a tier ceiling
   /// (§capture-fps). A black-hole virtual camera (AMD Privacy View, measured
   /// 2026-10-14) reports ~465 fps of synthetic black — such a reading would
@@ -245,10 +413,7 @@ class CallState extends Notifier<ActiveCall?> {
   /// drop it. [maxSane] defaults to [kMaxCameraFps] (spelled as a literal
   /// because a const int can only be a const double default). Pure so the
   /// rule is testable.
-  static double sanitizeObservedFps(
-    double raw, {
-    double maxSane = 60,
-  }) {
+  static double sanitizeObservedFps(double raw, {double maxSane = 60}) {
     if (raw < 0 || raw > maxSane) return -1;
     return raw;
   }
@@ -285,28 +450,90 @@ class CallState extends Notifier<ActiveCall?> {
 
   void ensureListening() {
     _pushSub ??= ref.read(connectionProvider).pushes.listen(_onPush);
+    _statusSub ??= ref.read(connectionProvider).status.listen(_onConnStatus);
+  }
+
+  /// Stage 2B: the signaling transport came (back) up. If a P2P call is live,
+  /// ask the server for its authoritative state (PART D) and reconcile it
+  /// (PART E) - without touching the PeerConnection, the tracks or the call
+  /// timer: the media may well have been flowing the whole time.
+  ///
+  /// A refusal never ends the call: only the ICE machine knows whether audio
+  /// actually stopped.
+  void _onConnStatus(ConnStatus status) {
+    if (_secure != null) {
+      if (status != ConnStatus.connected) unawaited(_endSecure(failed: true));
+      return;
+    }
+    final cur = state;
+    final callId = cur?.callId;
+    // Stage 2C.3.1: the media controller must know that signaling is down,
+    // otherwise it would hand out an ICE restart whose SDP can never be sent
+    // and burn an attempt on a guaranteed failure.
+    if (callId != null) {
+      final decision = _recovery.onSignaling(
+        up: status == ConnStatus.connected,
+        callId: callId,
+        epoch: _epoch,
+        now: DateTime.now(),
+      );
+      if (decision.action == RecoveryAction.awaitSignaling) {
+        dlog('media recovery holds off restart: ${decision.reason}');
+      }
+    }
+    unawaited(
+      _signalRecovery
+          .onStatus(
+            status,
+            callId: callId,
+            // state == null means the call is already gone locally.
+            localEnded: callId == null,
+            localRecoveryEpoch: callId == null ? 0 : 1,
+          )
+          .then((outcome) {
+            if (outcome == SignalRecoveryOutcome.resumed) {
+              final live = state;
+              if (live != null && live.callId == callId) {
+                dlog(
+                  'signaling recovered: server confirmed call ${live.callId}',
+                );
+                state = live.copyWith(linkDown: false);
+              }
+              return;
+            }
+            if (outcome == SignalRecoveryOutcome.refused ||
+                outcome == SignalRecoveryOutcome.failed) {
+              // Deliberately NOT ending: media may still be live and the ICE
+              // machine owns the call lifetime.
+              dlog(
+                'signaling resume $outcome for call ${callId ?? '-'} '
+                '(call left untouched)',
+              );
+            }
+          }),
+    );
   }
 
   Future<Map<String, dynamic>> _rtcConfig() async {
-    final servers = <Map<String, dynamic>>[
-      {
-        'urls': ['stun:stun.l.google.com:19302'],
-      },
-    ];
-    try {
-      final turn = await ref.read(callApiProvider).turnCredentials();
-      if (turn != null) {
-        servers.add({
-          'urls': (turn['urls'] as List).map((e) => e.toString()).toList(),
-          'username': turn['username'],
-          'credential': turn['password'],
-        });
-      }
-    } catch (_) {}
-    return {'iceServers': servers, 'sdpSemantics': 'unified-plan'};
+    // A forced relay test must never silently use public STUN or fall
+    // back to a host pair, even when the caller forgot the loopback flag.
+    final relay = testRelayPolicyOverride(
+      flag: const bool.fromEnvironment('GRCHAT_TEST_FORCE_RELAY'),
+      debug: kDebugMode,
+    );
+    final plan = await IceServerPlan.load(
+      fetch: () => ref.read(callApiProvider).turnCredentials(),
+      loopback:
+          relay != null ||
+          (kDebugMode && const bool.fromEnvironment('GRCHAT_R3_LOOPBACK')),
+    );
+    dlog(plan.diagnostic);
+    if (relay != null) dlog('ice policy=relay');
+    return plan.configuration(forceRelay: relay != null);
   }
 
   Future<RTCPeerConnection> _newPc(String callId) async {
+    final secure = _secure;
     final pc = await createPeerConnection(await _rtcConfig(), {});
     // A new transport is a new session generation (§epoch-guard): everything
     // async that belonged to the previous call becomes stale right here.
@@ -315,18 +542,37 @@ class CallState extends Notifier<ActiveCall?> {
     _reconnectTimer = null;
     _debugLinkTimer?.cancel();
     _debugLinkTimer = null;
-    _reconnect.reset();
+    _recovery.onCallChanged(callId: callId, epoch: _epoch);
+    _negotiation = null;
     _tearingDown = false;
+    // §2C.4l: a new transport is a new termination record.
+    _endInitiator = null;
+    _endReason = null;
+    _endLogged = false;
     dlog('session epoch -> $_epoch');
     _remoteDescSet = false;
-    _remoteIce.clear();
+    // §2C.4b: queued remote ICE is NOT cleared here. It belongs to the call
+    // being served, not to the transport: a callee receives the caller's relay
+    // candidates while the phone is still ringing (no PeerConnection exists
+    // yet), and _closeTransport/endDisplacedForSwitch both promise to keep
+    // that queue for the accept that follows. Clearing it here dropped exactly
+    // those candidates, so the callee's ICE agent never learned the caller's
+    // addresses and stayed in `New` forever.
+    // The queue is emptied by _prepareIncoming (a superseding ring) and by
+    // _cleanup (call end), which is where ownership actually changes.
     _remoteVideoArrived = false;
+    var relayCandidates = 0;
     pc.onIceCandidate = (c) {
+      // Secure descriptions carry their complete candidate list inside MLS.
+      // Capture the route here so a callback after teardown cannot leak ICE.
+      if (!identical(pc, _pc) || _tearingDown) return;
       if (c.candidate == null || c.candidate!.isEmpty) return;
-      dlog(
-        'ice local candidate ${iceDigest(c.candidate)} '
-        'sdpMid=${c.sdpMid} mline=${c.sdpMLineIndex}',
-      );
+      final digest = iceDigest(c.candidate);
+      if (digest.contains('/relay/')) {
+        dlog('ice relayCandidates=${++relayCandidates}');
+      }
+      if (secure != null) return;
+      dlog('ice local candidate $digest');
       final payload = {
         'candidate': c.candidate!,
         'sdpMid': c.sdpMid,
@@ -347,13 +593,39 @@ class CallState extends Notifier<ActiveCall?> {
       }
     };
     pc.onSignalingState = (s) => dlog('pc signaling=$s');
-    pc.onIceGatheringState = (s) => dlog('pc iceGathering=$s');
+    pc.onIceGatheringState = (s) {
+      if (!identical(pc, _pc) || _tearingDown) return;
+      if (s == RTCIceGatheringState.RTCIceGatheringStateGathering) {
+        relayCandidates = 0;
+      }
+      dlog('pc iceGathering=$s relayCandidates=$relayCandidates');
+    };
     pc.onConnectionState = (s) {
+      if (secure != null) {
+        if (identical(pc, _pc) && identical(secure, _secure)) {
+          _secureLink(s);
+        }
+        return;
+      }
       dlog('pc connection=$s');
       _onLinkState(s, from: pc);
     };
     pc.onIceConnectionState = (s) {
+      if (!identical(pc, _pc) || _tearingDown) return;
       dlog('pc iceConnection=$s');
+      // §2C.4d: a native transition is the ONLY reliable moment to capture a
+      // candidate-pair snapshot — the periodic 10 s tick can step over a
+      // transient loss entirely (the 15:32:34/15:32:40 events lasted ~2 s).
+      // Debug-only, read-only, and it never changes recovery behaviour.
+      if (kDebugMode) {
+        unawaited(
+          _logStatsSnapshot(
+            'ice-${'$s'.split('.').last}',
+            forceCandidatePairs: true,
+          ),
+        );
+      }
+      if (secure != null) return;
       // ICE state is the reliable transient signal; the peer-connection
       // state alone missed the 2026-10-14 drop entirely (only iceConnection
       // fired, and nothing reacted to it).
@@ -365,7 +637,7 @@ class CallState extends Notifier<ActiveCall?> {
             from: pc,
           );
         case RTCIceConnectionState.RTCIceConnectionStateChecking ||
-          RTCIceConnectionState.RTCIceConnectionStateNew:
+            RTCIceConnectionState.RTCIceConnectionStateNew:
           // Startup phase: never a failure, never a grace period.
           break;
         case RTCIceConnectionState.RTCIceConnectionStateDisconnected:
@@ -387,10 +659,13 @@ class CallState extends Notifier<ActiveCall?> {
           break;
       }
     };
-    pc.onTrack = (ev) => _onTrack(ev);
+    pc.onTrack = (ev) {
+      if (identical(pc, _pc)) unawaited(_onTrack(ev));
+    };
     // Legacy fallback: Unified Plan delivers via onTrack; keep for old
     // endpoints, but never let it clobber the onTrack stream.
     pc.onAddStream = (s) {
+      if (!identical(pc, _pc)) return;
       if (_remoteR?.srcObject == null) {
         dlog('onAddStream fallback streams=1');
         _remoteR?.srcObject = s;
@@ -424,12 +699,34 @@ class CallState extends Notifier<ActiveCall?> {
     }
   }
 
-/// The link-loss state machine (§reconnect): one transport state event in,
+  /// Stage 2C.3: same classification, but for the recovery controller.
+  ///
+  /// Kept as a SEPARATE mapping instead of converting LinkState -> MediaLinkState
+  /// so the debug hook can still drive the legacy shape, and so the two
+  /// vocabularies can diverge without silently changing production behaviour.
+  static MediaLinkState mediaLinkStateFor(RTCPeerConnectionState s) {
+    switch (s) {
+      case RTCPeerConnectionState.RTCPeerConnectionStateConnected:
+        return MediaLinkState.connected;
+      case RTCPeerConnectionState.RTCPeerConnectionStateConnecting:
+      case RTCPeerConnectionState.RTCPeerConnectionStateNew:
+        return MediaLinkState.checking;
+      case RTCPeerConnectionState.RTCPeerConnectionStateDisconnected:
+        return MediaLinkState.disconnected;
+      case RTCPeerConnectionState.RTCPeerConnectionStateFailed:
+        return MediaLinkState.failed;
+      default:
+        return MediaLinkState.closed;
+    }
+  }
+
+  /// The link-loss state machine (§reconnect): one transport state event in,
   /// one verdict out. A transient loss NEVER ends the call by itself - the
   /// grace period does, and only for the call that lost the link (the timer
   /// is scoped to [epoch] + callId, so a callback from a finished call can
   /// never finish a different one).
   void _onLinkState(RTCPeerConnectionState s, {RTCPeerConnection? from}) {
+    if (_secure != null) return;
     final cur = state;
     if (cur == null || cur.phase != CallPhase.active) return;
     if (_tearingDown) {
@@ -442,48 +739,202 @@ class CallState extends Notifier<ActiveCall?> {
       dlog('link event ignored: it came from a replaced transport');
       return;
     }
-    final verdict = _reconnect.onState(
-      state: linkStateFor(s),
-      epoch: _epoch,
+    final decision = _recovery.onIceState(
+      state: mediaLinkStateFor(s),
       callId: cur.callId,
+      epoch: _epoch,
       now: DateTime.now(),
     );
-    switch (verdict) {
-      case LinkVerdict.stale:
-        dlog('link event ignored: belongs to another call/epoch');
-      case LinkVerdict.none:
+    dlog(
+      'media recovery: ${decision.action.name} (${decision.phase.name}) '
+      '${decision.reason}',
+    );
+    switch (decision.action) {
+      case RecoveryAction.stale:
+      case RecoveryAction.keep:
         break;
-      case LinkVerdict.enterReconnecting:
-        dlog(
-          'link lost: reconnecting for up to '
-          '${_reconnect.grace.inSeconds}s (call=${cur.callId})',
-        );
+      case RecoveryAction.showReconnecting:
         state = cur.copyWith(linkDown: true);
-        _reconnectTimer?.cancel();
-        final epoch = _epoch;
-        final callId = cur.callId;
-        _reconnectTimer = Timer(_reconnect.grace, () {
-          final tick = _reconnect.onTick(
-            epoch: epoch,
-            callId: callId,
-            now: DateTime.now(),
-          );
-          if (tick != LinkVerdict.endNow) {
-            dlog('reconnect grace tick: $tick (nothing to end)');
-            return;
-          }
-          dlog('reconnect grace expired: ending the call with a reason');
-          unawaited(_endForLinkLoss());
-        });
-      case LinkVerdict.recovered:
-        dlog('link recovered: same session continues');
+        _startRecoveryTimer();
+      case RecoveryAction.recovered:
         _reconnectTimer?.cancel();
         _reconnectTimer = null;
         state = cur.copyWith(linkDown: false);
         _startQuality();
-      case LinkVerdict.endNow:
-        dlog('link definitive failure ($s): ending the call');
+      case RecoveryAction.requestIceRestart:
+        state = cur.copyWith(linkDown: true);
+        unawaited(_performIceRestart(decision.restartNumber ?? 1));
+      case RecoveryAction.awaitSignaling:
+      case RecoveryAction.endCall:
         unawaited(_endForLinkLoss());
+    }
+  }
+
+  /// Drives the grace/budget clock. The tick is only an opportunity to ask the
+  /// controller what to do - it never decides anything on its own, and it
+  /// carries epoch + callId so it can never touch a different call.
+  void _startRecoveryTimer() {
+    _reconnectTimer?.cancel();
+    final epoch = _epoch;
+    final callId = state?.callId;
+    if (callId == null) return;
+    _reconnectTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (_tearingDown) return;
+      final decision = _recovery.onTick(
+        callId: callId,
+        epoch: epoch,
+        now: DateTime.now(),
+      );
+      switch (decision.action) {
+        case RecoveryAction.requestIceRestart:
+          _reconnectTimer?.cancel();
+          _reconnectTimer = null;
+          final cur = state;
+          if (cur != null) state = cur.copyWith(linkDown: true);
+          unawaited(_performIceRestart(decision.restartNumber ?? 1));
+        case RecoveryAction.endCall:
+          _reconnectTimer?.cancel();
+          _reconnectTimer = null;
+          unawaited(_endForLinkLoss());
+        case RecoveryAction.stale:
+          _reconnectTimer?.cancel();
+          _reconnectTimer = null;
+        case RecoveryAction.keep:
+        case RecoveryAction.showReconnecting:
+        case RecoveryAction.recovered:
+        case RecoveryAction.awaitSignaling:
+          break;
+      }
+    });
+  }
+
+  /// Stage 2C.3: the glare policy for the live session, created lazily.
+  ///
+  /// Roles come from the caller/callee asymmetry that already exists in the
+  /// call state (`ActiveCall.outgoing`) - it is complementary by construction,
+  /// stable for the whole call, and needs NO server protocol change. Switching
+  /// to per-user keys via the already-relayed `from_id` is a follow-up once our
+  /// own user id is plumbed into CallState.
+  PerfectNegotiation get _negotiationPolicy {
+    final existing = _negotiation;
+    if (existing != null) return existing;
+    final outgoing = state?.outgoing ?? false;
+    final created = PerfectNegotiation(
+      localEndpointKey: outgoing ? 'caller' : 'callee',
+      remoteEndpointKey: outgoing ? 'callee' : 'caller',
+    );
+    dlog(
+      'glare policy created: local=${outgoing ? 'caller' : 'callee'} '
+      'polite=${created.polite}',
+    );
+    _negotiation = created;
+    return created;
+  }
+
+  /// Stage 2C.3: signaling state DERIVED FROM THE ACTUAL DESCRIPTIONS.
+  ///
+  /// The plugin's `pc.signalingState` field is event-backed and proved
+  /// unreliable in the R5.2 harness, so the policy is fed from the real
+  /// descriptions instead of that nullable field.
+  Future<PnSignalingState> _signalingFor() async {
+    final pc = _pc;
+    if (pc == null) return PnSignalingState.closed;
+    final local = await _safeDesc(pc.getLocalDescription);
+    final remote = await _safeDesc(pc.getRemoteDescription);
+    if (local == null) return PnSignalingState.stable;
+    switch (local.type) {
+      case 'offer':
+        // A remote offer that arrived after ours is glare: the transport is in
+        // have-remote-offer only once it was actually applied.
+        return remote?.type == 'offer'
+            ? PnSignalingState.haveRemoteOffer
+            : PnSignalingState.haveLocalOffer;
+      case 'answer':
+        return PnSignalingState.stable;
+      default:
+        return PnSignalingState.stable;
+    }
+  }
+
+  static Future<RTCSessionDescription?> _safeDesc(
+    Future<RTCSessionDescription?> Function() f,
+  ) async {
+    try {
+      return await f();
+    } catch (_) {
+      // getLocalDescription/getRemoteDescription THROW when nothing is set.
+      return null;
+    }
+  }
+
+  /// Stage 2C.3: executes the restart ON THE EXISTING PeerConnection.
+  ///
+  /// Tracks are never re-created and camera/mute state is untouched: an ICE
+  /// restart is an ICE operation. Every async hop re-checks epoch, callId and
+  /// the transport identity, so a late continuation can never drive a new call.
+  Future<void> _performIceRestart(int restartNumber) async {
+    final cur = state;
+    final pc = _pc;
+    final epoch = _epoch;
+    final callId = cur?.callId;
+    if (cur == null || pc == null || callId == null) {
+      _recovery.onIceRestartCompleted(
+        restartNumber: restartNumber,
+        callId: callId ?? '',
+        epoch: epoch,
+        succeeded: false,
+      );
+      return;
+    }
+    // §2C.4g: serialise with the camera/quality renegotiation. Two local
+    // offers at once would break glare arbitration and the answer completer.
+    if (_renegoLock) {
+      dlog(
+        'ICE restart #$restartNumber skipped: renegotiation already in flight',
+      );
+      _recovery.onIceRestartCompleted(
+        restartNumber: restartNumber,
+        callId: callId,
+        epoch: epoch,
+        succeeded: false,
+      );
+      return;
+    }
+    _renegoLock = true;
+    _renegoWait = Completer<bool>();
+    dlog('ICE restart #$restartNumber on the existing transport');
+    var ok = false;
+    try {
+      // The helper applies the offer with setLocalDescription and then sends
+      // the APPLIED description, so the peer receives the NEW ICE generation.
+      ok = await _renegotiateVideo(callId, iceRestart: true);
+    } catch (e) {
+      dlog('ICE restart #$restartNumber failed: $e');
+      ok = false;
+    } finally {
+      _renegoWait = null;
+      _renegoLock = false;
+    }
+
+    // Every await above can outlive the call. A result for a transport or call
+    // that has since been replaced must never be reported as recovery.
+    final sameSession =
+        identical(pc, _pc) && _epoch == epoch && state?.callId == callId;
+    if (!sameSession) {
+      dlog('ICE restart #$restartNumber result discarded: session changed');
+      return;
+    }
+    final decision = _recovery.onIceRestartCompleted(
+      restartNumber: restartNumber,
+      callId: callId,
+      epoch: epoch,
+      succeeded: ok,
+    );
+    if (ok) {
+      // Still optimistic: only the transport event confirms the recovery.
+      _startRecoveryTimer();
+    } else if (decision.action == RecoveryAction.endCall) {
+      unawaited(_endForLinkLoss());
     }
   }
 
@@ -498,7 +949,10 @@ class CallState extends Notifier<ActiveCall?> {
   ///
   /// Scoped exactly like the real timer: epoch + callId are captured and
   /// re-checked, so a pending simulation can never finish a DIFFERENT call.
-  void debugSimulateLinkState({required LinkState link, Duration? recoverAfter}) {
+  void debugSimulateLinkState({
+    required LinkState link,
+    Duration? recoverAfter,
+  }) {
     final cur = state;
     if (cur == null || cur.phase != CallPhase.active) {
       _notice('Симуляция обрыва — только в активном звонке');
@@ -521,23 +975,19 @@ class CallState extends Notifier<ActiveCall?> {
     } else {
       _notice(
         'Симуляция: обрыв без восстановления — звонок завершится через '
-        '${_reconnect.grace.inSeconds} с',
+        '${_recovery.grace.inSeconds} с',
       );
     }
-    _onLinkState(
-      switch (link) {
-        LinkState.connected =>
-          RTCPeerConnectionState.RTCPeerConnectionStateConnected,
-        LinkState.connecting =>
-          RTCPeerConnectionState.RTCPeerConnectionStateConnecting,
-        LinkState.disconnected =>
-          RTCPeerConnectionState.RTCPeerConnectionStateDisconnected,
-        LinkState.failed =>
-          RTCPeerConnectionState.RTCPeerConnectionStateFailed,
-        LinkState.closed =>
-          RTCPeerConnectionState.RTCPeerConnectionStateClosed,
-      },
-    );
+    _onLinkState(switch (link) {
+      LinkState.connected =>
+        RTCPeerConnectionState.RTCPeerConnectionStateConnected,
+      LinkState.connecting =>
+        RTCPeerConnectionState.RTCPeerConnectionStateConnecting,
+      LinkState.disconnected =>
+        RTCPeerConnectionState.RTCPeerConnectionStateDisconnected,
+      LinkState.failed => RTCPeerConnectionState.RTCPeerConnectionStateFailed,
+      LinkState.closed => RTCPeerConnectionState.RTCPeerConnectionStateClosed,
+    });
     if (recoverAfter == null) return;
     _debugLinkTimer = Timer(recoverAfter, () {
       if (epoch != _epoch || state?.callId != callId) {
@@ -554,7 +1004,13 @@ class CallState extends Notifier<ActiveCall?> {
   Future<void> _endForLinkLoss() async {
     final cur = state;
     if (cur == null || cur.phase != CallPhase.active) return;
+    // SINGLE OWNER: tell the controller the call is over BEFORE any teardown,
+    // so a late ICE event can never restart recovery on a dead session.
+    _recovery.onCallEnded(reason: 'media recovery gave up');
     _tearingDown = true;
+    // §2C.4l: a link-loss end must never be reported as a plain hangup.
+    _endInitiator ??= 'local';
+    _endReason ??= 'link-loss';
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
     _debugLinkTimer?.cancel();
@@ -564,7 +1020,7 @@ class CallState extends Notifier<ActiveCall?> {
     await hangup();
   }
 
-/// Remote track arrival (§17, §20, §21): never drop, never reuse the
+  /// Remote track arrival (§17, §20, §21): never drop, never reuse the
   /// local renderer, never recreate renderers per event.
   Future<void> _onTrack(RTCTrackEvent ev) async {
     final track = ev.track;
@@ -644,7 +1100,18 @@ class CallState extends Notifier<ActiveCall?> {
 
   /// Guard against double camera/mic switch taps (one native open at a
   /// time; declines land as notices, not silent drops).
-  bool _switchBusy = false;
+  Object? _switchOwner;
+  bool get _switchBusy => _switchOwner != null;
+
+  // A native replacement can still be waiting when teardown begins. Retire
+  // its temporary capture immediately and leave a late callback nothing to do.
+  final _pendingCaptures = Set<MediaStream>.identity();
+
+  Future<void> _releasePending(MediaStream? stream, String reason) async {
+    if (stream != null && _pendingCaptures.remove(stream)) {
+      await _releaseStream(stream, reason);
+    }
+  }
 
   /// The low-fps banner shows ONCE per call (§switch-banner): reset at
   /// quality start, set when the notice fires.
@@ -852,7 +1319,7 @@ class CallState extends Notifier<ActiveCall?> {
         dlog(
           gone
               ? 'remote video gone: no inbound video for '
-                  '${_remoteVideoWatch.staleTicks} ticks - showing the avatar'
+                    '${_remoteVideoWatch.staleTicks} ticks - showing the avatar'
               : 'remote video back: inbound video flowing again',
         );
       }
@@ -1017,6 +1484,9 @@ class CallState extends Notifier<ActiveCall?> {
   /// skips itself when the requested device is already live.
   String _openedCameraId = '';
 
+  /// A named choice made during this call must also be exact after camera-off.
+  String? _selectedCameraId;
+
   /// The call was STARTED as a video call but no local capture could be
   /// opened (device busy / wedged driver). The m-line survives as a
   /// placeholder (§call-type), so the UI must show the camera-off state
@@ -1027,17 +1497,10 @@ class CallState extends Notifier<ActiveCall?> {
   /// tracks log as `camera released: label=...`, audio-only streams as
   /// `microphone released: label=...` - so a swap shows perfect
   /// opened/released pairing in the desktop log (§camera-release). The
-  /// [what] tag names the path; `silent` suppresses the log line (used
-  /// when the track was already released+logged individually in the same
-  /// change, keeping the log paired 1:1 with real grabs).
-  Future<void> _releaseStream(
-    MediaStream? s,
-    String what, {
-    bool silent = false,
-  }) async {
+  Future<void> _releaseStream(MediaStream? s, String what) async {
     if (s == null) return;
-    final video = s.getVideoTracks();
-    final audio = s.getAudioTracks();
+    final video = s.getVideoTracks().toList();
+    final audio = s.getAudioTracks().toList();
     final lab = video.isNotEmpty
         ? video.first.label
         : (audio.isNotEmpty ? audio.first.label : '-');
@@ -1050,7 +1513,7 @@ class CallState extends Notifier<ActiveCall?> {
     try {
       await s.dispose();
     } catch (_) {}
-    if (!silent) {
+    if (video.isNotEmpty || audio.isNotEmpty) {
       dlog('$kindTag released: label=$lab ($what)');
     }
   }
@@ -1078,12 +1541,27 @@ class CallState extends Notifier<ActiveCall?> {
     // preference chain - stale picks quietly reset inside resolveCameraId,
     // 'auto' = the first PHYSICAL camera (virtual devices are not the
     // default any more).
+    final owner = _cameraOwner;
+    bool cancelled() => !identical(owner, _cameraOwner) || _tearingDown;
     final camId = deviceId ?? await MediaPrefs.resolveCameraId();
+    if (cancelled()) return null;
     // [allowOtherDevices] is the «Автоматически» choice: the user named no
     // device, so landing on another working one is the POINT of the pick -
     // unlike a named device, which must never be traded for another one.
     final explicitTarget =
         deviceId != null && deviceId.isNotEmpty && !allowOtherDevices;
+
+    // Avoid even probing the default camera when Windows has already
+    // enumerated a complete list without this particular device.
+    if (_windowsInput && explicitTarget) {
+      final present = await _listedInput('videoinput', deviceId);
+      if (cancelled()) return null;
+      if (present == false) {
+        _cameraBlock = CameraBlock.none;
+        dlog('camera switch refused: requested input no longer listed');
+        return null;
+      }
+    }
 
     // Cross-process arbitration (§camera-busy): the CameraLock means ANOTHER
     // grchat window is already streaming from a camera. Touching ANY device
@@ -1095,8 +1573,10 @@ class CallState extends Notifier<ActiveCall?> {
     // the caller keeps the video call and tells the user why (§call-type).
     // The walk below is for FOREIGN holders (NVIDIA Broadcast holding the
     // physical camera) - those only bite when we own the lock.
-    if (!CameraLock.acquire()) {
-      dlog('camera busy (another grchat instance owns it) - no device is touched');
+    if (!CameraLock.acquire(owner: owner)) {
+      dlog(
+        'camera busy (another grchat instance owns it) - no device is touched',
+      );
       _cameraBlock = CameraBlock.anotherInstance;
       return null;
     }
@@ -1107,13 +1587,19 @@ class CallState extends Notifier<ActiveCall?> {
       audio,
       expect: explicitTarget ? deviceId : null,
     );
+    if (cancelled()) {
+      await _releaseStream(first.stream, 'cancelled camera open');
+      return null;
+    }
     if (first.stream != null) {
       _applyCaptureHeight(first.height);
       return first.stream;
     }
     // Nothing delivered and no other window is involved: a foreign holder
     // (or a wedged driver) is the honest explanation for the failure.
-    _cameraBlock = CameraBlock.deviceDead;
+    if (_cameraBlock != CameraBlock.permissions) {
+      _cameraBlock = CameraBlock.deviceDead;
+    }
 
     // A device switch MUST NOT land on another camera or on the blind
     // fallback: its job is a VERIFIED capture of the named device - all
@@ -1128,7 +1614,7 @@ class CallState extends Notifier<ActiveCall?> {
           'aborted, the lock stays with this instance',
         );
       } else {
-        CameraLock.release();
+        CameraLock.release(owner: owner);
         dlog('camera switch: no verified profile for $deviceId');
       }
       return null;
@@ -1141,11 +1627,17 @@ class CallState extends Notifier<ActiveCall?> {
     // starts on a working device instead of rediscovering the same dead
     // one.
     for (final alt in await _otherCameras(camId)) {
+      if (cancelled()) return null;
       dlog('camera walk: trying ${alt.label}');
       final r = await _tryCameraDevice(alt.id, audio, quick: true);
+      if (cancelled()) {
+        await _releaseStream(r.stream, 'cancelled camera walk');
+        return null;
+      }
       if (r.stream != null) {
         dlog('camera walk: using ${alt.label}');
-        await MediaPrefs.setCameraDeviceId(alt.id);
+        // During a live switch Settings commits only after replaceTrack.
+        if (deviceId == null) await MediaPrefs.setCameraDeviceId(alt.id);
         _applyCaptureHeight(r.height);
         return r.stream;
       }
@@ -1158,6 +1650,7 @@ class CallState extends Notifier<ActiveCall?> {
     // PROBED like any other candidate - a capture without frames is a
     // black video track, worse than no track (§call-type keeps the m-line
     // anyway).
+    if (cancelled()) return null;
     dlog('camera: no profile delivered frames, falling back');
     try {
       final constraints = <String, dynamic>{
@@ -1165,19 +1658,19 @@ class CallState extends Notifier<ActiveCall?> {
       };
       if (audio != null) constraints['audio'] = audio;
       final stream = await navigator.mediaDevices.getUserMedia(constraints);
-      final vtrack = stream.getVideoTracks().first;
-      final st = vtrack.getSettings();
-      final opened = (st['deviceId'] ?? '').toString();
-      if (stream.getVideoTracks().isEmpty) {
+      if (stream.getVideoTracks().isEmpty || cancelled()) {
         await _releaseStream(stream, 'fallback without a video track');
-        if (!keepLockOnFail) CameraLock.release();
+        if (!keepLockOnFail) CameraLock.release(owner: owner);
         dlog('camera fallback: no video track in the default open');
         return null;
       }
+      final vtrack = stream.getVideoTracks().first;
+      final st = vtrack.getSettings();
+      final opened = (st['deviceId'] ?? '').toString();
       final probe = await _firstFrameProbe(stream);
-      if (!probe.frameArrived) {
+      if (cancelled() || !probe.frameArrived) {
         await _releaseStream(stream, 'fallback delivered no frames');
-        if (!keepLockOnFail) CameraLock.release();
+        if (!keepLockOnFail) CameraLock.release(owner: owner);
         dlog('camera fallback: open ok, no frames');
         return null;
       }
@@ -1193,7 +1686,7 @@ class CallState extends Notifier<ActiveCall?> {
       final block = classifyCaptureError(e.toString());
       if (block == CameraBlock.permissions) _cameraBlock = block;
       if (!keepLockOnFail) {
-        CameraLock.release();
+        CameraLock.release(owner: owner);
       }
       dlog('camera fallback failed: $e');
       return null;
@@ -1247,8 +1740,7 @@ class CallState extends Notifier<ActiveCall?> {
     required bool frameArrived,
     required int frameless,
     required int budget,
-  }) =>
-      !frameArrived && frameless >= budget;
+  }) => !frameArrived && frameless >= budget;
 
   /// Compact device fingerprint for the probe log lines. Windows ids are
   /// 90-character USB paths (`\\?\usb#vid_...`) and several cameras can be
@@ -1273,7 +1765,10 @@ class CallState extends Notifier<ActiveCall?> {
   /// Walk ladder: top profile plus the classic 720p30. A rescue attempt
   /// needs a working capture, not a perfect profile sweep - the tier logic
   /// scales to whatever the device really delivers.
-  static const _ladderQuick = <(int, int, int)>[(1920, 1080, 60), (1280, 720, 30)];
+  static const _ladderQuick = <(int, int, int)>[
+    (1920, 1080, 60),
+    (1280, 720, 30),
+  ];
 
   /// TRUE capture height for the tier scale: verified by actual frames.
   /// Set unconditionally - a device change may LOWER the capture and the
@@ -1308,11 +1803,14 @@ class CallState extends Notifier<ActiveCall?> {
     String? expect,
     bool quick = false,
   }) async {
+    final owner = _cameraOwner;
+    bool cancelled() => !identical(owner, _cameraOwner) || _tearingDown;
     final candidates = quick ? _ladderQuick : _ladderFull;
     final framelessBudget = quick ? 1 : 2;
     final dev = shortDevice(camId);
     var frameless = 0;
     for (final c in candidates) {
+      if (cancelled()) break;
       MediaStream s;
       try {
         final constraints = <String, dynamic>{
@@ -1335,7 +1833,15 @@ class CallState extends Notifier<ActiveCall?> {
       // when frames really reach a renderer AND the frame height is close
       // to the ask; a half-delivered mode is skipped so the ladder can try
       // the rest (640p60/30 etc).
+      if (cancelled() || s.getVideoTracks().isEmpty) {
+        await _releaseStream(s, 'cancelled or empty camera probe');
+        continue;
+      }
       final probe = await _firstFrameProbe(s);
+      if (cancelled()) {
+        await _releaseStream(s, 'stale camera probe');
+        break;
+      }
       if (probe.frameArrived && probe.height >= c.$2 * 0.8) {
         // HONEST device log (§lessons 2026-10-13): 'pick=' used to print
         // the USER'S REQUEST while the plugin silently opened device 0 -
@@ -1355,14 +1861,21 @@ class CallState extends Notifier<ActiveCall?> {
           'camera opened: label=$lab, requested=${c.$1}x${c.$2}@${c.$3}, '
           'source=$source, device=$opened, real=${probe.width}x${probe.height}',
         );
-        _openedCameraId = opened;
-        if (expect != null && opened.isNotEmpty && opened != expect) {
+        if (expect != null && opened != expect) {
           // A switch must not trade the live call onto an unplanned
           // camera: the plugin fell back to another index.
           dlog('camera switch refused: opened $opened != wanted $expect');
           await _releaseStream(s, 'switch target mismatch');
           return (stream: null, height: 0);
         }
+        if (expect != null && _windowsInput) {
+          final listed = await _listedInput('videoinput', expect);
+          if (cancelled() || listed == false) {
+            await _releaseStream(s, 'camera input disappeared');
+            return (stream: null, height: 0);
+          }
+        }
+        _openedCameraId = opened;
         return (stream: s, height: probe.height);
       }
       if (probe.frameArrived) {
@@ -1492,6 +2005,275 @@ class CallState extends Notifier<ActiveCall?> {
     await _remoteR!.initialize();
   }
 
+  SecureCallBinding? _secure;
+  Future<void>? _securePreparing;
+  Future<void>? _secureClosing;
+  bool _secureConnected = false;
+  bool _secureStopping = false;
+  Timer? _secureDeadline;
+
+  bool ownsSecure(SecureCallBinding binding) =>
+      identical(binding, _secure) && !_secureStopping;
+
+  void _requireSecure(SecureCallBinding binding) {
+    if (!ownsSecure(binding) || !binding.trusted || !ref.mounted) {
+      throw StateError('Secure call binding changed');
+    }
+  }
+
+  void _secureLink(RTCPeerConnectionState status) {
+    if (_secureStopping || !ref.mounted) return;
+    _secureConnected =
+        status == RTCPeerConnectionState.RTCPeerConnectionStateConnected;
+    if (_secure?.trusted != true ||
+        linkStateFor(status) == LinkState.failed ||
+        linkStateFor(status) == LinkState.closed) {
+      unawaited(_endSecure(failed: true));
+      return;
+    }
+    _showSecureLink();
+  }
+
+  void _showSecureLink() {
+    final cur = state;
+    if (cur == null || cur.phase != CallPhase.active || _secureStopping) return;
+    // ICE connectivity alone never confirms the DTLS handshake.
+    final ok = _secureConnected && _remoteDescSet && _secure?.trusted == true;
+    state = cur.copyWith(
+      protection: ok ? CallProtection.connected : CallProtection.establishing,
+      linkDown: !ok,
+    );
+    if (ok) {
+      _secureDeadline?.cancel();
+      _secureDeadline = null;
+      _startQuality();
+    } else {
+      _secureDeadline ??= Timer(const Duration(seconds: 15), () {
+        unawaited(_endSecure(failed: true));
+      });
+    }
+  }
+
+  bool _secureSlot(SecureCallBinding binding) =>
+      binding.trusted &&
+      _secure == null &&
+      state == null &&
+      _pc == null &&
+      _displaced == null &&
+      ref.read(mediaCoordinatorProvider.notifier).requestSlot('secure') ==
+          SessionRequest.free;
+
+  Future<void> startSecure(
+    SecureCallBinding binding, {
+    required bool video,
+  }) async {
+    if (!_secureSlot(binding)) {
+      _notice('Завершите другой разговор или проверьте устройство');
+      return;
+    }
+    _beginSecure(binding, binding.newId(), video, true);
+    unawaited(_startRingback());
+    await _prepareSecure(binding);
+  }
+
+  void _beginSecure(
+    SecureCallBinding binding,
+    String id,
+    bool video,
+    bool outgoing,
+  ) {
+    ensureListening();
+    ref.read(callRedialProvider.notifier).clear();
+    _secure = binding;
+    _callId = id;
+    _remoteDescSet = false;
+    _secureConnected = false;
+    _secureStopping = false;
+    state = ActiveCall(
+      callId: id,
+      peerNick: binding.peerLabel,
+      video: video,
+      outgoing: outgoing,
+      phase: CallPhase.ringing,
+      protection: CallProtection.establishing,
+    );
+    _ringTimer?.cancel();
+    _ringTimer = Timer(const Duration(seconds: 50), () {
+      if (ownsSecure(binding) && state?.callId == id) {
+        _notice('Нет ответа в секретном чате');
+        unawaited(_endSecure());
+      }
+    });
+  }
+
+  Future<void> receiveSecure(
+    SecureCallBinding binding,
+    SecureSignal signal,
+  ) async {
+    if (!binding.trusted) return;
+    if (signal.kind == 'offer') {
+      if (!_secureSlot(binding)) return;
+      _pendingOfferSdp = signal.sdp;
+      _beginSecure(binding, signal.id, signal.sdp!.contains('m=video'), false);
+      return;
+    }
+    if (!ownsSecure(binding) || _callId != signal.id) return;
+    if (signal.kind == 'end') {
+      await _endSecure(notify: false);
+    } else if (signal.kind == 'answer' &&
+        state?.outgoing == true &&
+        state?.phase == CallPhase.ringing &&
+        !_remoteDescSet) {
+      try {
+        await _securePreparing;
+        _requireSecure(binding);
+        if (_callId != signal.id || _remoteDescSet) return;
+        await _pc!.setRemoteDescription(
+          RTCSessionDescription(signal.sdp, 'answer'),
+        );
+        _requireSecure(binding);
+        _remoteDescSet = true;
+        await _stopRingback();
+        _requireSecure(binding);
+        _activateSecure();
+      } catch (_) {
+        if (ownsSecure(binding)) await _endSecure(failed: true);
+      }
+    }
+  }
+
+  void _activateSecure() {
+    _ringTimer?.cancel();
+    state = state?.copyWith(
+      phase: CallPhase.active,
+      cameraOff:
+          _captureMissingAtStart || (state!.video && !state!.ringCameraOn),
+    );
+    _showSecureLink();
+    _armStatsTick();
+  }
+
+  Future<void> _prepareSecure(SecureCallBinding binding) async {
+    if (_securePreparing != null || _secureStopping) return;
+    try {
+      await (_securePreparing = _negotiateSecure(binding));
+    } catch (_) {
+      if (ownsSecure(binding)) unawaited(_endSecure(failed: true));
+    } finally {
+      _securePreparing = null;
+    }
+  }
+
+  Future<void> _negotiateSecure(SecureCallBinding binding) async {
+    _requireSecure(binding);
+    // A long ring can outlive an epoch or an account. Refresh the verified
+    // pair before opening any device, even when the offer was valid earlier.
+    await binding.dm.sync().timeout(const Duration(seconds: 10));
+    _requireSecure(binding);
+    final cur = state!;
+    final pc = _pc = await _newPc(cur.callId);
+    _requireSecure(binding);
+    await _addLocal(pc, cur.video && cur.ringCameraOn);
+    _requireSecure(binding);
+    if (!cur.outgoing) {
+      await pc.setRemoteDescription(
+        RTCSessionDescription(_pendingOfferSdp, 'offer'),
+      );
+      _remoteDescSet = true;
+      _requireSecure(binding);
+    }
+    final raw = cur.outgoing
+        ? await pc.createOffer({})
+        : await pc.createAnswer({});
+    _requireSecure(binding);
+    await pc.setLocalDescription(
+      RTCSessionDescription(tuneOpusSdp(raw.sdp ?? ''), raw.type),
+    );
+    // Non-trickle: no candidates are ever sent via ordinary ice messages.
+    final elapsed = Stopwatch()..start();
+    while (elapsed.elapsed < const Duration(seconds: 6) &&
+        pc.iceGatheringState !=
+            RTCIceGatheringState.RTCIceGatheringStateComplete) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      _requireSecure(binding);
+    }
+    final sdp = (await pc.getLocalDescription())?.sdp;
+    _requireSecure(binding);
+    if (sdp == null || cur.video != sdp.contains('m=video')) {
+      throw StateError('Secure media unavailable');
+    }
+    await binding.transmit(cur.callId, cur.outgoing ? 'offer' : 'answer', sdp);
+    _requireSecure(binding);
+    if (!cur.outgoing) _activateSecure();
+  }
+
+  Future<void> leaveSecure(
+    SecureCallBinding binding, {
+    bool failed = false,
+  }) async {
+    if (ownsSecure(binding)) await _endSecure(failed: failed);
+  }
+
+  Future<void> _endSecure({bool notify = true, bool failed = false}) {
+    if (_secureClosing != null) return _secureClosing!;
+    final binding = _secure;
+    if (binding == null) return Future.value();
+    _secureStopping = true;
+    dlog(
+      'secure end=${failed
+          ? "failure"
+          : notify
+          ? "local"
+          : "remote"}',
+    );
+    _secureDeadline?.cancel();
+    _secureDeadline = null;
+    _ringTimer?.cancel();
+    final id = _callId;
+    if (ref.mounted) {
+      state = state?.copyWith(
+        protection: failed
+            ? CallProtection.failed
+            : CallProtection.establishing,
+      );
+      if (failed) {
+        _notice(
+          binding.trusted
+              ? 'Не удалось сохранить защиту. Звонок завершён.'
+              : 'Проверьте устройство. Защищённый звонок завершён.',
+        );
+      }
+    }
+    // Let an explicit exit finish its MLS notification while capture shuts
+    // down independently. Never delay closing the peer connection on the wire.
+    final delivery = notify && id != null && binding.trusted
+        ? binding
+              .transmit(id, 'end')
+              .timeout(const Duration(seconds: 3))
+              .catchError((_) {})
+        : Future<void>.value();
+    return _secureClosing = _releaseSecure(delivery);
+  }
+
+  Future<void> _releaseSecure(Future<void> delivery) async {
+    try {
+      // Stop any connected transport immediately. Drain in-flight capture before
+      // releasing the camera lock, even when the screen closes during setup.
+      try {
+        await _pc?.close();
+      } catch (_) {}
+      try {
+        await _securePreparing;
+      } catch (_) {}
+      await _cleanup();
+      await delivery;
+    } finally {
+      _secure = null;
+      _secureClosing = null;
+      _secureStopping = false;
+    }
+  }
+
   Future<void> startCall({
     String? peerNick,
     String? dmId,
@@ -1524,6 +2306,10 @@ class CallState extends Notifier<ActiveCall?> {
       dlog('offer ${SdpSummary.parse(sdp)}');
       final callId = await api.offer(peerNick: peerNick, dmId: dmId, sdp: sdp);
       _callId = callId;
+      // §2C.4b: the controller was registered by _newPc('') before the server
+      // assigned the id. Fill the real one in WITHOUT re-registering, so the
+      // recovery session (phase, deadlines, restart budget) is preserved.
+      _recovery.bindCallId(callId);
       state = state?.copyWith();
       for (final p in _pendingIce) {
         api
@@ -1609,6 +2395,11 @@ class CallState extends Notifier<ActiveCall?> {
   Future<void> acceptIncoming() async {
     final cur = state;
     if (cur == null || cur.outgoing) return;
+    final binding = _secure;
+    if (binding != null) {
+      if (cur.phase == CallPhase.ringing) await _prepareSecure(binding);
+      return;
+    }
     ref.read(callRedialProvider.notifier).clear();
     final api = ref.read(callApiProvider);
     try {
@@ -1660,6 +2451,7 @@ class CallState extends Notifier<ActiveCall?> {
   }
 
   Future<void> decline() async {
+    if (_secure != null) return _endSecure();
     final cur = state;
     if (cur == null) return;
     final disp = _displaced;
@@ -1697,10 +2489,26 @@ class CallState extends Notifier<ActiveCall?> {
   /// The accepted pending ([exceptPendingId]) keeps its dry offer while a
   /// displaced transport underneath is dropped. Idempotent (§38).
   Future<void> endAll({String? exceptPendingId}) async {
+    if (_secure != null) {
+      if (exceptPendingId != null &&
+          exceptPendingId == _callId &&
+          state?.phase == CallPhase.ringing &&
+          state?.outgoing == false) {
+        return;
+      }
+      return _endSecure();
+    }
     // From here on this call is finished, whatever the server round-trip
     // takes: transport events must stop steering it (§reconnect).
     _tearingDown = true;
     final cur = state;
+    // §2C.4l: attribute the termination before any teardown can obscure it.
+    if (cur != null) {
+      _endInitiator ??= 'local';
+      _endReason ??= (!cur.outgoing && cur.phase == CallPhase.ringing)
+          ? 'declined'
+          : 'hangup';
+    }
     if (cur != null &&
         !cur.outgoing &&
         cur.phase == CallPhase.ringing &&
@@ -1772,76 +2580,81 @@ class CallState extends Notifier<ActiveCall?> {
     state = cur.copyWith(ringCameraOn: !cur.ringCameraOn);
   }
 
-  /// Voice-channel behavior: turn the camera ON in an ongoing call. OFF is
-  /// always cheap (track.enabled, no renegotiation); ON needs a real one —
-  /// a fresh offer rides `call_renegotiate` over the same ICE transport,
-  /// the peer replies with the same push, answer:true.
+  /// Start video on an audio-only call. This is the single addTrack path.
+  /// Re-enabling a previously attached camera uses its existing sender.
   Future<void> enableCamera() async {
+    if (_secure != null) {
+      _notice('Для включения камеры начните новый защищённый видеозвонок');
+      return;
+    }
     final cur = state;
     final pc = _pc;
-    // The gate is REAL local capture, not the call's `video` flag: a
-    // renegotiated peer video (we currently receive) also sets that flag,
-    // and this side must still be able to turn its own camera on — the
-    // later renegotiation adds the track to the same transceiver.
     if (cur == null ||
         pc == null ||
         _cameraTracks().isNotEmpty ||
         cur.phase != CallPhase.active ||
-        _screen != null) {
+        _screen != null ||
+        _switchBusy ||
+        _tearingDown ||
+        _renegoLock) {
       return;
     }
-    if (_renegoLock) {
-      dlog('enable camera: renegotiation already running, skipped');
+    if (_videoSender != null) {
+      await _replaceCamera();
       return;
     }
-    _renegoLock = true;
-    // §epoch-guard (see [_enableAfterRelease]): nothing captured here may
-    // reach a session that has already been replaced.
     final epoch = _epoch;
-    final callId = cur.callId;
+    final owner = _cameraOwner;
+    bool current() =>
+        !_cameraWorkIsStale(epoch, cur.callId) && identical(pc, _pc);
+    MediaStream? pending;
+    RTCVideoRenderer? preview;
+    _renegoLock = true;
     try {
-      final cam = await _captureCamera(null);
+      final cam = await _captureCamera(null, deviceId: _selectedCameraId);
+      pending = cam;
+      if (cam != null) _pendingCaptures.add(cam);
+      if (!current()) return;
       if (cam == null) {
-        dlog('enable camera: device unavailable');
         _notice(cameraBlockNotice(_cameraBlock));
         return;
       }
-      if (_cameraWorkIsStale(epoch, callId)) {
-        await _discardStaleCapture(cam, 'late enable');
-        return;
-      }
-      _localVideo = cam;
-      final track = cam.getVideoTracks().first;
-      // Adopt the track into the main local stream where toggles and the
-      // screen-share switchback expect to find it.
-      try {
-        await _local?.addTrack(track);
-      } catch (_) {
-        // Some platforms refuse cross-stream adoption; [_cameraTracks]
-        // covers the extra container either way.
-      }
+      final track = cam.getVideoTracks().single;
+      track.enabled = false;
+      final renderer = RTCVideoRenderer();
+      preview = renderer;
+      await renderer.initialize();
+      if (!current()) return;
+      renderer.srcObject = cam;
       final sender = await pc.addTrack(track, cam);
+      if (!current()) return;
+      track.enabled = true;
       _videoSender = sender;
+      _localVideo = cam;
+      _localR = renderer;
+      preview = null;
+      _pendingCaptures.remove(cam);
+      pending = null;
       dlog('late camera enabled: track=${track.id}');
-      // Bind the self-view FIRST: the `video: true` flip below rebuilds
-      // the UI, and self-preview must exist only for a REAL capture
-      // (never a placeholder box).
-      _localR = RTCVideoRenderer();
-      await _localR!.initialize();
-      _localR!.srcObject = cam;
       state = state?.copyWith(video: true, cameraOff: false);
-      // One offer/answer round on top of the live transport. The peer's
-      // answer arrives as a push and completes the completer, so the
-      // completer must exist BEFORE the offer goes out.
       _renegoWait = Completer<bool>();
       await _renegotiateVideo(cur.callId);
-      _startQuality();
+      if (current()) _startQuality();
     } catch (e) {
-      dlog('enable camera failed: $e');
-      _notice('Не вышло включить камеру');
+      if (current()) {
+        dlog('enable camera failed: ${e.runtimeType}');
+        _notice('Не вышло включить камеру');
+      }
     } finally {
-      _renegoWait = null;
-      _renegoLock = false;
+      await _releasePending(pending, 'camera enable cancelled');
+      try {
+        await preview?.dispose();
+      } catch (_) {}
+      if (_cameraTracks().isEmpty) CameraLock.release(owner: owner);
+      if (epoch == _epoch) {
+        _renegoWait = null;
+        _renegoLock = false;
+      }
     }
   }
 
@@ -1849,20 +2662,61 @@ class CallState extends Notifier<ActiveCall?> {
   /// `call_renegotiate` over the same ICE transport, the peer's answer
   /// comes back as the same push (answer:true). True when the peer
   /// confirmed the new m-line.
-  Future<bool> _renegotiateVideo(String callId) async {
+  Future<bool> _renegotiateVideo(
+    String callId, {
+    bool iceRestart = false,
+  }) async {
+    if (_secure != null) return false;
     final pc = _pc;
     if (pc == null) return false;
     try {
-      final rawOffer = await pc.createOffer({});
+      // §2C.4g: a real ICE restart needs restartIce() BEFORE the offer, and the
+      // offer itself must come from createOffer(iceRestart: true). The previous
+      // implementation discarded that offer and read getLocalDescription(),
+      // which still held the PREVIOUS generation - so the peer received stale
+      // ICE credentials and no new candidates were ever gathered.
+      if (iceRestart) {
+        await pc.restartIce();
+      }
+      // Stage 2C.3: register the local offer with the glare policy BEFORE creating
+      // it, so a peer offer that lands mid-flight is detected as a collision
+      // and a late answer can be recognised as ours.
+      final policy = _negotiationPolicy;
+      final begin = policy.beginLocalOffer();
+      if (begin.generation < 0) {
+        dlog('renegotiate offer skipped: ${begin.reason}');
+        return false;
+      }
+      final rawOffer = await pc.createOffer(
+        iceRestart ? <String, dynamic>{'iceRestart': true} : {},
+      );
       final offer = RTCSessionDescription(
         tuneOpusSdp(rawOffer.sdp ?? ''),
         rawOffer.type,
       );
       await pc.setLocalDescription(offer);
+      policy.endLocalOffer();
       final sdp = (await pc.getLocalDescription())?.sdp ?? '';
       dlog('renegotiate offer ${SdpSummary.parse(sdp)}');
+      // §2C.4k: measure the EXACT string handed to the API (not the rawOffer).
+      // Length-only instrumentation: no SDP body, no ICE pwd, no tokens.
+      if (kDebugMode) {
+        final cands = RegExp(r'a=candidate:').allMatches(sdp).length;
+        final hostN = RegExp(r' typ host').allMatches(sdp).length;
+        final srflxN = RegExp(r' typ srflx').allMatches(sdp).length;
+        final relayN = RegExp(r' typ relay').allMatches(sdp).length;
+        final mlines = RegExp('^m=', multiLine: true).allMatches(sdp).length;
+        final short = callId.length > 8 ? callId.substring(0, 8) : callId;
+        dlog(
+          'renego send role=${state?.outgoing == true ? 'caller' : 'callee'} '
+          'call=$short len=${sdp.length} mlines=$mlines '
+          'cand=$cands host=$hostN srflx=$srflxN relay=$relayN '
+          'iceRestart=$iceRestart signaling=${await pc.getSignalingState()}',
+        );
+      }
       await ref.read(callApiProvider).renegotiate(callId: callId, sdp: sdp);
-      final ok = await _renegoWait?.future.timeout(
+      final ok =
+          await _renegoWait?.future.timeout(
             const Duration(seconds: 15),
             onTimeout: () => false,
           ) ??
@@ -1871,7 +2725,11 @@ class CallState extends Notifier<ActiveCall?> {
         dlog('renegotiation answer missing: peer stays video-less');
         // Keep our capture alive: the frames are just muted for the
         // peer until they answer a later renegotiation.
-        _notice('Собеседник не подтвердил камеру');
+        // An ICE restart is a different story: the peer not answering is a
+        // failed recovery, not a muted camera, so it must not claim one.
+        if (!iceRestart) {
+          _notice('Собеседник не подтвердил камеру');
+        }
       } else {
         dlog('renegotiation complete: video m-line live');
       }
@@ -1906,7 +2764,8 @@ class CallState extends Notifier<ActiveCall?> {
   /// the holder transceiver (§call-type) - one offer/answer round, guarded
   /// like [enableCamera] against a parallel renegotiation.
   Future<void> _ensureVideoSends() async {
-    if (await _senderCanSendVideo()) return;
+    final epoch = _epoch;
+    if (await _senderCanSendVideo() || !ref.mounted || epoch != _epoch) return;
     final cur = state;
     if (cur == null || _renegoLock) return;
     _renegoLock = true;
@@ -1915,325 +2774,364 @@ class CallState extends Notifier<ActiveCall?> {
       _renegoWait = Completer<bool>();
       await _renegotiateVideo(cur.callId);
     } finally {
-      _renegoWait = null;
-      _renegoLock = false;
+      if (epoch == _epoch) {
+        _renegoWait = null;
+        _renegoLock = false;
+      }
     }
   }
 
   void toggleMute() {
     final cur = state;
     if (cur == null) return;
+    if (_micState == _MicState.unavailable) {
+      _notice('Выберите микрофон в настройках');
+      return;
+    }
     final muted = !cur.muted;
-    _local?.getAudioTracks().forEach((t) => t.enabled = !muted);
+    if (_micState != _MicState.switching) {
+      (_localMic ?? _local)?.getAudioTracks().forEach(
+        (t) => t.enabled = !muted,
+      );
+    }
     state = cur.copyWith(muted: muted);
   }
 
-  /// Camera toggle, now also the entry point for the late enable: a call
-  /// without a local video track routes to [enableCamera] (renegotiation),
-  /// a call with one stays on the cheap enabled flip.
+  /// Off releases native capture. The video sender survives, so an explicit
+  /// re-enable can replace its track without creating a second m-line.
   Future<void> toggleCamera() async {
     final cur = state;
-    if (cur == null) return;
+    if (cur == null || _tearingDown) return;
     if (_cameraTracks().isEmpty) {
       if (cur.phase != CallPhase.active || cur.sharingScreen) return;
-      // Tracks released but the video m-line is alive (the camera was
-      // turned off via the real release): re-enable is replaceTrack only.
-      if (_videoSender != null) {
-        await _enableAfterRelease();
-        return;
+      if (_videoSender == null) {
+        await enableCamera();
+      } else {
+        await _replaceCamera();
       }
-      await enableCamera();
       return;
     }
-    final off = !cur.cameraOff;
-    if (off) {
-      // REAL release (§camera-release): the old enabled-flip kept the
-      // capture grabber alive with the light on and locked the device
-      // against other apps. The video m-line survives via replaceTrack
-      // (null) - no renegotiation when the camera comes back.
-      try {
-        await _videoSender?.replaceTrack(null);
-      } catch (_) {
-        dlog('camera off: replaceTrack(null) failed, capture continues');
-      }
-      final olds = _cameraTracks();
-      for (final t in olds) {
-        // Native order quirk (§plugin-dispose-quirk): trackDispose runs
-        // StopCapture ONLY while the track is still attached to a known
-        // stream. Removing first detaches it and the dispose never finds
-        // it - the grabber stays alive forever (2026-10-13 stuck camera;
-        // OS ConsentStore showed no Stop event). Strict order: stop
-        // FIRST, removeTrack after.
-        try {
-          await t.stop();
-          dlog('camera released: label=${t.label} (camera off)');
-        } catch (_) {}
-        try {
-          await _local?.removeTrack(t);
-        } catch (_) {}
-      }
-      await _releaseStream(_localVideo, 'camera off', silent: true);
-      _localVideo = null;
-      if (_localR != null) _localR!.srcObject = null;
-      // The capture is gone - its learning is stale (§switch-camera).
-      resetCaptureLearning();
-      // The device is really free: the second instance / another app can
-      // take it while our camera is off; re-enabling re-acquires.
-      CameraLock.release();
-    }
-    state = cur.copyWith(cameraOff: off);
-  }
-
-  /// Camera ON after a REAL release (§camera-release): the video m-line is
-  /// still there (replaceTrack(null) kept the transceiver), so the fresh
-  /// capture lands via replaceTrack with no renegotiation. If the second
-  /// instance took the device while we were off, the open fails and the
-  /// notice says so.
-  Future<void> _enableAfterRelease() async {
-    final cur = state;
-    final pc = _pc;
-    if (cur == null ||
-        pc == null ||
-        _videoSender == null ||
-        cur.phase != CallPhase.active ||
-        _screen != null) {
-      return;
-    }
-    if (_switchBusy) return;
-    _switchBusy = true;
-    // §epoch-guard: the capture below takes seconds; the session may end or
-    // change under us, and a stale track must never touch this sender.
+    // A user asking for privacy while replaceTrack is waiting cancels the
+    // pending switch. An asynchronous completion cannot turn the camera on.
+    final turn = ++_cameraTurn;
     final epoch = _epoch;
-    final callId = cur.callId;
-    try {
-      final cam = await _captureCamera(null);
-      if (cam == null) {
-        dlog('camera re-enable: device unavailable');
-        _notice(cameraBlockNotice(_cameraBlock));
-        return;
-      }
-      if (_cameraWorkIsStale(epoch, callId)) {
-        await _discardStaleCapture(cam, 're-enable');
-        return;
-      }
-      final track = cam.getVideoTracks().first;
-      await _videoSender!.replaceTrack(track);
-      if (_cameraWorkIsStale(epoch, callId)) {
-        await _discardStaleCapture(cam, 're-enable after replaceTrack');
-        try {
-          await _videoSender!.replaceTrack(null);
-        } catch (_) {}
-        return;
-      }
-      try {
-        await _local?.addTrack(track);
-      } catch (_) {}
-      await _localVideo?.dispose();
-      _localVideo = cam;
-      if (_localR != null) _localR!.srcObject = cam;
-      state = state?.copyWith(video: true, cameraOff: false);
-      resetCaptureLearning();
-      await _applyTier();
-      dlog('camera re-enabled: replaceTrack onto the live sender');
-      // The holder m-line is negotiated recvonly (§call-type): attaching a
-      // capture alone would send nothing, so raise it with one round.
-      await _ensureVideoSends();
-    } catch (e) {
-      dlog('camera re-enable failed: $e');
-      _notice('Не вышло включить камеру');
-    } finally {
-      _switchBusy = false;
-    }
+    final owner = _cameraOwner;
+    bool current() =>
+        turn == _cameraTurn && !_cameraWorkIsStale(epoch, cur.callId);
+    await _detachCamera(
+      _screen == null ? _videoSender : null,
+      current,
+      'camera off',
+    );
+    if (current()) CameraLock.release(owner: owner);
   }
 
-  /// LIVE camera device change (settings dropdown during a call,
-  /// §switch-camera). The user's confirmed contract: a device 'driver
-  /// change' is a CYCLE - OFF, switch, ON. Some stacks (NVIDIA Broadcast
-  /// holding the physical camera as its source) keep the old DirectShow
-  /// pin busy while the call runs, so the old capture is FULLY released
-  /// first, then the requested device opens through the same probe
-  /// ladder, then the fresh track lands via replaceTrack (no
-  /// renegotiation). CameraLock is owned continuously by this instance
-  /// across the whole cycle: no release/reacquire window, no double lock.
-  /// On a failed open the PREVIOUS device is re-opened automatically (the
-  /// call keeps its camera); if that also fails, the call sits in the
-  /// camera-off state and the user re-enables manually.
-  ///
-  /// [auto] marks the «Автоматически» choice (no named device): the walk
-  /// over other cameras is allowed, because taking the best WORKING camera
-  /// is exactly what that pick means. A named device never gets traded for
-  /// another one.
-  Future<bool> switchCamera(String deviceId, {bool auto = false}) async {
+  /// Keep ownership of the file lock during an off → switch → on cycle.
+  /// Only the startup camera shares its MediaStream with the microphone.
+  Future<void> _detachCamera(
+    RTCRtpSender? sender,
+    bool Function() current,
+    String reason,
+  ) async {
+    final local = _local;
+    final extra = _localVideo;
+    final tracks =
+        local?.getVideoTracks().toList() ?? const <MediaStreamTrack>[];
+    try {
+      await sender?.replaceTrack(null);
+    } catch (e) {
+      dlog('camera detach rejected: ${e.runtimeType}, stopping the tracks');
+    }
+    if (!current()) return;
+    for (final t in tracks) {
+      // §plugin-dispose-quirk: StopCapture needs a track in a known stream.
+      try {
+        await t.stop();
+        dlog('camera released: label=${t.label} ($reason)');
+      } catch (_) {}
+      try {
+        await local!.removeTrack(t);
+      } catch (_) {}
+    }
+    await _releaseStream(extra, reason);
+    if (!current()) return;
+    _localVideo = null;
+    if (_screen == null) _localR?.srcObject = null;
+    resetCaptureLearning();
+    state = state?.copyWith(cameraOff: true);
+  }
+
+  /// The ID comes from the actual capture. Settings retain a working fallback
+  /// when an automatic switch had to walk past the default camera.
+  String? get activeCameraId =>
+      _cameraTracks().isEmpty || _openedCameraId.isEmpty
+      ? null
+      : _openedCameraId;
+
+  /// §switch-camera: a failed named pick restores the previous physical
+  /// device. When camera-off, apply the pick on the next explicit enable.
+  Future<bool> switchCamera(String deviceId, {bool auto = false}) =>
+      _replaceCamera(target: deviceId, auto: auto);
+
+  Future<bool> _replaceCamera({String? target, bool auto = false}) async {
     final cur = state;
+    final sender = _videoSender;
     if (cur == null ||
+        _pc == null ||
         cur.phase != CallPhase.active ||
         _screen != null ||
-        _videoSender == null) {
+        _switchBusy ||
+        _tearingDown) {
       return false;
     }
-    if (_switchBusy) return false;
-    _switchBusy = true;
-    // Skip only when the device is REALLY live (not camera-off: after the
-    // real release the id in _openedCameraId is stale history).
-    if (!cur.cameraOff && deviceId.isNotEmpty && deviceId == _openedCameraId) {
-      dlog('camera switch skipped: device already active');
-      _switchBusy = false;
+    if (target != null && (cur.cameraOff || target == activeCameraId)) {
+      _selectedCameraId = auto ? null : target;
       return true;
     }
-    final stored = await MediaPrefs.cameraDeviceId();
-    final previousDevice = _openedCameraId;
-    final wasOff = cur.cameraOff;
-    // §epoch-guard: a device switch is the longest camera operation (open +
-    // probes + restore). It must never publish into a session that ended
-    // while it was running.
+    if (sender == null) return false;
     final epoch = _epoch;
-    final callId = cur.callId;
+    final turn = ++_cameraTurn;
+    final owner = _cameraOwner;
+    final previous = activeCameraId;
+    bool current() =>
+        turn == _cameraTurn &&
+        !_cameraWorkIsStale(epoch, cur.callId) &&
+        identical(sender, _videoSender) &&
+        _screen == null;
+    final operation = _switchOwner = Object();
     try {
-      // 1) END the current capture (the OFF half of the cycle, §switch-camera):
-      // the old DirectShow pin must be fully closed before the target
-      // device opens.
-      try {
-        await _videoSender!.replaceTrack(null);
-      } catch (e) {
-        dlog('camera switch: replaceTrack(null) failed ($e), capture continues');
+      if (target != null) {
+        await _detachCamera(sender, current, 'device switch off');
+        if (!current()) return false;
       }
-      for (final t in _cameraTracks()) {
-        // Native order quirk (§plugin-dispose-quirk): stop FIRST (this is
-        // what runs StopCapture), removeTrack after.
-        try {
-          await t.stop();
-          dlog('camera released: label=${t.label} (device switch off)');
-        } catch (_) {}
-        try {
-          await _local?.removeTrack(t);
-        } catch (_) {}
+      final applied = await _attachCamera(
+        sender,
+        current,
+        target ?? _selectedCameraId,
+        auto: auto,
+      );
+      if (!current()) return false;
+      if (applied && target != null) {
+        _selectedCameraId = auto ? null : target;
       }
-      await _releaseStream(_localVideo, 'device switch off', silent: true);
-      _localVideo = null;
-      if (_localR != null) _localR!.srcObject = null;
-      if (!wasOff) state = state?.copyWith(cameraOff: true);
+      if (!applied) {
+        final notice = cameraBlockNotice(_cameraBlock);
+        if (previous != null) {
+          final restored = await _attachCamera(sender, current, previous);
+          if (!current()) return false;
+          if (restored) dlog('camera switch failed, previous device restored');
+        }
+        _notice(notice);
+      }
+      if (_localVideo == null) return false;
+      await _applyTier();
+      if (!current()) return false;
+      // The holder m-line can be recvonly. Raise it in a single round.
+      await _ensureVideoSends();
+      return current() && applied;
+    } finally {
+      if (turn == _cameraTurn && _cameraTracks().isEmpty) {
+        CameraLock.release(owner: owner);
+      }
+      if (identical(_switchOwner, operation)) _switchOwner = null;
+    }
+  }
 
-      // 2) OPEN the requested device. The instance still owns CameraLock
-      // (acquire is idempotent), so the second instance cannot interleave.
+  /// Own the stream until the sender accepts it. In particular a rejected
+  /// replacement must stop before an attempted restore on the same driver.
+  Future<bool> _attachCamera(
+    RTCRtpSender sender,
+    bool Function() current,
+    String? target, {
+    bool auto = false,
+  }) async {
+    MediaStream? pending;
+    try {
       final cam = await _captureCamera(
         null,
-        deviceId: deviceId,
+        deviceId: target,
         keepLockOnFail: true,
         allowOtherDevices: auto,
       );
-      if (cam == null) {
-        throw StateError('device unavailable');
-      }
-      if (_cameraWorkIsStale(epoch, callId)) {
-        await _discardStaleCapture(cam, 'switch');
-        return false;
-      }
-      final newTrack = cam.getVideoTracks().first;
-      if (wasOff) newTrack.enabled = false;
-
-      // 3) BIND the fresh track (the ON half of the cycle).
-      await _videoSender!.replaceTrack(newTrack);
-      if (_cameraWorkIsStale(epoch, callId)) {
-        await _discardStaleCapture(cam, 'switch after replaceTrack');
-        return false;
-      }
-      try {
-        await _local?.addTrack(newTrack);
-      } catch (_) {}
-      _localVideo = cam;
-      if (_localR != null) _localR!.srcObject = cam;
-      resetCaptureLearning();
-      await _applyTier();
-      // The capture state follows the cycle: an off-camera selection
-      // keeps the off intent (the new track starts disabled), a live
-      // switch ends capturing again.
-      state = state?.copyWith(video: true, cameraOff: wasOff);
-      dlog('camera switched: sender now ${newTrack.id}');
-      await _ensureVideoSends();
-      return true;
+      if (cam == null) return false;
+      pending = cam;
+      _pendingCaptures.add(cam);
+      final track = cam.getVideoTracks().single;
+      return await bindReplacementTrack(
+        track: track,
+        sender: sender,
+        current: current,
+        shouldSend: () => true,
+        adopt: () {
+          _localR?.srcObject = cam;
+          _localVideo = cam;
+          _pendingCaptures.remove(cam);
+          pending = null;
+          state = state?.copyWith(video: true, cameraOff: false);
+          dlog('camera attached: sender now ${track.id}');
+        },
+      );
     } catch (e) {
-      dlog('camera switch failed: $e');
-      // AUTO-RESTORE: re-open the previous device so the call keeps its
-      // camera (§switch-camera). The lock is still ours.
-      MediaStream? restored;
-      if (previousDevice.isNotEmpty) {
-        try {
-          restored = await _captureCamera(
-            null,
-            deviceId: previousDevice,
-            keepLockOnFail: true,
-          );
-        } catch (_) {}
-      }
-      if (restored != null) {
-        if (_cameraWorkIsStale(epoch, callId)) {
-          // The call is gone: the restore must not resurrect it anywhere.
-          await _discardStaleCapture(restored, 'switch restore');
-        } else {
-          final t = restored.getVideoTracks().first;
-          if (wasOff) t.enabled = false;
-          try {
-            await _videoSender!.replaceTrack(t);
-          } catch (_) {}
-          try {
-            await _local?.addTrack(t);
-          } catch (_) {}
-          _localVideo = restored;
-          if (_localR != null) _localR!.srcObject = restored;
-          state = state?.copyWith(video: true, cameraOff: wasOff);
-          dlog('camera switch failed, previous device restored');
-          await _ensureVideoSends();
-        }
-      }
-      await MediaPrefs.setCameraDeviceId(stored);
-      _notice(cameraBlockNotice(_cameraBlock));
+      dlog('camera replacement failed: ${e.runtimeType}');
       return false;
     } finally {
-      _switchBusy = false;
+      await _releasePending(pending, 'camera replacement cancelled');
     }
   }
 
-  /// LIVE microphone change: replaceTrack on the same audio sender
-  /// (§switch-camera). The meeting keeps running; a failed open restores
-  /// the stored pick.
-  Future<bool> switchMicrophone(String deviceId) async {
-    final cur = state;
-    if (cur == null || cur.phase != CallPhase.active || _audioSender == null) {
-      return false;
-    }
-    if (_switchBusy) return false;
-    _switchBusy = true;
-    final stored = await MediaPrefs.micDeviceId();
+  /// On Windows flutter_webrtc changes the process input when opening a
+  /// stream, before replaceTrack. A rejected switch must also restore that
+  /// input. Keep the existing sender disabled throughout this operation.
+  Future<bool> _restoreMicInput(String id, bool Function() stale) async {
+    MediaStream? rollback;
     try {
+      if (await _listedInput('audioinput', id) != true || stale()) return false;
+      final constraints = await _micConstraints(overrideMicId: id);
+      if (stale()) return false;
       final stream = await navigator.mediaDevices.getUserMedia({
-        'audio': await _micConstraints(overrideMicId: deviceId),
+        'audio': constraints,
         'video': false,
       });
-      final newTrack = stream.getAudioTracks().first;
-      final olds = _local?.getAudioTracks() ?? const [];
-      await _audioSender!.replaceTrack(newTrack);
-      for (final t in olds) {
-        // Same native order quirk (§plugin-dispose-quirk): stop FIRST.
-        try {
-          await t.stop();
-          dlog('microphone released: label=${t.label} (mic switch)');
-        } catch (_) {}
-        try {
-          await _local?.removeTrack(t);
-        } catch (_) {}
-      }
-      try {
-        await _local?.addTrack(newTrack);
-      } catch (_) {}
-      dlog('microphone switched: sender now ${newTrack.id}');
-      return true;
-    } catch (e) {
-      dlog('microphone switch failed: $e');
-      _notice('Не вышло сменить микрофон');
-      await MediaPrefs.setMicDeviceId(stored);
+      rollback = stream;
+      _pendingCaptures.add(stream);
+      if (stale()) return false;
+      final track = stream.getAudioTracks().single;
+      track.enabled = false;
+      return track.getSettings()['deviceId'] == id &&
+          await _listedInput('audioinput', id) == true;
+    } catch (_) {
       return false;
     } finally {
-      _switchBusy = false;
+      await _releasePending(rollback, 'mic restore check');
+    }
+  }
+
+  /// Capture replacement in isolation. During the await in replaceTrack the
+  /// user may have muted or ended the call. A new track is always disabled
+  /// until the sender belongs to this epoch and the current mute is known.
+  Future<bool> switchMicrophone(String deviceId) async {
+    final cur = state;
+    final sender = _audioSender;
+    final initial = _local;
+    if (cur == null ||
+        cur.phase != CallPhase.active ||
+        sender == null ||
+        initial == null ||
+        _switchBusy ||
+        _tearingDown) {
+      return false;
+    }
+    final epoch = _epoch;
+    bool stale() =>
+        _cameraWorkIsStale(epoch, cur.callId) ||
+        !identical(sender, _audioSender) ||
+        !identical(initial, _local);
+    final operation = _switchOwner = Object();
+    final verify = _windowsInput && deviceId.isNotEmpty;
+    MediaStream? pending;
+    String? previousId;
+    var changingInput = false;
+    try {
+      if (verify) {
+        final present = await _listedInput('audioinput', deviceId);
+        if (stale()) return false;
+        if (present == false) {
+          _notice('Выбранный микрофон недоступен');
+          return false;
+        }
+      }
+      final audio = await _micConstraints(overrideMicId: deviceId);
+      if (stale()) return false;
+      if (verify) {
+        final existing = (_localMic ?? initial).getAudioTracks();
+        previousId = existing.firstOrNull?.getSettings()['deviceId'] as String?;
+        _micState = _MicState.switching;
+        changingInput = true;
+        for (final track in existing) {
+          track.enabled = false;
+        }
+      }
+      final stream = await navigator.mediaDevices.getUserMedia({
+        'audio': audio,
+        'video': false,
+      });
+      pending = stream;
+      _pendingCaptures.add(stream);
+      if (stale()) return false;
+      final track = stream.getAudioTracks().single;
+      if (verify) {
+        // The Windows plugin may echo sourceId for a miss. Check the
+        // refreshed list as well as getSettings before binding anything.
+        track.enabled = false;
+        if (track.getSettings()['deviceId'] != deviceId ||
+            await _listedInput('audioinput', deviceId) != true) {
+          throw StateError('unconfirmed microphone input');
+        }
+        if (stale()) return false;
+      }
+      final previous = _localMic;
+      final adopted = await bindReplacementTrack(
+        track: track,
+        sender: sender,
+        current: () => !stale(),
+        shouldSend: () => !state!.muted,
+        adopt: () {
+          _localMic = stream;
+          _micState = _MicState.ready;
+          changingInput = false;
+          _pendingCaptures.remove(stream);
+          pending = null;
+        },
+      );
+      if (!adopted) return false;
+
+      if (previous != null) {
+        await _releaseStream(previous, 'mic switch');
+      } else {
+        // Initial audio shares its stream with the camera. Stop only that
+        // track. getAudioTracks() is a live list on flutter_webrtc Windows.
+        for (final old in initial.getAudioTracks().toList()) {
+          try {
+            await old.stop();
+            dlog('microphone released: label=${old.label} (mic switch)');
+          } catch (_) {}
+          try {
+            await initial.removeTrack(old);
+          } catch (_) {}
+        }
+      }
+      if (stale()) return false;
+      dlog('microphone switched: sender now ${track.id}');
+      return true;
+    } catch (e) {
+      if (!stale()) {
+        dlog('microphone switch failed: ${e.runtimeType}');
+        _notice('Не вышло сменить микрофон');
+      }
+      return false;
+    } finally {
+      try {
+        await _releasePending(pending, 'mic switch cancelled');
+        if (changingInput && !stale()) {
+          final id = previousId;
+          final restored =
+              id != null && id.isNotEmpty && await _restoreMicInput(id, stale);
+          if (!stale()) {
+            if (restored) {
+              _micState = _MicState.ready;
+              for (final old in (_localMic ?? initial).getAudioTracks()) {
+                old.enabled = !state!.muted;
+              }
+            } else {
+              _micState = _MicState.unavailable;
+              state = state?.copyWith(muted: true);
+              _notice('Не удалось вернуть микрофон. Выберите его в настройках');
+            }
+          }
+        }
+      } finally {
+        if (identical(_switchOwner, operation)) _switchOwner = null;
+      }
     }
   }
 
@@ -2241,6 +3139,7 @@ class CallState extends Notifier<ActiveCall?> {
   /// same video m-line, so the remote side just sees the new picture).
   /// Desktop-only button: active video calls.
   Future<void> toggleScreenShare() async {
+    if (_secure != null) return;
     final cur = state;
     final pc = _pc;
     if (cur == null ||
@@ -2291,7 +3190,7 @@ class CallState extends Notifier<ActiveCall?> {
           await _screen!.dispose();
         } catch (_) {}
         _screen = null;
-        if (_localR != null) _localR!.srcObject = _local;
+        _localR?.srcObject = _localVideo ?? _local;
         state = state?.copyWith(sharingScreen: false);
         _holdLearning();
         _applyTier();
@@ -2316,10 +3215,10 @@ class CallState extends Notifier<ActiveCall?> {
       final remoteVideo = _remoteStream?.getVideoTracks().isNotEmpty ?? false;
       return buildDebugSummary(
         platform: platformTag(),
-        callId: cur.callId,
+        callId: _secure == null ? cur.callId : 'secure',
         role: cur.outgoing ? 'caller' : 'callee',
-        localAudioTracks: local?.getAudioTracks().length ?? 0,
-        localVideoTracks: local?.getVideoTracks().length ?? 0,
+        localAudioTracks: (_localMic ?? local)?.getAudioTracks().length ?? 0,
+        localVideoTracks: _cameraTracks().length,
         signalingState: (await pc.getSignalingState()).toString(),
         iceGatheringState: (await pc.getIceGatheringState()).toString(),
         iceConnectionState: (await pc.getIceConnectionState()).toString(),
@@ -2329,14 +3228,91 @@ class CallState extends Notifier<ActiveCall?> {
         stats: stats,
       );
     } catch (e) {
-      return 'stats failed: $e';
+      return 'stats failed: ${e.runtimeType}';
     }
   }
 
-  Future<void> _logStatsSnapshot(String why) async {
+  Future<void> _logStatsSnapshot(
+    String why, {
+    bool forceCandidatePairs = false,
+  }) async {
+    // §2C.4l: never sample a transport that is gone or going away. Without
+    // this a late ICE event after teardown produced
+    // `stats failed: ... getSignalingState() peerConnection is null`.
+    if (!diagnosticsAllowed(
+      hasTransport: _pc != null,
+      tearingDown: _tearingDown,
+    )) {
+      return;
+    }
     try {
-      dlog('stats [$why]\n${await diagnosticsSummary()}');
-    } catch (_) {}
+      final base = await diagnosticsSummary();
+      // The PC may have been closed across the await: classify AFTER it, so a
+      // teardown race drops the sample while a live-call failure is reported.
+      switch (classifyDiagnostics(
+        summary: base,
+        hasTransport: _pc != null,
+        tearingDown: _tearingDown,
+      )) {
+        case DiagnosticsOutcome.drop:
+          return;
+        case DiagnosticsOutcome.reportFailure:
+          // Diagnostic breakage during a live call must stay visible.
+          dlog('stats [$why] failed: $base');
+          return;
+        case DiagnosticsOutcome.emit:
+          break;
+      }
+      final extra = forceCandidatePairs ? await _candidatePairDump() : '';
+      dlog('stats [$why]\n$base$extra');
+    } catch (e) {
+      // A real error during a live call must stay visible; teardown noise is
+      // already filtered above.
+      if (_pc != null && !_tearingDown) {
+        dlog('stats [$why] failed: ${e.runtimeType}');
+      }
+    }
+  }
+
+  /// §2C.4d: candidate-pair snapshot captured AT a native ICE transition.
+  ///
+  /// Diagnostic only. Missing fields print as `absent` — never substituted with
+  /// zero, because "0 requestsSent" would read as "checks were not attempted"
+  /// while the truth may be "the plugin does not expose this field".
+  Future<String> _candidatePairDump() async {
+    final pc = _pc;
+    if (pc == null || _tearingDown) return '\nPAIRS no-peer-connection';
+    final all = await pc.getStats();
+    final cands = <String, Map<dynamic, dynamic>>{
+      for (final r in all.where((r) => r.type.contains('candidate')))
+        r.id: r.values,
+    };
+    String g(Map<dynamic, dynamic> v, String k) {
+      final val = v[k];
+      return val == null ? 'absent' : '$val';
+    }
+
+    final selected = StatsSummary.selectedPairs(all);
+    final out = StringBuffer('\nPAIRS selected=${selected.length}');
+    for (final r in all.where((r) => r.type == 'candidate-pair')) {
+      final v = r.values;
+      final l = cands[v['localCandidateId']] ?? <dynamic, dynamic>{};
+      final rm = cands[v['remoteCandidateId']] ?? <dynamic, dynamic>{};
+      out.write(
+        '\nPAIR selected=${selected.contains(r.id)}'
+        ' local=${g(l, 'candidateType')} remote=${g(rm, 'candidateType')}'
+        ' state=${g(v, 'state')} nominated=${g(v, 'nominated')}'
+        ' reqSent=${g(v, 'requestsSent')}'
+        ' respRecv=${g(v, 'responsesReceived')}'
+        ' reqRecv=${g(v, 'requestsReceived')}'
+        ' respSent=${g(v, 'responsesSent')}'
+        ' rtt=${g(v, 'currentRoundTripTime')}'
+        ' outBitrate=${g(v, 'availableOutgoingBitrate')}'
+        ' bytesSent=${g(v, 'bytesSent')}'
+        ' bytesRecv=${g(v, 'bytesReceived')}',
+      );
+    }
+    return out.toString();
   }
 
   void setMinimized(bool minimized) {
@@ -2350,6 +3326,7 @@ class CallState extends Notifier<ActiveCall?> {
   }
 
   void _onPush(Map<String, dynamic> ev) {
+    if (_secure != null) return;
     switch (ev['type']?.toString()) {
       case 'call_incoming':
         final marker = parseSfuMarker((ev['sdp'] ?? '').toString());
@@ -2427,6 +3404,22 @@ class CallState extends Notifier<ActiveCall?> {
       final sdp = (ev['sdp'] ?? '').toString();
       if (sdp.isEmpty) throw StateError('empty renegotiate answer');
       dlog('renegotiate answer ${SdpSummary.parse(sdp)}');
+      // Stage 2C.3: glare arbitration. An answer for a negotiation we are no
+      // longer awaiting (we rolled back, or the peer was ignored) must NOT be
+      // applied - it would mutate a session it does not belong to.
+      final verdict = _negotiationPolicy.onRemoteDescription(
+        type: PnDescriptionType.answer,
+        signalingState: await _signalingFor(),
+        sdp: sdp,
+      );
+      if (verdict.action == PnAction.ignoreStaleAnswer) {
+        dlog('renegotiate answer IGNORED as stale: ${verdict.reason}');
+        // P1 FIX: a stale answer is NOT a failure of the camera renegotiation
+        // that may be waiting. Completing the wait with `false` here would pop
+        // «Собеседник не подтвердил камеру» for an ICE-restart answer that was
+        // simply not ours. The wait keeps running and its own timeout decides.
+        return;
+      }
       await _pc?.setRemoteDescription(RTCSessionDescription(sdp, 'answer'));
       _remoteDescSet = true;
       await _flushRemoteIce();
@@ -2448,19 +3441,70 @@ class CallState extends Notifier<ActiveCall?> {
       final sdp = (ev['sdp'] ?? '').toString();
       if (sdp.isEmpty) return;
       dlog('peer renegotiate offer ${SdpSummary.parse(sdp)}');
+      // §2C.4l: SDP state-machine trace for simultaneous camera offers.
+      // Debug-only. Logs states and lengths - never the SDP body or ICE pwd.
+      final opId =
+          'rnego-${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}';
+      final t0 = DateTime.now();
+      Future<void> snap(String tag) async {
+        if (!kDebugMode) return;
+        final local = await _safeDesc(pc.getLocalDescription);
+        final remote = await _safeDesc(pc.getRemoteDescription);
+        final short = cur.callId.length > 8
+            ? cur.callId.substring(0, 8)
+            : cur.callId;
+        dlog(
+          'renego-in[$opId] $tag +${DateTime.now().difference(t0).inMilliseconds}ms '
+          'call=$short epoch=$_epoch pc=${identityHashCode(pc)} '
+          'native=${await pc.getSignalingState()} '
+          'computed=${(await _signalingFor()).name} '
+          'local=${local?.type} remote=${remote?.type} '
+          'gen=${_negotiation?.generation} '
+          'makingOffer=${_negotiation?.makingOffer}',
+        );
+      }
+
+      await snap('enter');
+      // Stage 2C.3: a colliding offer is either IGNORED (impolite, our own
+      // offer stands) or ROLLED BACK and then accepted (polite). R5.4 proved on
+      // the native runtime that both paths keep real audio+video RTP flowing.
+      final verdict = _negotiationPolicy.onRemoteDescription(
+        type: PnDescriptionType.offer,
+        signalingState: await _signalingFor(),
+        sdp: sdp,
+      );
+      if (verdict.action == PnAction.ignoreCollidingOffer) {
+        await snap('verdict=ignoreCollidingOffer');
+        dlog('peer renegotiate offer IGNORED (glare): ${verdict.reason}');
+        return;
+      }
+      await snap('verdict=${verdict.action.name}');
+      if (verdict.action == PnAction.rollbackThenAcceptOffer) {
+        dlog("glare: rolling back our local offer for the peer's");
+        await pc.setLocalDescription(RTCSessionDescription('', 'rollback'));
+        await snap('afterRollback');
+      }
       // Semantic note: `video` means OUR camera is on. Receiving the peer's
       // late camera does NOT flip theirs — the receiver widens via
       // remoteVideo (onTrack) and keeps the PiP slot hidden until they
       // turn their own camera on with the now-working button.
+      await snap('beforeRemoteOffer');
       await pc.setRemoteDescription(RTCSessionDescription(sdp, 'offer'));
       _remoteDescSet = true;
+      await snap('afterRemoteOffer');
       await _flushRemoteIce();
       final rawAnswer = await pc.createAnswer({});
+      await snap(
+        'afterCreateAnswer type=${rawAnswer.type} '
+        'len=${rawAnswer.sdp?.length}',
+      );
       final answer = RTCSessionDescription(
         tuneOpusSdp(rawAnswer.sdp ?? ''),
         rawAnswer.type,
       );
+      await snap('beforeLocalAnswer');
       await pc.setLocalDescription(answer);
+      await snap('afterLocalAnswer');
       final out = (await pc.getLocalDescription())?.sdp ?? '';
       dlog('renegotiate answer ${SdpSummary.parse(out)}');
       await ref
@@ -2504,6 +3548,14 @@ class CallState extends Notifier<ActiveCall?> {
 
   Future<void> _onEndedAsync(Map<String, dynamic> ev) async {
     final cur = state;
+    // Stage 2C.3: a server-side end cancels any running media recovery
+    // IMMEDIATELY. Without this the controller would keep a grace period alive
+    // on a call that no longer exists and could restart ICE on a dead session.
+    if (cur != null && ev['call_id'] == cur.callId) {
+      _recovery.onCallEnded(reason: 'server ended the call');
+      _reconnectTimer?.cancel();
+      _reconnectTimer = null;
+    }
     if (cur == null || ev['call_id'] != cur.callId) {
       // Late end for a call hidden under a ring (§39): it is already gone
       // remotely — drop it so a later decline cannot resurrect a ghost.
@@ -2520,6 +3572,10 @@ class CallState extends Notifier<ActiveCall?> {
     }
     final reason = ev['reason']?.toString() ?? '';
     final by = (ev['by_nick'] ?? cur.peerNick).toString();
+    // §2C.4l: the peer or the server ended it, never us. `timeout` is the
+    // server sweep, everything else is a remote hangup/decline.
+    _endInitiator ??= reason.contains('timeout') ? 'server' : 'remote';
+    _endReason ??= reason.isEmpty ? 'remote ended' : reason;
     final wasPending = !cur.outgoing && cur.phase == CallPhase.ringing;
     // Audible end: a live call torn down remotely, or a dial that failed.
     // A dismissed incoming stays silent; a resurfaced displaced call never
@@ -2607,6 +3663,10 @@ class CallState extends Notifier<ActiveCall?> {
         stashed = cur;
       }
       _callId = callId;
+      // §2C.4b: a NEW ring supersedes whatever candidates were queued for a
+      // previous pending call; this is the ownership boundary for the queue
+      // that _newPc deliberately no longer clears.
+      _remoteIce.clear();
       // Dry ring (§25): the offer waits for accept; no PeerConnection and
       // no microphone/camera while it rings, even over a live session.
       _pendingOfferSdp = sdp;
@@ -2679,16 +3739,28 @@ class CallState extends Notifier<ActiveCall?> {
               : int.tryParse(p['sdpMLineIndex'].toString()) ?? 0,
         ),
       );
-      dlog(
-        'ice remote added ${iceDigest(p['candidate'])} '
-        'mid=${p['sdpMid']}',
-      );
+      dlog('ice remote added ${iceDigest(p['candidate'])}');
     } catch (e) {
-      dlog('ice remote add failed: $e');
+      dlog('ice remote add failed: ${e.runtimeType}');
     }
   }
 
   Future<void> _cleanup() async {
+    // §2C.4l: exactly one structured termination line per call. Emitted before
+    // the identifiers are cleared; a late event for a previous call/epoch can
+    // never append a second one because _endLogged is already set.
+    if (!_endLogged) {
+      _endLogged = true;
+      dlog(
+        terminationLine(
+          callId: _secure == null ? _callId : null,
+          epoch: _epoch,
+          initiator: _endInitiator,
+          reason: _endReason,
+          teardown: _tearingDown,
+        ),
+      );
+    }
     _callId = null;
     _pendingOfferSdp = null;
     _pendingIce.clear();
@@ -2709,6 +3781,14 @@ class CallState extends Notifier<ActiveCall?> {
   /// Keeps state, the dry-ring offer, queued remote ICE and call ids — the
   /// displaced/switch paths manage those explicitly. Idempotent (§38).
   Future<void> _closeTransport() async {
+    final owner = _cameraOwner;
+    _cameraOwner = Object();
+    _selectedCameraId = null;
+    _cameraTurn++;
+    _switchOwner = null;
+    _micState = _MicState.ready;
+    final pending = _pendingCaptures.toList();
+    _pendingCaptures.clear();
     _remoteDescSet = false;
     _remoteVideoArrived = false;
     _stopQuality();
@@ -2731,6 +3811,9 @@ class CallState extends Notifier<ActiveCall?> {
     _renegoWait?.complete(false);
     _renegoWait = null;
     _renegoLock = false;
+    for (final capture in pending) {
+      await _releaseStream(capture, 'call ended during device switch');
+    }
     if (_screen != null) {
       for (final t in _screen!.getTracks()) {
         try {
@@ -2746,13 +3829,15 @@ class CallState extends Notifier<ActiveCall?> {
       await _pc?.close();
     } catch (_) {}
     _pc = null;
+    await _releaseStream(_localMic, 'call end');
+    _localMic = null;
     await _releaseStream(_local, 'call end');
     _local = null;
     await _releaseStream(_localVideo, 'call end');
     _localVideo = null;
     // Video cameras serve one grabber on Windows; free our claim so the
     // next call (here or in another instance) can take the device.
-    CameraLock.release();
+    CameraLock.release(owner: owner);
     try {
       await _remoteStream?.dispose();
     } catch (_) {}

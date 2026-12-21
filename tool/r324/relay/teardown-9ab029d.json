@@ -1,0 +1,88 @@
+{
+  "product": "9ab029d0623955235939963fffa59e8bef1c5543",
+  "sdk": {
+    "livekit_client": "2.13.1",
+    "flutter_webrtc": "1.6.2+hotfix.4"
+  },
+  "os": "Windows x64",
+  "control_client": "37a8adc02871e7a89cca6cb1a99743e372b6c64d",
+  "scope": "local LiveKit with synthetic Opus, then a pair of Windows clients with native data-only transports",
+  "test_probe": {
+    "sdk_order": {
+      "phase": "teardown",
+      "drain_first": false,
+      "closed": 6,
+      "disposed": 6,
+      "late_dispose": 6,
+      "channels": 18,
+      "late_channel": 18,
+      "missing_peer": 18,
+      "missing_channel": 0,
+      "other": 0
+    },
+    "reordered": {
+      "phase": "teardown",
+      "drain_first": true,
+      "closed": 6,
+      "disposed": 6,
+      "late_dispose": 0,
+      "channels": 18,
+      "late_channel": 0,
+      "missing_peer": 0,
+      "missing_channel": 0,
+      "other": 0
+    }
+  },
+  "runs": [
+    {
+      "go_passed": 7,
+      "flutter_passed": 1,
+      "native": {
+        "phase": "native-data",
+        "peers": 4,
+        "channels": 10,
+        "delivered": 4,
+        "reconnects": 2,
+        "late": 0,
+        "capture": 0
+      },
+      "release": {
+        "phase": "release",
+        "receivers": 6,
+        "synthetic": 12,
+        "os_samples": 16,
+        "capture": 0
+      },
+      "dropped_on_udp": 183,
+      "channel_ms": 2061,
+      "group_ms": 2068,
+      "warning_count": 0,
+      "elapsed": "00:57"
+    },
+    {
+      "go_passed": 7,
+      "flutter_passed": 1,
+      "native": {
+        "phase": "native-data",
+        "peers": 4,
+        "channels": 10,
+        "delivered": 4,
+        "reconnects": 2,
+        "late": 0,
+        "capture": 0
+      },
+      "release": {
+        "phase": "release",
+        "receivers": 6,
+        "synthetic": 12,
+        "os_samples": 16,
+        "capture": 0
+      },
+      "dropped_on_udp": 181,
+      "channel_ms": 2052,
+      "group_ms": 2056,
+      "warning_count": 0,
+      "elapsed": "00:57"
+    }
+  ]
+}

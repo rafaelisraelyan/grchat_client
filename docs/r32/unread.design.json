@@ -1,0 +1,22 @@
+{
+  "revision": 1,
+  "schema_version": "0.2",
+  "status": "proposed",
+  "scenario": "workspace",
+  "id": "contract.r32.unread",
+  "component": "r32.unread",
+  "requirements": [
+    {
+      "statement": "Навигация остаётся внутри основной области чата.",
+      "check": {
+        "container": "chat.canvas",
+        "tolerance": 0,
+        "type": "contains"
+      },
+      "id": "check.history.navigator",
+      "severity": "mandatory",
+      "target": "history.navigator"
+    }
+  ],
+  "project": "grchat"
+}

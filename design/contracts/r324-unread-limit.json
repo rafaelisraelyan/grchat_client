@@ -1,0 +1,44 @@
+{
+  "schema_version": "0.2",
+  "status": "proposed",
+  "id": "grchat.r324-unread-limit",
+  "revision": 1,
+  "project": "grchat",
+  "component": "grchat.navigation",
+  "scenario": "workspace",
+  "requirements": [
+    {
+      "id": "r324-unread-limit-0",
+      "target": "rail.all",
+      "severity": "mandatory",
+      "statement": "Сохранить размер цели раздела",
+      "check": {
+        "type": "min_hit_target",
+        "min_width": 44,
+        "min_height": 44
+      }
+    },
+    {
+      "id": "r324-unread-limit-1",
+      "target": "action.add",
+      "severity": "mandatory",
+      "statement": "Создание доступно",
+      "check": {
+        "type": "min_hit_target",
+        "min_width": 44,
+        "min_height": 44
+      }
+    },
+    {
+      "id": "r324-unread-limit-2",
+      "target": "scope.results",
+      "severity": "mandatory",
+      "statement": "Сохранить ширину списка",
+      "check": {
+        "type": "width_fraction",
+        "min": 0.02,
+        "max": 0.08
+      }
+    }
+  ]
+}

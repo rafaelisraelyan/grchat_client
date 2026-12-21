@@ -1,0 +1,22 @@
+{
+  "revision": 1,
+  "schema_version": "0.2",
+  "status": "proposed",
+  "scenario": "workspace",
+  "id": "contract.r32.video-seek",
+  "component": "r32.video-seek",
+  "requirements": [
+    {
+      "statement": "Кольцо перемотки остаётся внутри круга.",
+      "check": {
+        "container": "video-note-circle",
+        "tolerance": 1,
+        "type": "contains"
+      },
+      "id": "check.timeline.ring",
+      "severity": "mandatory",
+      "target": "timeline.ring"
+    }
+  ],
+  "project": "grchat"
+}

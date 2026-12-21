@@ -1,0 +1,44 @@
+{
+  "schema_version": "0.2",
+  "status": "proposed",
+  "id": "grchat.r324-notifications",
+  "revision": 1,
+  "project": "grchat",
+  "component": "grchat.navigation",
+  "scenario": "workspace",
+  "requirements": [
+    {
+      "id": "r324-notifications-0",
+      "target": "social.center.panel",
+      "severity": "mandatory",
+      "statement": "Для действий выделена самостоятельная область",
+      "check": {
+        "type": "width_fraction",
+        "min": 0.25,
+        "max": 0.84
+      }
+    },
+    {
+      "id": "r324-notifications-1",
+      "target": "social.center.close",
+      "severity": "mandatory",
+      "statement": "Явное закрытие",
+      "check": {
+        "type": "min_hit_target",
+        "min_width": 44,
+        "min_height": 44
+      }
+    },
+    {
+      "id": "r324-notifications-2",
+      "target": "social.center.history",
+      "severity": "mandatory",
+      "statement": "Доступ к истории событий",
+      "check": {
+        "type": "min_hit_target",
+        "min_width": 44,
+        "min_height": 44
+      }
+    }
+  ]
+}

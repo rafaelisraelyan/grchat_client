@@ -1,0 +1,33 @@
+{
+  "schema_version": "0.2",
+  "status": "proposed",
+  "id": "grchat.r324-badges-avatar",
+  "revision": 1,
+  "project": "grchat",
+  "component": "grchat.navigation",
+  "scenario": "workspace",
+  "requirements": [
+    {
+      "id": "r324-badges-avatar-0",
+      "target": "scope.results",
+      "severity": "mandatory",
+      "statement": "Список аватарок занимает часть рабочей области",
+      "check": {
+        "type": "width_fraction",
+        "min": 0.02,
+        "max": 0.08
+      }
+    },
+    {
+      "id": "r324-badges-avatar-1",
+      "target": "chat.canvas",
+      "severity": "mandatory",
+      "statement": "Сохраняется место для переписки",
+      "check": {
+        "type": "width_fraction",
+        "min": 0.65,
+        "max": 0.96
+      }
+    }
+  ]
+}

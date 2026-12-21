@@ -1,3 +1,5 @@
+import '../widgets/atlas_motion.dart';
+
 import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' show lerpDouble;
@@ -11,8 +13,10 @@ import 'call_diagnostics.dart' show dlog;
 
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
+import '../widgets/action_hints.dart';
 import '../widgets/avatar.dart';
 import '../widgets/toast.dart';
+import '../secure/secure_call.dart';
 import 'call_session.dart';
 import 'call_state.dart';
 import 'camera_notice.dart';
@@ -164,7 +168,11 @@ class _CallOverlayHostState extends ConsumerState<CallOverlayHost>
           .clamp(safe.top, math.max(safe.top, safe.bottom - pipSize.height))
           .toDouble();
       _pipLiveRect = Rect.fromLTWH(
-          left, top, _pipGestureStart.width, _pipGestureStart.height);
+        left,
+        top,
+        _pipGestureStart.width,
+        _pipGestureStart.height,
+      );
     }
     _pipTick.value++;
   }
@@ -178,14 +186,14 @@ class _CallOverlayHostState extends ConsumerState<CallOverlayHost>
     _pipLiveRect = null;
     _pipGestureZone = SelfPipZone.center;
     final safe = selfPipSafeRect(mediaArea);
-    final pipNow = Size(
-      rect.width,
-      selfPipHeightFor(rect.width),
-    );
+    final pipNow = Size(rect.width, selfPipHeightFor(rect.width));
     // Belt & braces: the persisted spot is computed from a rect that is
     // already inside the safe area (clamp handles any residue).
     final settledRect = Rect.fromLTWH(
-      rect.left.clamp(safe.left, math.max(safe.left, safe.right - pipNow.width)),
+      rect.left.clamp(
+        safe.left,
+        math.max(safe.left, safe.right - pipNow.width),
+      ),
       rect.top.clamp(safe.top, math.max(safe.top, safe.bottom - pipNow.height)),
       pipNow.width,
       pipNow.height,
@@ -214,8 +222,14 @@ class _CallOverlayHostState extends ConsumerState<CallOverlayHost>
   /// Dock spot for a settled rect: SAME edge, offset re-derived (§13 of
   /// positioning spec) — used after resizes to keep the flush edge.
   DockSpot _pipDockSpotFor(Rect rect, Size mediaArea, Size pipSize) {
-    final maxX = math.max(kDockMargin, mediaArea.width - kDockMargin - pipSize.width);
-    final maxY = math.max(kDockMargin, mediaArea.height - kDockMargin - pipSize.height);
+    final maxX = math.max(
+      kDockMargin,
+      mediaArea.width - kDockMargin - pipSize.width,
+    );
+    final maxY = math.max(
+      kDockMargin,
+      mediaArea.height - kDockMargin - pipSize.height,
+    );
     double off;
     switch (_pipDock.edge) {
       case DockEdge.left || DockEdge.right:
@@ -225,7 +239,10 @@ class _CallOverlayHostState extends ConsumerState<CallOverlayHost>
       case DockEdge.top || DockEdge.bottom:
         off = (maxX <= kDockMargin)
             ? 0.5
-            : ((rect.left - kDockMargin) / (maxX - kDockMargin)).clamp(0.0, 1.0);
+            : ((rect.left - kDockMargin) / (maxX - kDockMargin)).clamp(
+                0.0,
+                1.0,
+              );
     }
     return DockSpot(_pipDock.edge, off);
   }
@@ -416,7 +433,12 @@ class _CallOverlayHostState extends ConsumerState<CallOverlayHost>
                       }
                     case SessionRequest.confirm:
                       if (context.mounted) {
-                        Toast.show(context, 'Завершите текущий звонок');
+                        Toast.show(
+                          context,
+                          coord.hasRecording
+                              ? 'Сначала завершите запись сообщения'
+                              : 'Завершите текущий звонок',
+                        );
                       }
                     case SessionRequest.busy:
                       if (context.mounted) {
@@ -451,7 +473,8 @@ class _CallOverlayHostState extends ConsumerState<CallOverlayHost>
     // pill would strand the call with no way to accept it.
     final mini = call.minimized && call.onAccept == null;
     final previewNow = ref.watch(miniPreviewVisibleProvider);
-    if (_morphCall != call.sessionId) {
+    final entering = _morphCall != call.sessionId;
+    if (entering) {
       final first = _morphCall == null && _settled == null;
       final target = mini ? 1.0 : 0.0;
       _morphCall = call.sessionId;
@@ -575,11 +598,19 @@ class _CallOverlayHostState extends ConsumerState<CallOverlayHost>
                         return true;
                       },
                       child: SizeChangedLayoutNotifier(
-                        child: CallWindow(
-                          key: _measureKey,
-                          call: call,
-                          secs: _secs,
-                          media: _mediaFor(call),
+                        child: AtlasEnter(
+                          ms: 205,
+                          onMount: entering,
+                          trigger: call.sessionId,
+                          alpha: 0,
+                          offset: const Offset(0, 9),
+                          scale: .976,
+                          child: CallWindow(
+                            key: _measureKey,
+                            call: call,
+                            secs: _secs,
+                            media: _mediaFor(call),
+                          ),
                         ),
                       ),
                     ),
@@ -827,13 +858,16 @@ class _CallOverlayHostState extends ConsumerState<CallOverlayHost>
               return Center(
                 child: Container(
                   constraints: const BoxConstraints(maxWidth: 420),
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 8,
+                  ),
                   decoration: BoxDecoration(
                     color: Colors.black.withValues(alpha: 0.72),
                     borderRadius: BorderRadius.circular(12),
                     border: Border.all(
-                        color: Colors.white.withValues(alpha: 0.2)),
+                      color: Colors.white.withValues(alpha: 0.2),
+                    ),
                   ),
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
@@ -842,40 +876,52 @@ class _CallOverlayHostState extends ConsumerState<CallOverlayHost>
                       Text(
                         banner.withSettingsButton
                             ? 'Камера отдаёт ${banner.capFps} fps (чаще всего '
-                                'из-за слабого света). Добавьте света или '
-                                'выберите другую камеру в настройках.'
+                                  'из-за слабого света). Добавьте света или '
+                                  'выберите другую камеру в настройках.'
                             : 'Камера отдаёт ${banner.capFps} fps (чаще всего '
-                                'из-за слабого света). Попробуйте добавить '
-                                'света.',
+                                  'из-за слабого света). Попробуйте добавить '
+                                  'света.',
                         style: const TextStyle(
-                            fontSize: 12, color: Colors.white),
+                          fontSize: 12,
+                          color: Colors.white,
+                        ),
                       ),
                       const SizedBox(height: 4),
-                      Row(children: [
-                        if (banner.withSettingsButton)
-                          TextButton(
-                            style: TextButton.styleFrom(
-                              visualDensity: VisualDensity.compact,
-                              foregroundColor: Colors.cyanAccent,
-                            ),
-                            onPressed: () => Navigator.push(
+                      Row(
+                        children: [
+                          if (banner.withSettingsButton)
+                            TextButton(
+                              style: TextButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                foregroundColor: Colors.cyanAccent,
+                              ),
+                              onPressed: () => Navigator.push(
                                 context,
                                 MaterialPageRoute(
-                                    builder: (_) => const SettingsScreen())),
-                            child: const Text('Настройки',
-                                style: TextStyle(fontSize: 12)),
-                          ),
-                        const Spacer(),
-                        IconButton(
-                          tooltip: 'Закрыть',
-                          visualDensity: VisualDensity.compact,
-                          icon: const Icon(Icons.close,
-                              size: 18, color: Colors.white70),
-                          onPressed: () => ref
-                              .read(cameraCapBannerProvider.notifier)
-                              .hide(),
-                        ),
-                      ]),
+                                  builder: (_) =>
+                                      const SettingsScreen.audioVideo(),
+                                ),
+                              ),
+                              child: const Text(
+                                'Настройки',
+                                style: TextStyle(fontSize: 12),
+                              ),
+                            ),
+                          const Spacer(),
+                          IconButton(
+                            tooltip: 'Закрыть',
+                            visualDensity: VisualDensity.compact,
+                            icon: const Icon(
+                              Icons.close,
+                              size: 18,
+                              color: Colors.white70,
+                            ),
+                            onPressed: () => ref
+                                .read(cameraCapBannerProvider.notifier)
+                                .hide(),
+                          ).labelOnly,
+                        ],
+                      ),
                     ],
                   ),
                 ),
@@ -930,7 +976,8 @@ class _CallOverlayHostState extends ConsumerState<CallOverlayHost>
               }
               // During a gesture the LIVE rect width IS the size; between
               // gestures the user width rules (§17/§23 of positioning).
-              final liveW = _pipLiveRect?.width ?? selfPipWidthFor(mediaArea, _pipUserW);
+              final liveW =
+                  _pipLiveRect?.width ?? selfPipWidthFor(mediaArea, _pipUserW);
               final pipSize = Size(liveW, selfPipHeightFor(liveW));
               final video = RepaintBoundary(
                 child: Container(
@@ -949,8 +996,7 @@ class _CallOverlayHostState extends ConsumerState<CallOverlayHost>
                   child: RTCVideoView(
                     local!,
                     mirror: true,
-                    objectFit:
-                        RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+                    objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
                   ),
                 ),
               );
@@ -958,11 +1004,9 @@ class _CallOverlayHostState extends ConsumerState<CallOverlayHost>
                 switch (_pipMode) {
                   case _PipMode.dragging:
                     return SystemMouseCursors.grabbing;
-                  case _PipMode.resizingTopLeft ||
-                      _PipMode.resizingBottomRight:
+                  case _PipMode.resizingTopLeft || _PipMode.resizingBottomRight:
                     return SystemMouseCursors.resizeUpLeftDownRight;
-                  case _PipMode.resizingTopRight ||
-                      _PipMode.resizingBottomLeft:
+                  case _PipMode.resizingTopRight || _PipMode.resizingBottomLeft:
                     return SystemMouseCursors.resizeUpRightDownLeft;
                   case _PipMode.idle:
                     final z = _pipHoverZone;
@@ -999,7 +1043,8 @@ class _CallOverlayHostState extends ConsumerState<CallOverlayHost>
                   behavior: HitTestBehavior.translucent,
                   onPointerDown: (e) =>
                       _pipOnPointerDown(e, showSelf, mediaArea, pipSize),
-                  onPointerMove: (e) => _pipOnPointerMove(e, mediaArea, pipSize),
+                  onPointerMove: (e) =>
+                      _pipOnPointerMove(e, mediaArea, pipSize),
                   onPointerUp: (e) => _pipOnPointerEnd(e, mediaArea),
                   onPointerCancel: (e) => _pipOnPointerEnd(e, mediaArea),
                   child: AnimatedBuilder(
@@ -1221,11 +1266,13 @@ Rect selfPipResizedRect({
         .clamp(minH, hCapSafe)
         .toDouble();
     // Horizontal span toward the free side (zone-relative).
-    final wSpanSafe = (zone == SelfPipZone.topLeft ||
-            zone == SelfPipZone.bottomLeft)
+    final wSpanSafe =
+        (zone == SelfPipZone.topLeft || zone == SelfPipZone.bottomLeft)
         ? math.max(minW, start.right - safe.left)
         : math.max(minW, safe.right - start.left);
-    var w = (h / kSelfPipAspect).clamp(minW, math.max(minW, math.min(wCap, wSpanSafe))).toDouble();
+    var w = (h / kSelfPipAspect)
+        .clamp(minW, math.max(minW, math.min(wCap, wSpanSafe)))
+        .toDouble();
     h = w * kSelfPipAspect;
     final left = (zone == SelfPipZone.topLeft || zone == SelfPipZone.bottomLeft)
         ? start.right - w
@@ -1247,8 +1294,7 @@ Rect selfPipResizedRect({
     SelfPipZone.topRight => (1.0, -1.0),
     _ => (1.0, 1.0),
   };
-  final projected =
-      dxS * pointerDelta.dx + dyS * pointerDelta.dy * aspect;
+  final projected = dxS * pointerDelta.dx + dyS * pointerDelta.dy * aspect;
   final fixed = switch (zone) {
     SelfPipZone.bottomRight => start.topLeft,
     SelfPipZone.topLeft => start.bottomRight,
@@ -1260,7 +1306,8 @@ Rect selfPipResizedRect({
   final spanToLeft = fixed.dx - kDockMargin;
   final spanToBottom = media.height - kDockMargin - fixed.dy;
   final spanToTop = fixed.dy - kDockMargin;
-  final wSpan = (zone == SelfPipZone.bottomRight || zone == SelfPipZone.topRight)
+  final wSpan =
+      (zone == SelfPipZone.bottomRight || zone == SelfPipZone.topRight)
       ? spanToRight
       : spanToLeft;
   final hSpan = (zone == SelfPipZone.topLeft || zone == SelfPipZone.topRight)
@@ -1290,8 +1337,7 @@ Rect selfPipResizedRect({
   // grab topRight    → fixed bottomLeft  → left=fixed.dx,   top=fixed.dy-h
   // grab topLeft     → fixed bottomRight → left=fixed.dx-w, top=fixed.dy-h
   // grab bottomLeft  → fixed topRight    → left=fixed.dx-w, top=fixed.dy
-  final left =
-      (zone == SelfPipZone.bottomRight || zone == SelfPipZone.topRight)
+  final left = (zone == SelfPipZone.bottomRight || zone == SelfPipZone.topRight)
       ? fixed.dx
       : fixed.dx - w;
   final top = (zone == SelfPipZone.topLeft || zone == SelfPipZone.topRight)
@@ -1332,6 +1378,48 @@ const double kCardRadius = 16;
   }
 }
 
+/// Visible in the existing direct call header, including the dry ring.
+class CallProtectionBadge extends StatelessWidget {
+  const CallProtectionBadge(this.protection, {super.key});
+  final CallProtection protection;
+
+  @override
+  Widget build(BuildContext context) => Tooltip(
+    message: protection.label,
+    child: TextButton.icon(
+      icon: Icon(switch (protection) {
+        CallProtection.connected => Icons.lock_outline,
+        CallProtection.establishing => Icons.shield_outlined,
+        CallProtection.verify => Icons.devices,
+        CallProtection.failed => Icons.error_outline,
+      }, size: 17),
+      label: Text(
+        protection.label,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      ),
+      onPressed: () => showDialog<void>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Защита звонка'),
+          content: const Text(
+            'Секретный чат передаёт параметры соединения между проверенными устройствами. '
+            'Замок появляется после подключения WebRTC по DTLS-SRTP. '
+            'Звонок завершится при выходе из чата или потере доверия. '
+            'Экспериментальный режим предназначен только для тестовых данных.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Понятно'),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+}
+
 /// Centered, elevated, visually separate from the chat (§33–§34).
 class CallWindow extends StatelessWidget {
   const CallWindow({
@@ -1352,8 +1440,9 @@ class CallWindow extends StatelessWidget {
     final width = box.width;
     final height = box.height;
     final wideVideo = height != null;
+    final scheme = Theme.of(context).colorScheme;
     return Material(
-      color: Theme.of(context).colorScheme.surfaceContainerHighest,
+      color: scheme.surfaceContainer,
       borderRadius: BorderRadius.circular(18),
       elevation: 12,
       shadowColor: Colors.black.withValues(alpha: 0.5),
@@ -1395,12 +1484,19 @@ class CallWindow extends StatelessWidget {
     if (call.kind == CallKind.direct) {
       return Row(
         children: [
-          const Expanded(child: SizedBox.shrink()),
+          Expanded(
+            child: call.protection == null
+                ? const SizedBox.shrink()
+                : Align(
+                    alignment: Alignment.centerLeft,
+                    child: CallProtectionBadge(call.protection!),
+                  ),
+          ),
           IconButton(
             tooltip: 'Свернуть',
             icon: const Icon(Icons.remove, size: 20),
             onPressed: () => call.onSetMinimized(true),
-          ),
+          ).labelOnly,
         ],
       );
     }
@@ -1426,7 +1522,10 @@ class CallWindow extends StatelessWidget {
                     : call.subtitle,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 13, color: Colors.grey),
+                style: TextStyle(
+                  fontSize: 13,
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
               ),
             ],
           ),
@@ -1435,7 +1534,7 @@ class CallWindow extends StatelessWidget {
           tooltip: 'Свернуть',
           icon: const Icon(Icons.remove, size: 20),
           onPressed: () => call.onSetMinimized(true),
-        ),
+        ).labelOnly,
       ],
     );
   }
@@ -1466,6 +1565,8 @@ class CallWindow extends StatelessWidget {
       // says what it does — ends it — instead of silently tearing down.
       final detail = call.switchDetail;
       if (detail != null) {
+        final savingRecording =
+            detail == MediaCoordinator.recordingSwitchWarning;
         Future<void> acceptAsGroup() async {
           if (call.onAcceptAsGroup == null) return;
           try {
@@ -1483,11 +1584,12 @@ class CallWindow extends StatelessWidget {
         return Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Text(
-              'Вы уже участвуете в другом разговоре.',
-              textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 12, color: Colors.grey),
-            ),
+            if (!savingRecording)
+              const Text(
+                'Вы уже участвуете в другом разговоре.',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 12, color: Colors.grey),
+              ),
             Text(
               detail,
               textAlign: TextAlign.center,
@@ -1511,15 +1613,21 @@ class CallWindow extends StatelessWidget {
                       icon: const Icon(Icons.group_add, size: 18),
                       label: const Text('В группу'),
                     ),
-                  ),
+                  ).labelOnly,
                 Tooltip(
-                  message: 'Завершить текущий и принять',
+                  message: savingRecording
+                      ? 'Сохранить запись и принять'
+                      : 'Завершить текущий и принять',
                   child: FilledButton.tonalIcon(
                     onPressed: accept,
                     icon: const Icon(Icons.call, size: 18),
-                    label: const Text('Завершить и принять'),
+                    label: Text(
+                      savingRecording
+                          ? 'Сохранить запись и принять'
+                          : 'Завершить и принять',
+                    ),
                   ),
-                ),
+                ).labelOnly,
               ],
             ),
           ],
@@ -1565,7 +1673,8 @@ class CallWindow extends StatelessWidget {
           () => call.onToggleMute(),
         ),
         const SizedBox(width: 12),
-        if (call.kind == CallKind.direct || call.video) ...[
+        if ((call.kind == CallKind.direct && call.protection == null) ||
+            call.video) ...[
           _roundBtn(
             watchingOnly ? Colors.red : null,
             watchingOnly ? Icons.videocam_off : Icons.videocam,
@@ -1575,6 +1684,7 @@ class CallWindow extends StatelessWidget {
           const SizedBox(width: 12),
         ],
         if (call.kind == CallKind.direct &&
+            call.protection == null &&
             call.video &&
             call.phase == CallPhase.active)
           _roundBtn(
@@ -1584,6 +1694,7 @@ class CallWindow extends StatelessWidget {
             () => call.onToggleShare(),
           ),
         if (call.kind == CallKind.direct &&
+            call.protection == null &&
             call.video &&
             call.phase == CallPhase.active)
           const SizedBox(width: 12),
@@ -1610,7 +1721,7 @@ class CallWindow extends StatelessWidget {
           child: Icon(icon, color: Colors.white),
         ),
       ),
-    );
+    ).shortHint;
   }
 }
 
@@ -2065,7 +2176,8 @@ class MiniCallControlBar extends StatelessWidget {
   /// a voice-only call — pressing it turns the device on.
   bool get _cameraAvailable =>
       call.kind == CallKind.serverVoice ||
-      call.kind == CallKind.direct ||
+      (call.kind == CallKind.direct &&
+          (call.protection == null || call.video)) ||
       (call.kind == CallKind.group && call.video);
 
   String get _endTooltip => switch (call.kind) {
@@ -2079,8 +2191,9 @@ class MiniCallControlBar extends StatelessWidget {
     required IconData icon,
     required VoidCallback? onPressed,
     Color? color,
+    bool important = false,
   }) {
-    return Tooltip(
+    final control = Tooltip(
       message: tooltip,
       child: InkWell(
         onTap: onPressed,
@@ -2093,6 +2206,7 @@ class MiniCallControlBar extends StatelessWidget {
         ),
       ),
     );
+    return important ? control.shortHint : control.labelOnly;
   }
 
   @override
@@ -2134,7 +2248,9 @@ class MiniCallControlBar extends StatelessWidget {
                       style: const TextStyle(fontWeight: FontWeight.w700),
                     ),
                     Text(
-                      _pillStatus(call, secs),
+                      call.protection?.label ?? _pillStatus(call, secs),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: const TextStyle(fontSize: 11, color: Colors.grey),
                     ),
                   ],
@@ -2152,6 +2268,7 @@ class MiniCallControlBar extends StatelessWidget {
           ),
           // 2. Local microphone only (§7).
           _btn(
+            important: true,
             tooltip: call.muted ? 'Включить микрофон' : 'Выключить микрофон',
             icon: call.muted ? Icons.mic_off : Icons.mic,
             onPressed: () => call.onToggleMute(),
@@ -2160,6 +2277,7 @@ class MiniCallControlBar extends StatelessWidget {
           // different actions and stay different buttons. Watching-only
           // (peer video live, ours off) — red videocam_off.
           _btn(
+            important: true,
             tooltip: !_cameraAvailable
                 ? 'Камера недоступна'
                 : (cameraLive ? 'Выключить камеру' : 'Включить камеру'),
@@ -2171,6 +2289,7 @@ class MiniCallControlBar extends StatelessWidget {
           ),
           // 4. Destructive leave, always the same slot (§10, §44).
           _btn(
+            important: true,
             tooltip: _endTooltip,
             icon: Icons.call_end,
             color: Colors.red,

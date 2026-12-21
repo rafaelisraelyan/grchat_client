@@ -1,0 +1,27 @@
+[workspace]
+members = ["core", "bridge"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+
+[workspace.dependencies]
+grchat-core = { path = "core" }
+tokio = { version = "1", features = ["io-util", "net", "rt-multi-thread", "macros", "sync", "time", "fs"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+
+[profile.dev]
+debug = 1
+
+# Local Windows transport measurements only. Retain the debug-only loopback
+# trust guard and overflow checks in this optimized, non-shipping library.
+[profile.lab]
+inherits = "dev"
+opt-level = 3
+debug = 0
+debug-assertions = true
+overflow-checks = true
+incremental = false

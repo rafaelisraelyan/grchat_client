@@ -1,0 +1,44 @@
+{
+  "schema_version": "0.2",
+  "status": "proposed",
+  "id": "grchat.r324-connection",
+  "revision": 1,
+  "project": "grchat",
+  "component": "grchat.navigation",
+  "scenario": "workspace",
+  "requirements": [
+    {
+      "id": "r324-connection-0",
+      "target": "navigation.settings.account",
+      "severity": "mandatory",
+      "statement": "Доступны настройки",
+      "check": {
+        "type": "min_hit_target",
+        "min_width": 44,
+        "min_height": 44
+      }
+    },
+    {
+      "id": "r324-connection-1",
+      "target": "action.add",
+      "severity": "mandatory",
+      "statement": "Создание комнаты остаётся доступным",
+      "check": {
+        "type": "min_hit_target",
+        "min_width": 44,
+        "min_height": 44
+      }
+    },
+    {
+      "id": "r324-connection-2",
+      "target": "shell.status",
+      "severity": "mandatory",
+      "statement": "Помещается предупреждение о потере связи или восстановлении",
+      "check": {
+        "type": "width_fraction",
+        "min": 0.12,
+        "max": 0.6
+      }
+    }
+  ]
+}

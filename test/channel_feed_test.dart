@@ -1,33 +1,44 @@
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:grchat_client/src/app/theme.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:grchat_client/src/chat/home_state.dart';
 import 'package:grchat_client/src/chat/models.dart';
 import 'package:grchat_client/src/chat/widgets/channel_feed.dart';
 
 Message _post({String? editedAt}) => Message(
-      id: 'p1',
-      channelId: 'ch9',
-      authorId: 'u2',
-      authorNick: 'Editor',
-      text: 'Release notes',
-      createdAt: '2026-10-05T14:32:00Z',
-      editedAt: editedAt,
-      kind: 'post',
-    );
+  id: 'p1',
+  channelId: 'ch9',
+  authorId: 'u2',
+  authorNick: 'Editor',
+  text: 'Release notes',
+  createdAt: '2026-10-05T14:32:00Z',
+  editedAt: editedAt,
+  kind: 'post',
+);
 
-Future<void> _pump(
-    WidgetTester t, Message m, bool canModerate) async {
-  await t.pumpWidget(MaterialApp(
-      home: Scaffold(
-          body: PostCard(message: m, canModerate: canModerate))));
+Future<void> _pump(WidgetTester t, Message m, bool canModerate) async {
+  await t.pumpWidget(
+    ProviderScope(
+      overrides: [
+        messageFeaturesProvider.overrideWith((ref) async => const <String>{}),
+      ],
+      child: MaterialApp(
+        theme: grchatDark,
+        home: Scaffold(
+          body: PostCard(message: m, canModerate: canModerate),
+        ),
+      ),
+    ),
+  );
   await t.pumpAndSettle();
 }
 
 /// Opens the hover menu; caller must remove the pointer at the end.
 Future<TestGesture> _openMenu(WidgetTester t) async {
-  final g =
-      await t.createGesture(kind: ui.PointerDeviceKind.mouse);
+  final g = await t.createGesture(kind: ui.PointerDeviceKind.mouse);
   await g.addPointer();
   await g.moveTo(t.getCenter(find.byType(PostCard)));
   await t.pump();

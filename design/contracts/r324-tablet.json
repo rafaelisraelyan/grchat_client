@@ -1,0 +1,55 @@
+{
+  "schema_version": "0.2",
+  "status": "proposed",
+  "id": "grchat.r324-tablet",
+  "revision": 1,
+  "project": "grchat",
+  "component": "grchat.navigation",
+  "scenario": "workspace",
+  "requirements": [
+    {
+      "id": "r324-tablet-0",
+      "target": "navigation.settings.account",
+      "severity": "mandatory",
+      "statement": "Настройки доступны над нижним краем",
+      "check": {
+        "type": "min_hit_target",
+        "min_width": 44,
+        "min_height": 44
+      }
+    },
+    {
+      "id": "r324-tablet-1",
+      "target": "saved.open",
+      "severity": "mandatory",
+      "statement": "Вход в Избранное доступен",
+      "check": {
+        "type": "min_hit_target",
+        "min_width": 44,
+        "min_height": 44
+      }
+    },
+    {
+      "id": "r324-tablet-2",
+      "target": "action.attach",
+      "severity": "mandatory",
+      "statement": "Поле вложений остаётся доступным",
+      "check": {
+        "type": "min_hit_target",
+        "min_width": 44,
+        "min_height": 44
+      }
+    },
+    {
+      "id": "r324-tablet-3",
+      "target": "chat.canvas",
+      "severity": "mandatory",
+      "statement": "Переписка остаётся справа",
+      "check": {
+        "type": "width_fraction",
+        "min": 0.6,
+        "max": 0.7
+      }
+    }
+  ]
+}

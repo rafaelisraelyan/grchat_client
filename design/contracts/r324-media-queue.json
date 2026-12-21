@@ -1,0 +1,44 @@
+{
+  "schema_version": "0.2",
+  "status": "proposed",
+  "id": "grchat.r324-media-queue",
+  "revision": 1,
+  "project": "grchat",
+  "component": "grchat.messages",
+  "scenario": "workspace",
+  "requirements": [
+    {
+      "id": "r324-media-queue-0",
+      "target": "player.toggle",
+      "severity": "mandatory",
+      "statement": "Доступно управление воспроизведением",
+      "check": {
+        "type": "min_hit_target",
+        "min_width": 44,
+        "min_height": 44
+      }
+    },
+    {
+      "id": "r324-media-queue-1",
+      "target": "player.close",
+      "severity": "mandatory",
+      "statement": "Есть явное закрытие",
+      "check": {
+        "type": "min_hit_target",
+        "min_width": 44,
+        "min_height": 44
+      }
+    },
+    {
+      "id": "r324-media-queue-2",
+      "target": "player.seek",
+      "severity": "mandatory",
+      "statement": "Пользователь видит полосу перемотки",
+      "check": {
+        "type": "width_fraction",
+        "min": 0.18,
+        "max": 0.82
+      }
+    }
+  ]
+}

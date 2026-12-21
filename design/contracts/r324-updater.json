@@ -1,0 +1,44 @@
+{
+  "schema_version": "0.2",
+  "status": "proposed",
+  "id": "grchat.r324-updater",
+  "revision": 1,
+  "project": "grchat",
+  "component": "grchat.navigation",
+  "scenario": "workspace",
+  "requirements": [
+    {
+      "id": "r324-updater-0",
+      "target": "rail.all",
+      "severity": "mandatory",
+      "statement": "Доступны разделы",
+      "check": {
+        "type": "min_hit_target",
+        "min_width": 44,
+        "min_height": 44
+      }
+    },
+    {
+      "id": "r324-updater-1",
+      "target": "shell.update",
+      "severity": "mandatory",
+      "statement": "Интерактивная зона обновления с учётом компактной строки Windows",
+      "check": {
+        "type": "min_hit_target",
+        "min_width": 34,
+        "min_height": 34
+      }
+    },
+    {
+      "id": "r324-updater-2",
+      "target": "shell.caption",
+      "severity": "mandatory",
+      "statement": "Границы заголовка остаются постоянны",
+      "check": {
+        "type": "width_fraction",
+        "min": 0.98,
+        "max": 1
+      }
+    }
+  ]
+}

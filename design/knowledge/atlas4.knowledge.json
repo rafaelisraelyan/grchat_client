@@ -1,0 +1,520 @@
+{
+  "schema_version": "0.1",
+  "nodes": [
+    {
+      "id": "style.grchat-atlas4",
+      "kind": "pattern",
+      "title": "GRChat Atlas 4.0 · Web → Flutter",
+      "summary": "Оставить объём отдельных панелей Atlas и навигацию по папкам Flutter. Перенести из Web ясность выбора, иллюстрации, движение и поведение публикаций.",
+      "scope": "style-direction",
+      "status": "proposed",
+      "revision": 1,
+      "mandatory": false,
+      "content_file": "direction.md",
+      "provenance": {
+        "source": "GRChat Web v12 (4ec87698d9a8), GRChat design/experience, Flutter adaptation proposal",
+        "revision": "Atlas 4.0 draft 1 / 2026-12-18",
+        "license": "GRChat project material for internal implementation. Existing asset licenses apply.",
+        "evidence": "source_review"
+      },
+      "style": {
+        "aliases": [
+          "GRChat Atlas 4.0",
+          "GRChat Web to Flutter Atlas 4",
+          "ГРЧат Атлас 4"
+        ],
+        "platforms": [
+          "desktop",
+          "mobile",
+          "web"
+        ],
+        "goals": [
+          "grchat messenger",
+          "навигация GRChat",
+          "channel publishing",
+          "GRChat conversations",
+          "создание пространства GRChat"
+        ],
+        "modes": [
+          "dark",
+          "light"
+        ],
+        "tokens": {
+          "path": "design/tokens/atlas4.tokens.json",
+          "group": "grchat-atlas4",
+          "sha256": "7f4c65d9bba3fe59b0b8f706b74d94149da8c713b7bcebf765015d39371f68d3"
+        }
+      }
+    },
+    {
+      "id": "grchat.atlas4.navigation",
+      "kind": "component",
+      "title": "Боковая панель, папки и связность поверхностей",
+      "summary": "Раздел → список → содержимое. Одно выделение в каждом уровне, одна логика создания. Папки остаются в левой панели Flutter.",
+      "scope": "grchat.navigation",
+      "status": "proposed",
+      "revision": 1,
+      "mandatory": false,
+      "content_file": "navigation.md",
+      "provenance": {
+        "source": "GRChat Web v12 (4ec87698d9a8), GRChat design/experience, Flutter adaptation proposal",
+        "revision": "Atlas 4.0 draft 1 / 2026-12-18",
+        "license": "GRChat project material for internal implementation. Existing asset licenses apply.",
+        "evidence": "source_review"
+      }
+    },
+    {
+      "id": "grchat.atlas4.appearance",
+      "kind": "pattern",
+      "title": "Типографика, цвет и глубина Atlas",
+      "summary": "Deep Petrol и существующие темы остаются основой. Из GRChat Web переносим соотношение фона, поверхностей, выделения, надписей и акцента.",
+      "scope": "grchat.appearance",
+      "status": "proposed",
+      "revision": 1,
+      "mandatory": false,
+      "content_file": "appearance.md",
+      "provenance": {
+        "source": "GRChat Web v12 (4ec87698d9a8), GRChat design/experience, Flutter adaptation proposal",
+        "revision": "Atlas 4.0 draft 1 / 2026-12-18",
+        "license": "GRChat project material for internal implementation. Existing asset licenses apply.",
+        "evidence": "source_review"
+      }
+    },
+    {
+      "id": "grchat.atlas4.launcher",
+      "kind": "component",
+      "title": "Создание · иллюстрированные карточки и приглашения",
+      "summary": "Общая кнопка «+» открывает действия текущего раздела. Поддержать поиск человека по имени, @нику и ссылке, создание и вход по приглашению.",
+      "scope": "grchat.community",
+      "status": "proposed",
+      "revision": 1,
+      "mandatory": false,
+      "content_file": "launcher.md",
+      "provenance": {
+        "source": "GRChat Web v12 (4ec87698d9a8), GRChat design/experience, Flutter adaptation proposal",
+        "revision": "Atlas 4.0 draft 1 / 2026-12-18",
+        "license": "GRChat project material for internal implementation. Existing asset licenses apply.",
+        "evidence": "source_review"
+      }
+    },
+    {
+      "id": "grchat.atlas4.motion",
+      "kind": "interaction",
+      "title": "Движение Atlas · навигация, сообщения, реакции и медиа",
+      "summary": "Микроанимации Web 34 сохраняют геометрию ввода, учитывают реальные события и системное снижение движения. Предыдущие рекомендации для слоёв окна создания сохранены.",
+      "scope": "grchat.motion",
+      "status": "proposed",
+      "revision": 2,
+      "mandatory": false,
+      "content_file": "motion.md",
+      "provenance": {
+        "source": "GRChat Web v12 (4ec87698d9a8), GRChat design/experience, Flutter adaptation proposal, GRChat Web 34 (36335a2b672c), GRChat-Atlas-Motion-Web34-Flutter.md",
+        "revision": "Atlas 4.0 draft 2 / 2026-12-21",
+        "license": "GRChat project material for internal implementation. Existing asset licenses apply.",
+        "evidence": "source_review"
+      }
+    },
+    {
+      "id": "grchat.atlas4.layout",
+      "kind": "pattern",
+      "title": "Адаптивная компоновка и обсуждения",
+      "summary": "Считать ширину по доступному месту. При недостатке пространства обсуждение открывается отдельной веткой с возвратом к исходному посту.",
+      "scope": "grchat.discussion",
+      "status": "proposed",
+      "revision": 1,
+      "mandatory": false,
+      "content_file": "layout.md",
+      "provenance": {
+        "source": "GRChat Web v12 (4ec87698d9a8), GRChat design/experience, Flutter adaptation proposal",
+        "revision": "Atlas 4.0 draft 1 / 2026-12-18",
+        "license": "GRChat project material for internal implementation. Existing asset licenses apply.",
+        "evidence": "source_review"
+      }
+    },
+    {
+      "id": "grchat.atlas4.channel",
+      "kind": "component",
+      "title": "Каналы · порядок публикаций и редактор",
+      "summary": "Канал — информационная лента. Время публикации растёт сверху вниз. Поле публикации сразу доступно участникам с правом публиковать.",
+      "scope": "grchat.community",
+      "status": "proposed",
+      "revision": 1,
+      "mandatory": false,
+      "content_file": "channel.md",
+      "provenance": {
+        "source": "GRChat Web v12 (4ec87698d9a8), GRChat design/experience, Flutter adaptation proposal",
+        "revision": "Atlas 4.0 draft 1 / 2026-12-18",
+        "license": "GRChat project material for internal implementation. Existing asset licenses apply.",
+        "evidence": "source_review"
+      }
+    },
+    {
+      "id": "grchat.atlas4.albums",
+      "kind": "component",
+      "title": "Альбомы, фотографии, видео и положение текста",
+      "summary": "Один пост, одна подпись, выбор «Текст сверху» или «Текст снизу». В кадре из пяти вложений третий элемент занимает полную ширину.",
+      "scope": "grchat.media",
+      "status": "proposed",
+      "revision": 1,
+      "mandatory": false,
+      "content_file": "albums.md",
+      "provenance": {
+        "source": "GRChat Web v12 (4ec87698d9a8), GRChat design/experience, Flutter adaptation proposal",
+        "revision": "Atlas 4.0 draft 1 / 2026-12-18",
+        "license": "GRChat project material for internal implementation. Existing asset licenses apply.",
+        "evidence": "source_review"
+      }
+    },
+    {
+      "id": "grchat.atlas4.media",
+      "kind": "interaction",
+      "title": "Голосовые и видеокружки · запись и просмотр",
+      "summary": "Управление записью занимает место обычного ввода. Прямая отправка доступна во время записи. Пауза оставляет видимым последний кадр.",
+      "scope": "grchat.media",
+      "status": "proposed",
+      "revision": 1,
+      "mandatory": false,
+      "content_file": "media.md",
+      "provenance": {
+        "source": "GRChat Web v12 (4ec87698d9a8), GRChat design/experience, Flutter adaptation proposal",
+        "revision": "Atlas 4.0 draft 1 / 2026-12-18",
+        "license": "GRChat project material for internal implementation. Existing asset licenses apply.",
+        "evidence": "source_review"
+      }
+    },
+    {
+      "id": "grchat.atlas4.community",
+      "kind": "component",
+      "title": "Серверы и каналы · роли, комнаты, владение",
+      "summary": "Развести режимы сервера, группы и канала. Структура сервера заменяет список пространств в соседней панели. В ленте канала пишут только авторы.",
+      "scope": "grchat.community",
+      "status": "proposed",
+      "revision": 1,
+      "mandatory": false,
+      "content_file": "community.md",
+      "provenance": {
+        "source": "GRChat Web v12 (4ec87698d9a8), GRChat design/experience, Flutter adaptation proposal",
+        "revision": "Atlas 4.0 draft 1 / 2026-12-18",
+        "license": "GRChat project material for internal implementation. Existing asset licenses apply.",
+        "evidence": "source_review"
+      }
+    },
+    {
+      "id": "grchat.atlas4.interaction",
+      "kind": "interaction",
+      "title": "Чат, поиск, профиль и фокус",
+      "summary": "Состояния наведения, выбора, клавиатурного фокуса и нажатия различаются. Возврат сохраняет задачу, позицию и введённые данные.",
+      "scope": "grchat.navigation",
+      "status": "proposed",
+      "revision": 1,
+      "mandatory": false,
+      "content_file": "interaction.md",
+      "provenance": {
+        "source": "GRChat Web v12 (4ec87698d9a8), GRChat design/experience, Flutter adaptation proposal",
+        "revision": "Atlas 4.0 draft 1 / 2026-12-18",
+        "license": "GRChat project material for internal implementation. Existing asset licenses apply.",
+        "evidence": "source_review"
+      }
+    },
+    {
+      "id": "grchat.atlas4.review",
+      "kind": "check",
+      "title": "Визуальная приёмка и проверка поведения",
+      "summary": "Сопоставить прежний Flutter, веб-ориентир и нативный результат. Визуальный вердикт вести отдельно от геометрии, тестов и производительности.",
+      "scope": "grchat.quality",
+      "status": "proposed",
+      "revision": 1,
+      "mandatory": false,
+      "content_file": "review.md",
+      "provenance": {
+        "source": "GRChat Web v12 (4ec87698d9a8), GRChat design/experience, Flutter adaptation proposal",
+        "revision": "Atlas 4.0 draft 1 / 2026-12-18",
+        "license": "GRChat project material for internal implementation. Existing asset licenses apply.",
+        "evidence": "source_review"
+      }
+    },
+    {
+      "id": "grchat.atlas4.forwarding",
+      "kind": "interaction",
+      "title": "Пересылка, приватность автора и Избранное",
+      "summary": "Выбор адресата открывает черновик. Отправка в чате. Область источника закрыта. Комментарий визуально отделён от пересылки.",
+      "scope": "grchat.messages",
+      "status": "proposed",
+      "revision": 1,
+      "mandatory": false,
+      "content_file": "forwarding.md",
+      "provenance": {
+        "source": "GRChat Atlas 4.0 UI References, 07–10, поведение черновика и приватность автора. Windows R3.2.4.",
+        "revision": "20.12.2026",
+        "license": "GRChat project material for internal implementation. Existing asset licenses apply.",
+        "evidence": "source_review"
+      }
+    },
+    {
+      "id": "grchat.atlas4.adaptive",
+      "kind": "interaction",
+      "title": "Разделы, ширина списка и дерево сервера",
+      "summary": "Смена раздела меняет список. Содержимое открывают явно. На планшете разделы расположены над аккаунтом, на телефоне под ним. Счётчик остаётся между иконкой и подписью.",
+      "scope": "grchat.navigation",
+      "status": "proposed",
+      "revision": 1,
+      "mandatory": false,
+      "content_file": "adaptive.md",
+      "provenance": {
+        "source": "GRChat Atlas 4.0 UI References, 01–06 и 18. Решения по разделам, ширине списка, расположению счётчика и иерархии комнат.",
+        "revision": "20.12.2026",
+        "license": "GRChat project material for internal implementation. Existing asset licenses apply.",
+        "evidence": "source_review"
+      }
+    },
+    {
+      "id": "grchat.atlas4.shell",
+      "kind": "interaction",
+      "title": "Заголовок Windows, обновления, статус и очередь",
+      "summary": "Системные кнопки остаются у Windows. Иконка обновления раскрывается влево при фокусе и наведении. Звонок, медиа и передачи используют одну область. Над ней приоритет у связи и критических ошибок.",
+      "scope": "grchat.navigation",
+      "status": "proposed",
+      "revision": 1,
+      "mandatory": false,
+      "content_file": "shell.md",
+      "provenance": {
+        "source": "GRChat Atlas 4.0 UI References, 11–13. Решения по заголовку, приоритету активных процессов и глобальному медиаплееру.",
+        "revision": "20.12.2026",
+        "license": "GRChat project material for internal implementation. Existing asset licenses apply.",
+        "evidence": "source_review"
+      }
+    }
+  ],
+  "edges": [
+    {
+      "kind": "references",
+      "from": "style.grchat-atlas4",
+      "to": "grchat.atlas4.appearance"
+    },
+    {
+      "kind": "references",
+      "from": "style.grchat-atlas4",
+      "to": "grchat.atlas4.navigation"
+    },
+    {
+      "kind": "references",
+      "from": "style.grchat-atlas4",
+      "to": "grchat.atlas4.motion"
+    },
+    {
+      "kind": "references",
+      "from": "style.grchat-atlas4",
+      "to": "grchat.atlas4.launcher"
+    },
+    {
+      "kind": "references",
+      "from": "style.grchat-atlas4",
+      "to": "grchat.atlas4.layout"
+    },
+    {
+      "kind": "references",
+      "from": "style.grchat-atlas4",
+      "to": "grchat.atlas4.channel"
+    },
+    {
+      "kind": "references",
+      "from": "style.grchat-atlas4",
+      "to": "grchat.atlas4.albums"
+    },
+    {
+      "kind": "references",
+      "from": "style.grchat-atlas4",
+      "to": "grchat.atlas4.media"
+    },
+    {
+      "kind": "references",
+      "from": "style.grchat-atlas4",
+      "to": "grchat.atlas4.community"
+    },
+    {
+      "kind": "references",
+      "from": "style.grchat-atlas4",
+      "to": "grchat.atlas4.interaction"
+    },
+    {
+      "kind": "requires",
+      "from": "grchat.atlas4.launcher",
+      "to": "grchat.atlas4.motion"
+    },
+    {
+      "kind": "requires",
+      "from": "grchat.atlas4.launcher",
+      "to": "grchat.atlas4.appearance"
+    },
+    {
+      "kind": "requires",
+      "from": "grchat.atlas4.navigation",
+      "to": "grchat.atlas4.layout"
+    },
+    {
+      "kind": "requires",
+      "from": "grchat.atlas4.navigation",
+      "to": "grchat.atlas4.appearance"
+    },
+    {
+      "kind": "references",
+      "from": "grchat.atlas4.channel",
+      "to": "grchat.atlas4.albums"
+    },
+    {
+      "kind": "references",
+      "from": "grchat.atlas4.channel",
+      "to": "grchat.atlas4.community"
+    },
+    {
+      "kind": "references",
+      "from": "grchat.atlas4.channel",
+      "to": "grchat.atlas4.media"
+    },
+    {
+      "kind": "references",
+      "from": "grchat.atlas4.channel",
+      "to": "grchat.atlas4.layout"
+    },
+    {
+      "kind": "references",
+      "from": "grchat.atlas4.community",
+      "to": "grchat.atlas4.navigation"
+    },
+    {
+      "kind": "references",
+      "from": "grchat.atlas4.interaction",
+      "to": "grchat.atlas4.motion"
+    },
+    {
+      "kind": "references",
+      "from": "grchat.atlas4.interaction",
+      "to": "grchat.atlas4.layout"
+    },
+    {
+      "from": "style.grchat-atlas4",
+      "kind": "tested_by",
+      "to": "grchat.atlas4.review"
+    },
+    {
+      "from": "grchat.atlas4.navigation",
+      "kind": "tested_by",
+      "to": "grchat.atlas4.review"
+    },
+    {
+      "from": "grchat.atlas4.appearance",
+      "kind": "tested_by",
+      "to": "grchat.atlas4.review"
+    },
+    {
+      "from": "grchat.atlas4.launcher",
+      "kind": "tested_by",
+      "to": "grchat.atlas4.review"
+    },
+    {
+      "from": "grchat.atlas4.motion",
+      "kind": "tested_by",
+      "to": "grchat.atlas4.review"
+    },
+    {
+      "from": "grchat.atlas4.layout",
+      "kind": "tested_by",
+      "to": "grchat.atlas4.review"
+    },
+    {
+      "from": "grchat.atlas4.channel",
+      "kind": "tested_by",
+      "to": "grchat.atlas4.review"
+    },
+    {
+      "from": "grchat.atlas4.albums",
+      "kind": "tested_by",
+      "to": "grchat.atlas4.review"
+    },
+    {
+      "from": "grchat.atlas4.media",
+      "kind": "tested_by",
+      "to": "grchat.atlas4.review"
+    },
+    {
+      "from": "grchat.atlas4.community",
+      "kind": "tested_by",
+      "to": "grchat.atlas4.review"
+    },
+    {
+      "from": "grchat.atlas4.interaction",
+      "kind": "tested_by",
+      "to": "grchat.atlas4.review"
+    },
+    {
+      "kind": "references",
+      "from": "style.grchat-atlas4",
+      "to": "grchat.atlas4.forwarding"
+    },
+    {
+      "kind": "references",
+      "from": "grchat.atlas4.forwarding",
+      "to": "grchat.atlas4.navigation"
+    },
+    {
+      "kind": "references",
+      "from": "grchat.atlas4.forwarding",
+      "to": "grchat.atlas4.interaction"
+    },
+    {
+      "kind": "tested_by",
+      "from": "grchat.atlas4.forwarding",
+      "to": "grchat.atlas4.review"
+    },
+    {
+      "kind": "references",
+      "from": "grchat.atlas4.adaptive",
+      "to": "grchat.atlas4.navigation"
+    },
+    {
+      "kind": "references",
+      "from": "grchat.atlas4.adaptive",
+      "to": "grchat.atlas4.layout"
+    },
+    {
+      "kind": "references",
+      "from": "grchat.atlas4.adaptive",
+      "to": "grchat.atlas4.interaction"
+    },
+    {
+      "kind": "tested_by",
+      "from": "grchat.atlas4.adaptive",
+      "to": "grchat.atlas4.review"
+    },
+    {
+      "kind": "references",
+      "from": "grchat.atlas4.shell",
+      "to": "grchat.atlas4.navigation"
+    },
+    {
+      "kind": "references",
+      "from": "grchat.atlas4.shell",
+      "to": "grchat.atlas4.layout"
+    },
+    {
+      "kind": "references",
+      "from": "grchat.atlas4.shell",
+      "to": "grchat.atlas4.interaction"
+    },
+    {
+      "kind": "references",
+      "from": "grchat.atlas4.shell",
+      "to": "grchat.atlas4.media"
+    },
+    {
+      "kind": "references",
+      "from": "grchat.atlas4.shell",
+      "to": "grchat.atlas4.motion"
+    },
+    {
+      "kind": "tested_by",
+      "from": "grchat.atlas4.shell",
+      "to": "grchat.atlas4.review"
+    }
+  ]
+}

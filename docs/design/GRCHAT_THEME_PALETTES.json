@@ -38,12 +38,12 @@
       "description": "Чернильный сине-зелёный и бирюза",
       "mode": "dark",
       "colors": {
-        "canvas": "#0B1118",
-        "surface": "#111E28",
-        "elevated": "#192B36",
-        "selection": "#263E4B",
-        "accent": "#8DD5D9",
-        "text": "#E0ECF0"
+        "canvas": "#0C121A",
+        "surface": "#101720",
+        "elevated": "#202E3D",
+        "selection": "#1D3B44",
+        "accent": "#72DFD1",
+        "text": "#EDF3FA"
       }
     },
     {
@@ -92,7 +92,7 @@
   "accent_options": [
     "#9EDEC3",
     "#DBA0BD",
-    "#8DD5D9",
+    "#72DFD1",
     "#E8B88B",
     "#AA96F5",
     "#E5D38B",

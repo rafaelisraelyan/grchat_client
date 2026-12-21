@@ -1,0 +1,33 @@
+{
+  "schema_version": "0.2",
+  "status": "proposed",
+  "id": "grchat.r324-motion-home",
+  "revision": 1,
+  "project": "grchat",
+  "component": "grchat.navigation",
+  "scenario": "workspace",
+  "requirements": [
+    {
+      "id": "r324-motion-home-0",
+      "target": "social.back",
+      "severity": "mandatory",
+      "statement": "Возврат доступен",
+      "check": {
+        "type": "min_hit_target",
+        "min_width": 44,
+        "min_height": 44
+      }
+    },
+    {
+      "id": "r324-motion-home-1",
+      "target": "social.header",
+      "severity": "mandatory",
+      "statement": "Нет сдвигов шапки после анимации",
+      "check": {
+        "type": "width_fraction",
+        "min": 0.51,
+        "max": 0.695
+      }
+    }
+  ]
+}
