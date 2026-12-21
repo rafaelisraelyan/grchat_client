@@ -10,6 +10,12 @@ use zeroize::Zeroizing;
 
 use crate::{Fault, Request, protocol::MAX_REQUEST};
 
+mod history;
+mod reads;
+pub use reads::ReadPlan;
+
+const MAX_HISTORY: u32 = 100;
+
 pub enum Target {
     Channel(String),
     Dialog(String),
@@ -26,6 +32,7 @@ pub(crate) enum Expected {
     Any,
     Login,
     Listing(Listing),
+    Reads(reads::ReadPage),
     History {
         target: Target,
         limit: u32,
@@ -102,7 +109,7 @@ impl SyncRequest {
             Target::Dialog(id) => (None, Some(id)),
         };
         if token.len() > MAX_REQUEST
-            || !(1..=100).contains(&limit)
+            || !(1..=MAX_HISTORY).contains(&limit)
             || channel_id.or(dm_id).is_none_or(|id| !valid_id(id))
             || before.as_deref().is_some_and(|id| !valid_id(id))
         {
@@ -165,43 +172,69 @@ struct Dialog<'a> {
 }
 
 #[derive(Deserialize)]
-struct Item<'a> {
-    message_id: &'a str,
-    channel_id: Option<&'a str>,
-    dm_id: Option<&'a str>,
-}
-
-#[derive(Deserialize)]
-struct Response<'a> {
+struct Response<'a, D> {
     #[serde(rename = "type")]
     kind: &'a str,
     code: Option<&'a str>,
     #[serde(borrow)]
     communities: Option<&'a RawValue>,
-    #[serde(borrow)]
-    dms: Option<Vec<Dialog<'a>>>,
-    #[serde(borrow)]
-    messages: Option<Vec<Item<'a>>>,
+    dms: Option<D>,
+}
+
+/// Decode only fields belonging to the command. A future extension named
+/// "dms" on an unrelated response must not allocate a dialog/member tree.
+fn response<'a, D: Deserialize<'a>>(line: &'a str) -> Result<Option<Response<'a, D>>, Fault> {
+    let reply: Response<'a, D> = serde_json::from_str(line).map_err(|_| Fault::Invalid)?;
+    if reply.kind == "error" {
+        // Preserve the signed error including all rate and retry details.
+        return reply
+            .code
+            .filter(|code| !code.is_empty())
+            .map(|_| None)
+            .ok_or(Fault::Invalid);
+    }
+    Ok(Some(reply))
 }
 
 impl Expected {
     /// Validate only after verification, on the bounded pull side of the
     /// queue. Slow Dart or a large page must not block the socket reader.
     pub(crate) fn validate(&self, line: &str) -> Result<(), Fault> {
-        if matches!(self, Self::Any) {
+        match self {
+            Self::Any => return Ok(()),
+            Self::History {
+                target,
+                limit,
+                before,
+            } => return history::validate(line, target, *limit, before.as_deref()),
+            Self::Listing(Listing::Dialogs) => {
+                let Some(reply) = response::<Vec<Dialog<'_>>>(line)? else {
+                    return Ok(());
+                };
+                if reply.kind != "dm_list" {
+                    return Err(Fault::Invalid);
+                }
+                let mut dialogs = HashSet::new();
+                for thread in reply.dms.ok_or(Fault::Invalid)? {
+                    let mut members = HashSet::new();
+                    if !valid_id(thread.dm_id)
+                        || !dialogs.insert(thread.dm_id)
+                        || thread.members.iter().any(|m| {
+                            !valid_id(m.user_id) || m.nick.is_empty() || !members.insert(m.user_id)
+                        })
+                    {
+                        return Err(Fault::Invalid);
+                    }
+                }
+                return Ok(());
+            }
+            _ => {}
+        }
+        let Some(response) = response::<serde::de::IgnoredAny>(line)? else {
             return Ok(());
-        }
-        let response: Response<'_> = serde_json::from_str(line).map_err(|_| Fault::Invalid)?;
-        if response.kind == "error" {
-            // Preserve every error detail, including rate_scope, so the one
-            // scheduler can decide whether a retry is safe.
-            return response
-                .code
-                .filter(|code| !code.is_empty())
-                .map(|_| ())
-                .ok_or(Fault::Invalid);
-        }
+        };
         match (self, response.kind) {
+            (Self::Reads(page), kind) => return page.validate(kind, line),
             (Self::Login, "login_ok") => {
                 let account: Login<'_> = serde_json::from_str(line).map_err(|_| Fault::Invalid)?;
                 let known_session = match (account.account_v, account.session_id) {
@@ -223,51 +256,6 @@ impl Expected {
                     .is_some_and(|items| items.get().starts_with('['))
                 {
                     return Err(Fault::Invalid);
-                }
-            }
-            (Self::Listing(Listing::Dialogs), "dm_list") => {
-                let mut dialogs = HashSet::new();
-                for thread in response.dms.ok_or(Fault::Invalid)? {
-                    let mut members = HashSet::new();
-                    if !valid_id(thread.dm_id)
-                        || !dialogs.insert(thread.dm_id)
-                        || thread.members.iter().any(|m| {
-                            !valid_id(m.user_id) || m.nick.is_empty() || !members.insert(m.user_id)
-                        })
-                    {
-                        return Err(Fault::Invalid);
-                    }
-                }
-            }
-            (
-                Self::History {
-                    target,
-                    limit,
-                    before,
-                },
-                "history",
-            ) => {
-                let items = response.messages.ok_or(Fault::Invalid)?;
-                if items.len() > *limit as usize {
-                    return Err(Fault::Invalid);
-                }
-                let mut ids = HashSet::new();
-                for item in items {
-                    let correct_scope = match target {
-                        Target::Channel(id) => {
-                            item.channel_id == Some(id.as_str()) && item.dm_id.is_none()
-                        }
-                        Target::Dialog(id) => {
-                            item.dm_id == Some(id.as_str()) && item.channel_id.is_none()
-                        }
-                    };
-                    if !correct_scope
-                        || !valid_id(item.message_id)
-                        || Some(item.message_id) == before.as_deref()
-                        || !ids.insert(item.message_id)
-                    {
-                        return Err(Fault::Invalid);
-                    }
                 }
             }
             _ => return Err(Fault::Invalid),
@@ -292,7 +280,8 @@ pub struct Page {
 
 impl HistoryPlan {
     pub fn start(limit: u32, before: Option<String>) -> Result<Self, Fault> {
-        if !(1..=100).contains(&limit) || before.as_deref().is_some_and(|id| !valid_id(id)) {
+        if !(1..=MAX_HISTORY).contains(&limit) || before.as_deref().is_some_and(|id| !valid_id(id))
+        {
             return Err(Fault::Invalid);
         }
         Ok(Self {

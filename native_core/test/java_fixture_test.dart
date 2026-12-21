@@ -24,6 +24,7 @@ import 'windows_metrics.dart';
 
 part 'attachment_cases.dart';
 part 'history_probe.dart';
+part 'read_state_probe.dart';
 part 'reconnect_probe.dart';
 
 const port = int.fromEnvironment('GRCHAT_STAGE2B_PORT');
@@ -189,6 +190,12 @@ void main() {
     expect(nativeCoreEnabled, isTrue);
     expect(Platform.isWindows, isTrue);
   });
+
+  test(
+    'signed read-state restoration after a lost mark confirmation',
+    _readStateProbe,
+    timeout: const Timeout(Duration(minutes: 2)),
+  );
 
   if (const bool.fromEnvironment('GRCHAT_HISTORY_PROBE')) {
     test(

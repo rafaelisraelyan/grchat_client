@@ -317,6 +317,44 @@ final class NativeGrchatConnection extends GrchatConnection {
   int _submit(Transport client, String type, _Reply fields, String? reqId) {
     if (reqId == null) {
       switch ((type, fields)) {
+        case (
+              'read_state',
+              {'session_token': String token, 'scopes': List scopes},
+            )
+            when fields.length == 2:
+          final keys = <String>[];
+          for (final scope in scopes) {
+            if (scope is! Map || scope.length != 1) break;
+            if (scope['dm_id'] case final String id) {
+              keys.add('d:$id');
+            } else if (scope['channel_id'] case final String id) {
+              keys.add('c:$id');
+            } else {
+              break;
+            }
+          }
+          if (keys.length == scopes.length) {
+            return client.submitReads(
+              generation: _wire,
+              token: token,
+              keys: keys,
+            );
+          }
+        case (
+              'read_mark',
+              {'session_token': String token, 'message_id': String mark},
+            )
+            when fields.length == 3:
+          final dm = fields['dm_id'];
+          final channel = fields['channel_id'];
+          if (dm is String || channel is String) {
+            return client.submitReads(
+              generation: _wire,
+              token: token,
+              keys: [dm is String ? 'd:$dm' : 'c:$channel'],
+              mark: mark,
+            );
+          }
         case ('login', {'login': String login, 'password': String password})
             when fields.length == 2:
           return client.submitLogin(
@@ -361,6 +399,34 @@ final class NativeGrchatConnection extends GrchatConnection {
       reqId: reqId,
       fields: jsonEncode(fields),
     );
+  }
+
+  /// Never give the bridge a copy of the account's full conversation list.
+  /// The native cursor owns indices only. Each page must still pass through
+  /// request() for rate limiting, coalescing and generation retirement.
+  Future<void> readWindows(
+    List<String> keys,
+    bool Function() current,
+    Future<void> Function(List<String>) visit,
+  ) async {
+    final client = _client;
+    final generation = socketGeneration;
+    if (client == null || generation == 0) {
+      throw _failure(TransportFault.offline);
+    }
+    NativeReadPlan? plan;
+    try {
+      plan = client.readPlan(generation: _wire, count: keys.length);
+      while (current() && socketGeneration == generation) {
+        final window = plan.nextWindow();
+        if (window == null) break;
+        await visit(keys.sublist(window.start, window.end));
+      }
+    } on TransportFault catch (error) {
+      throw _failure(error);
+    } finally {
+      plan?.dispose();
+    }
   }
 
   /// Unsplit pages take one normal roundtrip. On a confirmed frame limit,

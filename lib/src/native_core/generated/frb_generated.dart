@@ -69,7 +69,7 @@ class GrchatNative
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => 416344287;
+  int get rustContentHash => -1427938056;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -85,6 +85,8 @@ abstract class GrchatNativeApi extends BaseApi {
     required NativeHistoryPlan that,
     List<String>? ids,
   });
+
+  ReadWindow? crateApiNativeReadPlanNextWindow({required NativeReadPlan that});
 
   Future<TransferBatch> crateApiNativeTransferAdvance({
     required NativeTransfer that,
@@ -106,6 +108,12 @@ abstract class GrchatNativeApi extends BaseApi {
 
   Future<List<TransportEvent>> crateApiTransportNextBatch({
     required Transport that,
+  });
+
+  NativeReadPlan crateApiTransportReadPlan({
+    required Transport that,
+    required int generation,
+    required int count,
   });
 
   NativeHistoryPlan crateApiTransportSplitHistory({
@@ -173,6 +181,14 @@ abstract class GrchatNativeApi extends BaseApi {
     required String password,
   });
 
+  int crateApiTransportSubmitReads({
+    required Transport that,
+    required int generation,
+    required String token,
+    required List<String> keys,
+    String? mark,
+  });
+
   Future<Transport> crateApiOpenTransport({
     required String host,
     required int port,
@@ -192,6 +208,15 @@ abstract class GrchatNativeApi extends BaseApi {
 
   CrossPlatformFinalizerArg
   get rust_arc_decrement_strong_count_NativeHistoryPlanPtr;
+
+  RustArcIncrementStrongCountFnType
+  get rust_arc_increment_strong_count_NativeReadPlan;
+
+  RustArcDecrementStrongCountFnType
+  get rust_arc_decrement_strong_count_NativeReadPlan;
+
+  CrossPlatformFinalizerArg
+  get rust_arc_decrement_strong_count_NativeReadPlanPtr;
 
   RustArcIncrementStrongCountFnType
   get rust_arc_increment_strong_count_NativeTransfer;
@@ -254,6 +279,35 @@ class GrchatNativeApiImpl extends GrchatNativeApiImplPlatform
       );
 
   @override
+  ReadWindow? crateApiNativeReadPlanNextWindow({required NativeReadPlan that}) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNativeReadPlan(
+            that,
+            serializer,
+          );
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 2)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_opt_box_autoadd_read_window,
+          decodeErrorData: sse_decode_transport_fault,
+        ),
+        constMeta: kCrateApiNativeReadPlanNextWindowConstMeta,
+        argValues: [that],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiNativeReadPlanNextWindowConstMeta =>
+      const TaskConstMeta(
+        debugName: "NativeReadPlan_next_window",
+        argNames: ["that"],
+      );
+
+  @override
   Future<TransferBatch> crateApiNativeTransferAdvance({
     required NativeTransfer that,
   }) {
@@ -268,7 +322,7 @@ class GrchatNativeApiImpl extends GrchatNativeApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 2,
+            funcId: 3,
             port: port_,
           );
         },
@@ -299,7 +353,7 @@ class GrchatNativeApiImpl extends GrchatNativeApiImplPlatform
             that,
             serializer,
           );
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 3)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 4)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -331,7 +385,7 @@ class GrchatNativeApiImpl extends GrchatNativeApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 4,
+            funcId: 5,
             port: port_,
           );
         },
@@ -368,7 +422,7 @@ class GrchatNativeApiImpl extends GrchatNativeApiImplPlatform
           );
           sse_encode_u_32(generation, serializer);
           sse_encode_u_32(ticket, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 5)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 6)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -399,7 +453,7 @@ class GrchatNativeApiImpl extends GrchatNativeApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 6,
+            funcId: 7,
             port: port_,
           );
         },
@@ -427,7 +481,7 @@ class GrchatNativeApiImpl extends GrchatNativeApiImplPlatform
             that,
             serializer,
           );
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 7)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 8)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_u_32,
@@ -461,7 +515,7 @@ class GrchatNativeApiImpl extends GrchatNativeApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 8,
+            funcId: 9,
             port: port_,
           );
         },
@@ -482,6 +536,41 @@ class GrchatNativeApiImpl extends GrchatNativeApiImplPlatform
   );
 
   @override
+  NativeReadPlan crateApiTransportReadPlan({
+    required Transport that,
+    required int generation,
+    required int count,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerTransport(
+            that,
+            serializer,
+          );
+          sse_encode_u_32(generation, serializer);
+          sse_encode_u_32(count, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 10)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData:
+              sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNativeReadPlan,
+          decodeErrorData: sse_decode_transport_fault,
+        ),
+        constMeta: kCrateApiTransportReadPlanConstMeta,
+        argValues: [that, generation, count],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiTransportReadPlanConstMeta => const TaskConstMeta(
+    debugName: "Transport_read_plan",
+    argNames: ["that", "generation", "count"],
+  );
+
+  @override
   NativeHistoryPlan crateApiTransportSplitHistory({
     required Transport that,
     required int generation,
@@ -499,7 +588,7 @@ class GrchatNativeApiImpl extends GrchatNativeApiImplPlatform
           sse_encode_u_32(generation, serializer);
           sse_encode_u_32(limit, serializer);
           sse_encode_opt_String(beforeId, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 9)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 11)!;
         },
         codec: SseCodec(
           decodeSuccessData:
@@ -540,7 +629,7 @@ class GrchatNativeApiImpl extends GrchatNativeApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 10,
+            funcId: 12,
             port: port_,
           );
         },
@@ -589,7 +678,7 @@ class GrchatNativeApiImpl extends GrchatNativeApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 11,
+            funcId: 13,
             port: port_,
           );
         },
@@ -652,7 +741,7 @@ class GrchatNativeApiImpl extends GrchatNativeApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 12,
+            funcId: 14,
             port: port_,
           );
         },
@@ -694,7 +783,7 @@ class GrchatNativeApiImpl extends GrchatNativeApiImplPlatform
           sse_encode_String(verb, serializer);
           sse_encode_opt_String(reqId, serializer);
           sse_encode_String(fields, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 13)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 15)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_u_32,
@@ -736,7 +825,7 @@ class GrchatNativeApiImpl extends GrchatNativeApiImplPlatform
           sse_encode_String(targetId, serializer);
           sse_encode_u_32(limit, serializer);
           sse_encode_opt_String(beforeId, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 14)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 16)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_u_32,
@@ -781,7 +870,7 @@ class GrchatNativeApiImpl extends GrchatNativeApiImplPlatform
           sse_encode_u_32(generation, serializer);
           sse_encode_String(token, serializer);
           sse_encode_native_listing(listing, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 15)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 17)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_u_32,
@@ -818,7 +907,7 @@ class GrchatNativeApiImpl extends GrchatNativeApiImplPlatform
           sse_encode_u_32(generation, serializer);
           sse_encode_String(login, serializer);
           sse_encode_String(password, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 16)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 18)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_u_32,
@@ -835,6 +924,45 @@ class GrchatNativeApiImpl extends GrchatNativeApiImplPlatform
       const TaskConstMeta(
         debugName: "Transport_submit_login",
         argNames: ["that", "generation", "login", "password"],
+      );
+
+  @override
+  int crateApiTransportSubmitReads({
+    required Transport that,
+    required int generation,
+    required String token,
+    required List<String> keys,
+    String? mark,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerTransport(
+            that,
+            serializer,
+          );
+          sse_encode_u_32(generation, serializer);
+          sse_encode_String(token, serializer);
+          sse_encode_list_String(keys, serializer);
+          sse_encode_opt_String(mark, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 19)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_u_32,
+          decodeErrorData: sse_decode_transport_fault,
+        ),
+        constMeta: kCrateApiTransportSubmitReadsConstMeta,
+        argValues: [that, generation, token, keys, mark],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiTransportSubmitReadsConstMeta =>
+      const TaskConstMeta(
+        debugName: "Transport_submit_reads",
+        argNames: ["that", "generation", "token", "keys", "mark"],
       );
 
   @override
@@ -859,7 +987,7 @@ class GrchatNativeApiImpl extends GrchatNativeApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 17,
+            funcId: 20,
             port: port_,
           );
         },
@@ -900,7 +1028,7 @@ class GrchatNativeApiImpl extends GrchatNativeApiImplPlatform
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 18)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 21)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_String,
@@ -925,6 +1053,14 @@ class GrchatNativeApiImpl extends GrchatNativeApiImplPlatform
       .rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNativeHistoryPlan;
 
   RustArcIncrementStrongCountFnType
+  get rust_arc_increment_strong_count_NativeReadPlan => wire
+      .rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNativeReadPlan;
+
+  RustArcDecrementStrongCountFnType
+  get rust_arc_decrement_strong_count_NativeReadPlan => wire
+      .rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNativeReadPlan;
+
+  RustArcIncrementStrongCountFnType
   get rust_arc_increment_strong_count_NativeTransfer => wire
       .rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNativeTransfer;
 
@@ -947,6 +1083,15 @@ class GrchatNativeApiImpl extends GrchatNativeApiImplPlatform
   ) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return NativeHistoryPlanImpl.frbInternalDcoDecode(raw as List<dynamic>);
+  }
+
+  @protected
+  NativeReadPlan
+  dco_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNativeReadPlan(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return NativeReadPlanImpl.frbInternalDcoDecode(raw as List<dynamic>);
   }
 
   @protected
@@ -977,6 +1122,15 @@ class GrchatNativeApiImpl extends GrchatNativeApiImplPlatform
   }
 
   @protected
+  NativeReadPlan
+  dco_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNativeReadPlan(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return NativeReadPlanImpl.frbInternalDcoDecode(raw as List<dynamic>);
+  }
+
+  @protected
   NativeTransfer
   dco_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNativeTransfer(
     dynamic raw,
@@ -1001,6 +1155,15 @@ class GrchatNativeApiImpl extends GrchatNativeApiImplPlatform
   ) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return NativeHistoryPlanImpl.frbInternalDcoDecode(raw as List<dynamic>);
+  }
+
+  @protected
+  NativeReadPlan
+  dco_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNativeReadPlan(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return NativeReadPlanImpl.frbInternalDcoDecode(raw as List<dynamic>);
   }
 
   @protected
@@ -1037,6 +1200,12 @@ class GrchatNativeApiImpl extends GrchatNativeApiImplPlatform
   HistoryStep dco_decode_box_autoadd_history_step(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dco_decode_history_step(raw);
+  }
+
+  @protected
+  ReadWindow dco_decode_box_autoadd_read_window(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_read_window(raw);
   }
 
   @protected
@@ -1118,6 +1287,12 @@ class GrchatNativeApiImpl extends GrchatNativeApiImplPlatform
   }
 
   @protected
+  ReadWindow? dco_decode_opt_box_autoadd_read_window(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_read_window(raw);
+  }
+
+  @protected
   TransportFault? dco_decode_opt_box_autoadd_transport_fault(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_box_autoadd_transport_fault(raw);
@@ -1139,6 +1314,18 @@ class GrchatNativeApiImpl extends GrchatNativeApiImplPlatform
   Uint8List? dco_decode_opt_list_prim_u_8_strict(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_list_prim_u_8_strict(raw);
+  }
+
+  @protected
+  ReadWindow dco_decode_read_window(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 2)
+      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+    return ReadWindow(
+      start: dco_decode_u_32(arr[0]),
+      end: dco_decode_u_32(arr[1]),
+    );
   }
 
   @protected
@@ -1239,6 +1426,18 @@ class GrchatNativeApiImpl extends GrchatNativeApiImplPlatform
   }
 
   @protected
+  NativeReadPlan
+  sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNativeReadPlan(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return NativeReadPlanImpl.frbInternalSseDecode(
+      sse_decode_usize(deserializer),
+      sse_decode_i_32(deserializer),
+    );
+  }
+
+  @protected
   NativeTransfer
   sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNativeTransfer(
     SseDeserializer deserializer,
@@ -1275,6 +1474,18 @@ class GrchatNativeApiImpl extends GrchatNativeApiImplPlatform
   }
 
   @protected
+  NativeReadPlan
+  sse_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNativeReadPlan(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return NativeReadPlanImpl.frbInternalSseDecode(
+      sse_decode_usize(deserializer),
+      sse_decode_i_32(deserializer),
+    );
+  }
+
+  @protected
   NativeTransfer
   sse_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNativeTransfer(
     SseDeserializer deserializer,
@@ -1305,6 +1516,18 @@ class GrchatNativeApiImpl extends GrchatNativeApiImplPlatform
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return NativeHistoryPlanImpl.frbInternalSseDecode(
+      sse_decode_usize(deserializer),
+      sse_decode_i_32(deserializer),
+    );
+  }
+
+  @protected
+  NativeReadPlan
+  sse_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNativeReadPlan(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return NativeReadPlanImpl.frbInternalSseDecode(
       sse_decode_usize(deserializer),
       sse_decode_i_32(deserializer),
     );
@@ -1353,6 +1576,12 @@ class GrchatNativeApiImpl extends GrchatNativeApiImplPlatform
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return (sse_decode_history_step(deserializer));
+  }
+
+  @protected
+  ReadWindow sse_decode_box_autoadd_read_window(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_read_window(deserializer));
   }
 
   @protected
@@ -1463,6 +1692,19 @@ class GrchatNativeApiImpl extends GrchatNativeApiImplPlatform
   }
 
   @protected
+  ReadWindow? sse_decode_opt_box_autoadd_read_window(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_read_window(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
   TransportFault? sse_decode_opt_box_autoadd_transport_fault(
     SseDeserializer deserializer,
   ) {
@@ -1506,6 +1748,14 @@ class GrchatNativeApiImpl extends GrchatNativeApiImplPlatform
     } else {
       return null;
     }
+  }
+
+  @protected
+  ReadWindow sse_decode_read_window(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_start = sse_decode_u_32(deserializer);
+    var var_end = sse_decode_u_32(deserializer);
+    return ReadWindow(start: var_start, end: var_end);
   }
 
   @protected
@@ -1613,6 +1863,19 @@ class GrchatNativeApiImpl extends GrchatNativeApiImplPlatform
 
   @protected
   void
+  sse_encode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNativeReadPlan(
+    NativeReadPlan self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_usize(
+      (self as NativeReadPlanImpl).frbInternalSseEncode(move: true),
+      serializer,
+    );
+  }
+
+  @protected
+  void
   sse_encode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNativeTransfer(
     NativeTransfer self,
     SseSerializer serializer,
@@ -1652,6 +1915,19 @@ class GrchatNativeApiImpl extends GrchatNativeApiImplPlatform
 
   @protected
   void
+  sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNativeReadPlan(
+    NativeReadPlan self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_usize(
+      (self as NativeReadPlanImpl).frbInternalSseEncode(move: false),
+      serializer,
+    );
+  }
+
+  @protected
+  void
   sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNativeTransfer(
     NativeTransfer self,
     SseSerializer serializer,
@@ -1685,6 +1961,19 @@ class GrchatNativeApiImpl extends GrchatNativeApiImplPlatform
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_usize(
       (self as NativeHistoryPlanImpl).frbInternalSseEncode(move: null),
+      serializer,
+    );
+  }
+
+  @protected
+  void
+  sse_encode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNativeReadPlan(
+    NativeReadPlan self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_usize(
+      (self as NativeReadPlanImpl).frbInternalSseEncode(move: null),
       serializer,
     );
   }
@@ -1734,6 +2023,15 @@ class GrchatNativeApiImpl extends GrchatNativeApiImplPlatform
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_history_step(self, serializer);
+  }
+
+  @protected
+  void sse_encode_box_autoadd_read_window(
+    ReadWindow self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_read_window(self, serializer);
   }
 
   @protected
@@ -1840,6 +2138,19 @@ class GrchatNativeApiImpl extends GrchatNativeApiImplPlatform
   }
 
   @protected
+  void sse_encode_opt_box_autoadd_read_window(
+    ReadWindow? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_read_window(self, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_opt_box_autoadd_transport_fault(
     TransportFault? self,
     SseSerializer serializer,
@@ -1886,6 +2197,13 @@ class GrchatNativeApiImpl extends GrchatNativeApiImplPlatform
     if (self != null) {
       sse_encode_list_prim_u_8_strict(self, serializer);
     }
+  }
+
+  @protected
+  void sse_encode_read_window(ReadWindow self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_u_32(self.start, serializer);
+    sse_encode_u_32(self.end, serializer);
   }
 
   @protected
@@ -1997,6 +2315,35 @@ class NativeHistoryPlanImpl extends RustOpaque implements NativeHistoryPlan {
 }
 
 @sealed
+class NativeReadPlanImpl extends RustOpaque implements NativeReadPlan {
+  // Not to be used by end users
+  NativeReadPlanImpl.frbInternalDcoDecode(List<dynamic> wire)
+    : super.frbInternalDcoDecode(wire, _kStaticData);
+
+  // Not to be used by end users
+  NativeReadPlanImpl.frbInternalSseDecode(BigInt ptr, int externalSizeOnNative)
+    : super.frbInternalSseDecode(ptr, externalSizeOnNative, _kStaticData);
+
+  static final _kStaticData = RustArcStaticData(
+    rustArcIncrementStrongCount: GrchatNative
+        .instance
+        .api
+        .rust_arc_increment_strong_count_NativeReadPlan,
+    rustArcDecrementStrongCount: GrchatNative
+        .instance
+        .api
+        .rust_arc_decrement_strong_count_NativeReadPlan,
+    rustArcDecrementStrongCountPtr: GrchatNative
+        .instance
+        .api
+        .rust_arc_decrement_strong_count_NativeReadPlanPtr,
+  );
+
+  ReadWindow? nextWindow() =>
+      GrchatNative.instance.api.crateApiNativeReadPlanNextWindow(that: this);
+}
+
+@sealed
 class NativeTransferImpl extends RustOpaque implements NativeTransfer {
   // Not to be used by end users
   NativeTransferImpl.frbInternalDcoDecode(List<dynamic> wire)
@@ -2066,6 +2413,13 @@ class TransportImpl extends RustOpaque implements Transport {
 
   Future<List<TransportEvent>> nextBatch() =>
       GrchatNative.instance.api.crateApiTransportNextBatch(that: this);
+
+  NativeReadPlan readPlan({required int generation, required int count}) =>
+      GrchatNative.instance.api.crateApiTransportReadPlan(
+        that: this,
+        generation: generation,
+        count: count,
+      );
 
   NativeHistoryPlan splitHistory({
     required int generation,
@@ -2172,5 +2526,18 @@ class TransportImpl extends RustOpaque implements Transport {
     generation: generation,
     login: login,
     password: password,
+  );
+
+  int submitReads({
+    required int generation,
+    required String token,
+    required List<String> keys,
+    String? mark,
+  }) => GrchatNative.instance.api.crateApiTransportSubmitReads(
+    that: this,
+    generation: generation,
+    token: token,
+    keys: keys,
+    mark: mark,
   );
 }

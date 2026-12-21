@@ -29,6 +29,7 @@ final class _Transport implements Transport {
   _Response Function(String, _Response)? respond;
   Future<NativeTransfer> Function(TransferScope, String, String)? attachment;
   _SplitPlan? plan;
+  final readPlans = <_ReadPlan>[];
 
   @override
   int liveGeneration() => live;
@@ -100,6 +101,26 @@ final class _Transport implements Transport {
     required String login,
     required String password,
   }) => submit(generation: generation, verb: 'typed-login', fields: '{}');
+
+  @override
+  NativeReadPlan readPlan({required int generation, required int count}) {
+    expect(generation, live);
+    final plan = _ReadPlan(count);
+    readPlans.add(plan);
+    return plan;
+  }
+
+  @override
+  int submitReads({
+    required int generation,
+    required String token,
+    required List<String> keys,
+    String? mark,
+  }) => submit(
+    generation: generation,
+    verb: mark == null ? 'typed-read' : 'typed-mark',
+    fields: jsonEncode({'keys': keys, 'mark': ?mark}),
+  );
 
   @override
   int submitListing({
@@ -197,6 +218,30 @@ final class _SplitPlan implements NativeHistoryPlan {
   void dispose() => isDisposed = true;
 }
 
+final class _ReadPlan implements NativeReadPlan {
+  _ReadPlan(this.count);
+  final int count;
+  int start = 0;
+  @override
+  bool isDisposed = false;
+
+  @override
+  ReadWindow? nextWindow() {
+    expect(isDisposed, isFalse);
+    if (start >= count) return null;
+    final end = (start + 64).clamp(0, count);
+    final window = ReadWindow(start: start, end: end);
+    start = end;
+    return window;
+  }
+
+  @override
+  void dispose() {
+    expect(isDisposed, isFalse);
+    isDisposed = true;
+  }
+}
+
 final class _Upload implements NativeTransfer {
   _Upload(this.advanceBatch);
   final TransferBatch Function() advanceBatch;
@@ -268,6 +313,123 @@ TransportEvent _push(int generation, String text) => TransportEvent(
 );
 
 void main() {
+  test('a lost read_mark reply is retired once and never replayed', () async {
+    final wire = _Transport();
+    final client = NativeGrchatConnection.testing((_, _, _) async => wire);
+    addTearDown(client.dispose);
+    wire.input.add([_online(8)]);
+    await client.connect('fixture', 8443);
+    final chats = ChatRepository(
+      client,
+      Session(userId: 'id', nick: 'n', token: 'fixture'),
+    );
+    final pending = expectLater(
+      chats.readCounts(['d:one'], mark: 'message'),
+      throwsStateError,
+    );
+    final connected = client.status.firstWhere(
+      (s) => s == ConnStatus.connected,
+    );
+    wire.input.add([_offline(8), _online(9)]);
+    await pending;
+    await connected;
+    final result = chats.readCounts(['d:one']);
+    wire.input.add([
+      _reply(
+        8,
+        1,
+        '{"type":"read_marked","states":[{"dm_id":"one","unread":0}]}',
+      ),
+      _reply(
+        9,
+        2,
+        '{"type":"read_state","states":[{"dm_id":"one","unread":1}]}',
+      ),
+    ]);
+    expect(await result, {'d:one': 1});
+    expect(wire.calls, [(8, 'typed-mark', null), (9, 'typed-read', null)]);
+  });
+
+  test(
+    'read windows use the budget and retire on cancellation or failure',
+    () async {
+      final wire = _Transport();
+      final client = NativeGrchatConnection.testing((_, _, _) async => wire);
+      addTearDown(client.dispose);
+      wire.input.add([_online(8)]);
+      await client.connect('fixture', 8443);
+      final chats = ChatRepository(
+        client,
+        Session(userId: 'id', nick: 'n', token: 'fixture'),
+      );
+      final keys = [for (var i = 0; i < 129; i++) 'd:$i', 'd:42'];
+      const limited = {
+        'type': 'error',
+        'code': 'RATE_LIMITED',
+        'rate_scope': 'connection',
+        'retry_after_ms': 1,
+      };
+      final seen = <int>[];
+      wire.respond = (verb, fields) {
+        if (verb == 'typed-mark') {
+          expect(fields['keys'], ['c:active']);
+          expect(fields['mark'], 'last');
+          return limited;
+        }
+        if (verb == 'read_state') {
+          expect(fields['extension'], true);
+          return {'type': 'read_state', 'states': []};
+        }
+        expect(verb, 'typed-read');
+        seen.add((fields['keys'] as List).length);
+        if (seen.length == 1) return limited;
+        return {'type': 'read_state', 'states': []};
+      };
+      await chats.visitReadPages(
+        keys,
+        current: () => true,
+        visit: (page) async {
+          await Future.wait([chats.readCounts(page), chats.readCounts(page)]);
+        },
+      );
+      expect(seen, [64, 64, 64, 1]); // one definite refusal and three pages
+      expect(wire.readPlans.single.isDisposed, isTrue);
+      await expectLater(
+        chats.readCounts(['c:active'], mark: 'last'),
+        throwsA(isA<GrchatException>()),
+      );
+      expect(wire.calls.where((c) => c.$2 == 'typed-mark'), hasLength(1));
+      await client.request(
+        'read_state',
+        fields: {
+          'session_token': 'fixture',
+          'scopes': [
+            {'channel_id': 'active'},
+          ],
+          'extension': true,
+        },
+      );
+      expect(wire.calls.last.$2, 'read_state');
+      var valid = true;
+      await chats.visitReadPages(
+        keys,
+        current: () => valid,
+        visit: (_) async => valid = false,
+      );
+      expect(wire.readPlans.last.start, 64);
+      await expectLater(
+        chats.visitReadPages(
+          keys,
+          current: () => true,
+          visit: (_) async => throw StateError('cancelled'),
+        ),
+        throwsStateError,
+      );
+      expect(wire.readPlans, hasLength(3));
+      expect(wire.readPlans.every((p) => p.isDisposed), isTrue);
+    },
+  );
+
   for (final native in [false, true]) {
     test(
       'batch cancellation, revocation and receipts, native=$native',

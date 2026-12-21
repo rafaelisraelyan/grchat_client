@@ -27,6 +27,10 @@ abstract class GrchatNativeApiImplPlatform
       ._rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNativeHistoryPlanPtr;
 
   CrossPlatformFinalizerArg
+  get rust_arc_decrement_strong_count_NativeReadPlanPtr => wire
+      ._rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNativeReadPlanPtr;
+
+  CrossPlatformFinalizerArg
   get rust_arc_decrement_strong_count_NativeTransferPtr => wire
       ._rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNativeTransferPtr;
 
@@ -37,6 +41,12 @@ abstract class GrchatNativeApiImplPlatform
   @protected
   NativeHistoryPlan
   dco_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNativeHistoryPlan(
+    dynamic raw,
+  );
+
+  @protected
+  NativeReadPlan
+  dco_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNativeReadPlan(
     dynamic raw,
   );
 
@@ -59,6 +69,12 @@ abstract class GrchatNativeApiImplPlatform
   );
 
   @protected
+  NativeReadPlan
+  dco_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNativeReadPlan(
+    dynamic raw,
+  );
+
+  @protected
   NativeTransfer
   dco_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNativeTransfer(
     dynamic raw,
@@ -73,6 +89,12 @@ abstract class GrchatNativeApiImplPlatform
   @protected
   NativeHistoryPlan
   dco_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNativeHistoryPlan(
+    dynamic raw,
+  );
+
+  @protected
+  NativeReadPlan
+  dco_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNativeReadPlan(
     dynamic raw,
   );
 
@@ -96,6 +118,9 @@ abstract class GrchatNativeApiImplPlatform
 
   @protected
   HistoryStep dco_decode_box_autoadd_history_step(dynamic raw);
+
+  @protected
+  ReadWindow dco_decode_box_autoadd_read_window(dynamic raw);
 
   @protected
   TransferScope dco_decode_box_autoadd_transfer_scope(dynamic raw);
@@ -134,6 +159,9 @@ abstract class GrchatNativeApiImplPlatform
   HistoryStep? dco_decode_opt_box_autoadd_history_step(dynamic raw);
 
   @protected
+  ReadWindow? dco_decode_opt_box_autoadd_read_window(dynamic raw);
+
+  @protected
   TransportFault? dco_decode_opt_box_autoadd_transport_fault(dynamic raw);
 
   @protected
@@ -144,6 +172,9 @@ abstract class GrchatNativeApiImplPlatform
 
   @protected
   Uint8List? dco_decode_opt_list_prim_u_8_strict(dynamic raw);
+
+  @protected
+  ReadWindow dco_decode_read_window(dynamic raw);
 
   @protected
   TransferBatch dco_decode_transfer_batch(dynamic raw);
@@ -182,6 +213,12 @@ abstract class GrchatNativeApiImplPlatform
   );
 
   @protected
+  NativeReadPlan
+  sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNativeReadPlan(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   NativeTransfer
   sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNativeTransfer(
     SseDeserializer deserializer,
@@ -200,6 +237,12 @@ abstract class GrchatNativeApiImplPlatform
   );
 
   @protected
+  NativeReadPlan
+  sse_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNativeReadPlan(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   NativeTransfer
   sse_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNativeTransfer(
     SseDeserializer deserializer,
@@ -214,6 +257,12 @@ abstract class GrchatNativeApiImplPlatform
   @protected
   NativeHistoryPlan
   sse_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNativeHistoryPlan(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  NativeReadPlan
+  sse_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNativeReadPlan(
     SseDeserializer deserializer,
   );
 
@@ -237,6 +286,9 @@ abstract class GrchatNativeApiImplPlatform
 
   @protected
   HistoryStep sse_decode_box_autoadd_history_step(SseDeserializer deserializer);
+
+  @protected
+  ReadWindow sse_decode_box_autoadd_read_window(SseDeserializer deserializer);
 
   @protected
   TransferScope sse_decode_box_autoadd_transfer_scope(
@@ -283,6 +335,11 @@ abstract class GrchatNativeApiImplPlatform
   );
 
   @protected
+  ReadWindow? sse_decode_opt_box_autoadd_read_window(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   TransportFault? sse_decode_opt_box_autoadd_transport_fault(
     SseDeserializer deserializer,
   );
@@ -295,6 +352,9 @@ abstract class GrchatNativeApiImplPlatform
 
   @protected
   Uint8List? sse_decode_opt_list_prim_u_8_strict(SseDeserializer deserializer);
+
+  @protected
+  ReadWindow sse_decode_read_window(SseDeserializer deserializer);
 
   @protected
   TransferBatch sse_decode_transfer_batch(SseDeserializer deserializer);
@@ -335,6 +395,13 @@ abstract class GrchatNativeApiImplPlatform
 
   @protected
   void
+  sse_encode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNativeReadPlan(
+    NativeReadPlan self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void
   sse_encode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNativeTransfer(
     NativeTransfer self,
     SseSerializer serializer,
@@ -351,6 +418,13 @@ abstract class GrchatNativeApiImplPlatform
   void
   sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNativeHistoryPlan(
     NativeHistoryPlan self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void
+  sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNativeReadPlan(
+    NativeReadPlan self,
     SseSerializer serializer,
   );
 
@@ -377,6 +451,13 @@ abstract class GrchatNativeApiImplPlatform
 
   @protected
   void
+  sse_encode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNativeReadPlan(
+    NativeReadPlan self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void
   sse_encode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNativeTransfer(
     NativeTransfer self,
     SseSerializer serializer,
@@ -398,6 +479,12 @@ abstract class GrchatNativeApiImplPlatform
   @protected
   void sse_encode_box_autoadd_history_step(
     HistoryStep self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_read_window(
+    ReadWindow self,
     SseSerializer serializer,
   );
 
@@ -453,6 +540,12 @@ abstract class GrchatNativeApiImplPlatform
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_read_window(
+    ReadWindow? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_transport_fault(
     TransportFault? self,
     SseSerializer serializer,
@@ -469,6 +562,9 @@ abstract class GrchatNativeApiImplPlatform
     Uint8List? self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_read_window(ReadWindow self, SseSerializer serializer);
 
   @protected
   void sse_encode_transfer_batch(TransferBatch self, SseSerializer serializer);
@@ -553,6 +649,40 @@ class GrchatNativeWire implements BaseWire {
       );
   late final _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNativeHistoryPlan =
       _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNativeHistoryPlanPtr
+          .asFunction<void Function(ffi.Pointer<ffi.Void>)>();
+
+  void
+  rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNativeReadPlan(
+    ffi.Pointer<ffi.Void> ptr,
+  ) {
+    return _rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNativeReadPlan(
+      ptr,
+    );
+  }
+
+  late final _rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNativeReadPlanPtr =
+      _lookup<ffi.NativeFunction<ffi.Void Function(ffi.Pointer<ffi.Void>)>>(
+        'frbgen_grchat_client_rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNativeReadPlan',
+      );
+  late final _rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNativeReadPlan =
+      _rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNativeReadPlanPtr
+          .asFunction<void Function(ffi.Pointer<ffi.Void>)>();
+
+  void
+  rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNativeReadPlan(
+    ffi.Pointer<ffi.Void> ptr,
+  ) {
+    return _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNativeReadPlan(
+      ptr,
+    );
+  }
+
+  late final _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNativeReadPlanPtr =
+      _lookup<ffi.NativeFunction<ffi.Void Function(ffi.Pointer<ffi.Void>)>>(
+        'frbgen_grchat_client_rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNativeReadPlan',
+      );
+  late final _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNativeReadPlan =
+      _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNativeReadPlanPtr
           .asFunction<void Function(ffi.Pointer<ffi.Void>)>();
 
   void

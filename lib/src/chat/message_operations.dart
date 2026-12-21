@@ -150,37 +150,100 @@ extension MessageOperations on ChatRepository {
     return result;
   }
 
+  /// Plan only snapshots. A read_mark is a mutation and never enters
+  /// pagination or any automatic retry loop.
+  Future<void> visitReadPages(
+    Iterable<String> requested, {
+    required bool Function() current,
+    required Future<void> Function(List<String>) visit,
+  }) async {
+    if (!current()) return;
+    final generation = _conn.socketGeneration;
+    final keys = List<String>.unmodifiable(requested.toSet());
+    bool valid() => current() && generation == _conn.socketGeneration;
+    if (keys.isEmpty || !valid()) return;
+    if (keys.length <= 64) return visit(keys);
+    if (_conn case final NativeGrchatConnection native) {
+      return native.readWindows(keys, valid, visit);
+    }
+    for (var start = 0; start < keys.length && valid(); start += 64) {
+      await visit(keys.sublist(start, (start + 64).clamp(0, keys.length)));
+    }
+  }
+
   Future<Map<String, int>> readCounts(
     List<String> keys, {
     String? mark,
     Map<String, String>? first,
   }) async {
-    Map<String, String> scope(String key) => {
-      key.startsWith('d:') ? 'dm_id' : 'channel_id': key.substring(2),
-    };
+    bool validId(String id) =>
+        id.isNotEmpty && id.length <= 512 && utf8.encode(id).length <= 512;
+    if (keys.isEmpty ||
+        keys.length > 64 ||
+        (mark != null && (keys.length != 1 || !validId(mark)))) {
+      throw ArgumentError('Invalid read page');
+    }
+    final requested = keys.toSet();
+    for (final key in requested) {
+      if ((!key.startsWith('c:') && !key.startsWith('d:')) ||
+          !validId(key.substring(2))) {
+        throw ArgumentError('Invalid read scope');
+      }
+    }
+    final generation = _conn.socketGeneration;
     final result = await _conn.request(
       mark == null ? 'read_state' : 'read_mark',
       fields: {
         ..._auth,
         if (mark == null)
-          'scopes': keys.map(scope).toList()
+          'scopes': requested.map(_forwardTarget).toList()
         else ...{
-          ...scope(keys.single),
+          ..._forwardTarget(keys.single),
           'message_id': mark,
         },
       },
     );
-    _throwIfError(result);
-    final counts = <String, int>{};
-    for (final item in result['states'] as List) {
-      final key = item['dm_id'] != null
-          ? 'd:${item['dm_id']}'
-          : 'c:${item['channel_id']}';
-      if (keys.contains(key)) {
-        counts[key] = item['unread'] as int;
-        if (item['first_unread_id'] case final String id) first?[key] = id;
-      }
+    if (_conn.socketGeneration != generation) {
+      throw StateError('connection changed during read synchronization');
     }
+    _throwIfError(result);
+    final states = result['states'];
+    if (result['type'] != (mark == null ? 'read_state' : 'read_marked') ||
+        states is! List ||
+        states.length > 64) {
+      throw GrchatException('BAD_RESPONSE');
+    }
+    final counts = <String, int>{};
+    final anchors = <String, String>{};
+    final seen = <String>{};
+    for (final item in states) {
+      if (item is! Map) throw GrchatException('BAD_RESPONSE');
+      final key = switch ((item['dm_id'], item['channel_id'])) {
+        (String id, null) => 'd:$id',
+        (null, String id) => 'c:$id',
+        _ => throw GrchatException('BAD_RESPONSE'),
+      };
+      final count = item['unread'];
+      final id = item['first_unread_id'];
+      if (!validId(key.substring(2)) ||
+          !seen.add(key) ||
+          count is! int ||
+          count < 0 ||
+          count > 1000 ||
+          (id != null && (id is! String || !validId(id) || count == 0))) {
+        throw GrchatException('BAD_RESPONSE');
+      }
+      if (!requested.contains(key)) continue;
+      counts[key] = count;
+      if (id is String) anchors[key] = id;
+    }
+    if (counts.isEmpty && (mark != null || states.isNotEmpty)) {
+      throw GrchatException('BAD_RESPONSE');
+    }
+    // Missing scopes are valid when access was removed. Never expose a
+    // partially decoded page, or keep a stale first-unread marker.
+    first?.removeWhere((key, _) => requested.contains(key));
+    first?.addAll(anchors);
     return counts;
   }
 

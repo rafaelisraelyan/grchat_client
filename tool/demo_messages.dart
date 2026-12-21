@@ -148,7 +148,7 @@ extension _DemoMessages on DemoConnection {
         }
         _events.add({'type': 'read_changed', ...scope});
         return {
-          'type': 'read_state',
+          'type': 'read_marked',
           'states': [_demoReadState(scope)],
         };
       case 'message_react':

@@ -34,6 +34,11 @@ abstract class NativeHistoryPlan implements RustOpaqueInterface {
   HistoryStep? advance({List<String>? ids});
 }
 
+// Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<NativeReadPlan>>
+abstract class NativeReadPlan implements RustOpaqueInterface {
+  ReadWindow? nextWindow();
+}
+
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<NativeTransfer>>
 abstract class NativeTransfer implements RustOpaqueInterface {
   Future<TransferBatch> advance();
@@ -53,6 +58,8 @@ abstract class Transport implements RustOpaqueInterface {
   int liveGeneration();
 
   Future<List<TransportEvent>> nextBatch();
+
+  NativeReadPlan readPlan({required int generation, required int count});
 
   NativeHistoryPlan splitHistory({
     required int generation,
@@ -111,6 +118,13 @@ abstract class Transport implements RustOpaqueInterface {
     required String login,
     required String password,
   });
+
+  int submitReads({
+    required int generation,
+    required String token,
+    required List<String> keys,
+    String? mark,
+  });
 }
 
 class HistoryStep {
@@ -134,6 +148,25 @@ class HistoryStep {
 enum NativeListing { communities, dialogs }
 
 enum NativeTarget { channel, dialog }
+
+/// Half-open indices into the application's immutable scope snapshot.
+class ReadWindow {
+  final int start;
+  final int end;
+
+  const ReadWindow({required this.start, required this.end});
+
+  @override
+  int get hashCode => start.hashCode ^ end.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ReadWindow &&
+          runtimeType == other.runtimeType &&
+          start == other.start &&
+          end == other.end;
+}
 
 class TransferBatch {
   final int completed;

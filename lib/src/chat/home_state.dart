@@ -380,8 +380,11 @@ class HomeState extends Notifier<HomeData> {
   // Metadata refresh can replace a scope instance without navigating anywhere.
   int get selectionRevision => _scopeEpoch;
   int _membersRequest = 0;
-  final _dirtyReads = <String>{};
+  final _dirtyReads = <String, int>{};
   final _readEpoch = <String, int>{};
+  int _readOrder = 0;
+  int _readSession = 0;
+  bool Function()? _pendingReads;
   Timer? _readTimer;
   final firstUnread = <String, String>{};
   int _resyncEpoch = 0;
@@ -420,11 +423,12 @@ class HomeState extends Notifier<HomeData> {
     _checkingSnapshot = true;
     try {
       final scope = state.scope;
+      final reads = _readLifetime();
       await refresh();
       if (!valid()) return;
       await _loadPreferences();
       if (!valid()) return;
-      await _restoreReads();
+      await _restoreReads(reads);
       if (!valid() ||
           epoch != _scopeEpoch ||
           scope == null ||
@@ -698,26 +702,53 @@ class HomeState extends Notifier<HomeData> {
   bool get _syncedReads =>
       ref.read(messageFeaturesProvider).value?.contains('read_state_v') == true;
 
-  // Requests for older snapshots must not replace a more recent mark or push.
-  Future<void> _readPage(List<String> keys, {String? mark}) async {
-    final session = ref.read(sessionProvider);
-    final epoch = {
-      for (final k in keys)
-        k: _readEpoch.update(k, (v) => v + 1, ifAbsent: () => 1),
-    };
+  void _cancelReadPages() {
+    _readSession++;
+    _readTimer?.cancel();
+    _pendingReads = null;
+    _dirtyReads.clear();
+    _readEpoch.clear();
+  }
+
+  bool Function() _readLifetime() {
+    final session = _readSession;
+    final reconnect = _resyncEpoch;
+    final conn = ref.read(connectionProvider);
+    final generation = conn.socketGeneration;
+    return () =>
+        ref.mounted &&
+        session == _readSession &&
+        reconnect == _resyncEpoch &&
+        identical(ref.read(connectionProvider), conn) &&
+        conn.socketGeneration == generation;
+  }
+
+  // Compare the order taken at the beginning of a restore, but publish it
+  // only with a successful response. Reserving every scope up front would
+  // drop a queued push if an earlier page failed before reaching that scope.
+  Future<void> _readPage(
+    List<String> page,
+    Map<String, int> epoch,
+    bool Function() current, {
+    String? mark,
+    bool restoring = false,
+  }) async {
+    if (!current()) return;
+    bool relevant(String key) => restoring
+        ? (_readEpoch[key] ?? 0) < epoch[key]!
+        : _readEpoch[key] == epoch[key];
+    final keys = page.where(relevant).toList(growable: false);
+    if (keys.isEmpty) return;
     final first = <String, String>{};
-    final generation = ref.read(connectionProvider).socketGeneration;
     final counts = await ref
         .read(chatRepositoryProvider)
         .readCounts(keys, mark: mark, first: first);
-    if (!ref.mounted ||
-        ref.read(connectionProvider).socketGeneration != generation) {
-      return;
-    }
-    if (!ref.mounted || ref.read(sessionProvider) != session) return;
-    final next = {...state.unread};
+    if (!current()) return;
+    Map<String, int>? next;
     for (final k in keys) {
-      if (_readEpoch[k] != epoch[k]) continue;
+      if (!relevant(k)) continue;
+      if (restoring) _readEpoch[k] = epoch[k]!;
+      next ??= {...state.unread};
       firstUnread.remove(k);
       if (first[k] case final id?) firstUnread[k] = id;
       final count = counts[k] ?? 0;
@@ -727,28 +758,34 @@ class HomeState extends Notifier<HomeData> {
         next.remove(k);
       }
     }
-    state = state.copyWith(unread: next);
+    if (next != null) state = state.copyWith(unread: next);
   }
 
-  Future<void> _restoreReads() async {
-    final session = ref.read(sessionProvider);
+  Future<void> _restoreReads(bool Function() current) async {
+    if (!current()) return;
+    final order = ++_readOrder;
     try {
       final flags = await ref.read(messageFeaturesProvider.future);
-      if (!ref.mounted ||
-          ref.read(sessionProvider) != session ||
-          !flags.contains('read_state_v')) {
-        return;
-      }
+      if (!current() || !flags.contains('read_state_v')) return;
       final keys = <String>{
         for (final dm in state.dms) 'd:${dm.id}',
         for (final community in state.communities)
           for (final channel in community.channels)
             if (channel.type == 'text') 'c:${channel.id}',
-      }.toList();
-      for (var i = 0; i < keys.length; i += 64) {
-        if (!ref.mounted || ref.read(sessionProvider) != session) return;
-        await _readPage(keys.skip(i).take(64).toList());
+      };
+      final epoch = <String, int>{};
+      for (final key in keys) {
+        if ((_readEpoch[key] ?? 0) < order) {
+          epoch[key] = order;
+        }
       }
+      await ref
+          .read(chatRepositoryProvider)
+          .visitReadPages(
+            epoch.keys,
+            current: current,
+            visit: (page) => _readPage(page, epoch, current, restoring: true),
+          );
     } catch (_) {
       // A missed read snapshot is retried at the next reconnect.
     }
@@ -767,24 +804,36 @@ class HomeState extends Notifier<HomeData> {
       return;
     }
     final key = dm != null ? 'd:$dm' : 'c:$channel';
-    _readEpoch.update(key, (v) => v + 1, ifAbsent: () => 1);
-    _dirtyReads.add(key);
-    if (_readTimer?.isActive == true) return;
-    _readTimer = Timer(const Duration(milliseconds: 450), () async {
-      final session = ref.read(sessionProvider);
-      final keys = _dirtyReads.toList();
+    if (_pendingReads?.call() == false) {
+      _readTimer?.cancel();
       _dirtyReads.clear();
-      for (var i = 0; i < keys.length; i += 64) {
-        if (!ref.mounted ||
-            ref.read(sessionProvider) != session ||
-            !_syncedReads) {
-          return;
-        }
-        try {
-          await _readPage(keys.skip(i).take(64).toList());
-        } catch (_) {
-          // Keep the locally visible count when disconnected.
-        }
+    }
+    _dirtyReads[key] = _readEpoch[key] = ++_readOrder;
+    if (_readTimer?.isActive == true) return;
+    final active = _readLifetime();
+    bool current() => active() && _syncedReads;
+    _pendingReads = current;
+    _readTimer = Timer(const Duration(milliseconds: 450), () async {
+      _pendingReads = null;
+      final epoch = Map.of(_dirtyReads);
+      _dirtyReads.clear();
+      if (!current() || epoch.isEmpty) return;
+      try {
+        await ref
+            .read(chatRepositoryProvider)
+            .visitReadPages(
+              epoch.keys,
+              current: current,
+              visit: (page) async {
+                try {
+                  await _readPage(page, epoch, current);
+                } catch (_) {
+                  // Keep the last confirmed state for just this page.
+                }
+              },
+            );
+      } catch (_) {
+        // A retired connection can invalidate the native cursor itself.
       }
     });
   }
@@ -796,7 +845,10 @@ class HomeState extends Notifier<HomeData> {
         !state.messages.any((m) => m.id == message.id)) {
       throw StateError('unavailable');
     }
-    await _readPage([scope.key], mark: message.id);
+    final key = scope.key;
+    _dirtyReads.remove(key);
+    final order = _readEpoch[key] = ++_readOrder;
+    await _readPage([key], {key: order}, _readLifetime(), mark: message.id);
   }
 
   /// Last text/dm scope the user actually read. Voice leave returns here
@@ -806,6 +858,9 @@ class HomeState extends Notifier<HomeData> {
   @override
   HomeData build() {
     ref.watch(sessionProvider.select((session) => session?.userId));
+    // Two logins for the same account can share a socket. Retire the older
+    // read snapshot even when the visible selection survives that transition.
+    ref.listen(sessionProvider, (_, _) => _cancelReadPages());
     ref.listen(forwardAccessProvider, (_, _) {
       if (!ref.mounted) return;
       final rows = redactForwards(state.messages);
@@ -816,8 +871,7 @@ class HomeState extends Notifier<HomeData> {
     _scopeEpoch++;
     lastTextScope = null;
     ref.onDispose(() {
-      _readTimer?.cancel();
-      _dirtyReads.clear();
+      _cancelReadPages();
       _startPage();
       firstUnread.clear();
       _settingsTimer?.cancel();
@@ -831,7 +885,6 @@ class HomeState extends Notifier<HomeData> {
       _settingsEpoch++;
       _accessEpoch++;
       _resyncEpoch++;
-      _readEpoch.clear();
       final sub = _pushSub;
       _pushSub = null;
       if (sub != null) unawaited(sub.cancel());
@@ -846,6 +899,7 @@ class HomeState extends Notifier<HomeData> {
 
   Future<void> init() async {
     final account = ref.read(sessionProvider)?.userId;
+    final reads = _readLifetime();
     final repo = ref.read(chatRepositoryProvider);
     try {
       final comms = await repo.myCommunities();
@@ -873,7 +927,7 @@ class HomeState extends Notifier<HomeData> {
         (_) => unawaited(checkSnapshots()),
       );
       _resyncPreferences();
-      unawaited(_restoreReads());
+      unawaited(_restoreReads(reads));
       if (comms.isNotEmpty && comms.first.channels.isNotEmpty) {
         await selectChannel(comms.first, comms.first.channels.first);
       } else if (state.dms.isNotEmpty) {
@@ -1089,11 +1143,12 @@ class HomeState extends Notifier<HomeData> {
     final s = ref.read(authRepositoryProvider).session;
     if (s != null) ref.read(sessionProvider.notifier).set(s);
     try {
+      final reads = _readLifetime();
       state = state.copyWith(typing: {}, presence: {});
       await refresh();
       if (!active()) return true;
       _resyncPreferences();
-      unawaited(_restoreReads());
+      unawaited(_restoreReads(reads));
     } catch (_) {
       if (!active()) {
         return true; // Retry the open scope even if one of the lists failed.

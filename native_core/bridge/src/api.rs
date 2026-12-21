@@ -3,7 +3,7 @@
 use flutter_rust_bridge::frb;
 use grchat_core::{
     files::{Cursor, Scope, TransferError},
-    sync::{HistoryPlan, Listing, SyncRequest, Target},
+    sync::{HistoryPlan, Listing, ReadPlan, SyncRequest, Target},
     Client, Endpoint, Event, Fault, Request,
 };
 use std::sync::Arc;
@@ -100,6 +100,33 @@ impl NativeHistoryPlan {
         Ok(plan.advance(ids)?.map(|page| HistoryStep {
             limit: page.limit,
             before_id: page.before,
+        }))
+    }
+}
+
+/// Half-open indices into the application's immutable scope snapshot.
+pub struct ReadWindow {
+    pub start: u32,
+    pub end: u32,
+}
+
+#[frb(opaque)]
+pub struct NativeReadPlan {
+    generation: u32,
+    client: Arc<Client>,
+    plan: Mutex<ReadPlan>,
+}
+
+impl NativeReadPlan {
+    #[frb(sync)]
+    pub fn next_window(&self) -> Result<Option<ReadWindow>, TransportFault> {
+        if self.client.generation() != self.generation {
+            return Err(TransportFault::Offline);
+        }
+        let mut plan = self.plan.try_lock().map_err(|_| TransportFault::Busy)?;
+        Ok(plan.next().map(|range| ReadWindow {
+            start: range.start,
+            end: range.end,
         }))
     }
 }
@@ -227,6 +254,30 @@ impl Transport {
         };
         let request = SyncRequest::listing(token, listing)?;
         Ok(self.client.submit_sync(generation, request)?)
+    }
+
+    #[frb(sync)]
+    pub fn submit_reads(
+        &self,
+        generation: u32,
+        token: String,
+        keys: Vec<String>,
+        mark: Option<String>,
+    ) -> Result<u32, TransportFault> {
+        let request = SyncRequest::reads(token, keys, mark)?;
+        Ok(self.client.submit_sync(generation, request)?)
+    }
+
+    #[frb(sync)]
+    pub fn read_plan(&self, generation: u32, count: u32) -> Result<NativeReadPlan, TransportFault> {
+        if generation == 0 || self.client.generation() != generation {
+            return Err(TransportFault::Offline);
+        }
+        Ok(NativeReadPlan {
+            generation,
+            client: self.client.clone(),
+            plan: Mutex::new(ReadPlan::new(count)),
+        })
     }
 
     #[frb(sync)]
