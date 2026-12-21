@@ -69,9 +69,11 @@ func ownsLoopback(pid, port int, tcp bool) bool {
 }
 
 type localSFU struct {
-	cmd  *exec.Cmd
-	job  windows.Handle
-	stun *net.UDPConn
+	key, secret, room string
+	port              int
+	cmd               *exec.Cmd
+	job               windows.Handle
+	stun              *net.UDPConn
 }
 
 func (s *localSFU) close() {
@@ -92,10 +94,14 @@ func (s *localSFU) allows(port int) bool {
 }
 
 func roomToken(key, secret, room, id string) string {
+	return localGrant(key, secret, id, map[string]any{"roomJoin": true, "room": room, "canPublish": true, "canSubscribe": true, "canPublishData": true})
+}
+
+func localGrant(key, secret, id string, grant map[string]any) string {
 	now := time.Now().Unix()
 	claims, _ := json.Marshal(map[string]any{
 		"iss": key, "sub": id, "nbf": now - 5, "exp": now + 180,
-		"video": map[string]any{"roomJoin": true, "room": room, "canPublish": true, "canSubscribe": true, "canPublishData": true},
+		"video": grant,
 	})
 	b64 := base64.RawURLEncoding.EncodeToString
 	body := b64([]byte("{\"alg\":\"HS256\",\"typ\":\"JWT\"}")) + "." + b64(claims)
@@ -177,6 +183,7 @@ func startSFU() (*localSFU, map[string]any, error) {
 	}
 	for i := 0; i < 80; i++ {
 		if ownsLoopback(pid, port, true) {
+			s.key, s.secret, s.room, s.port = key, secret, room, port
 			success = true
 			return s, map[string]any{"port": port, "tokens": []string{
 				roomToken(key, secret, room, "fixture-a"), roomToken(key, secret, room, "fixture-b"),

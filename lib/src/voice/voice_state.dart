@@ -1,12 +1,14 @@
 import 'dart:async';
 
-import 'package:livekit_client/livekit_client.dart';
+import 'package:livekit_client/livekit_client.dart' hide Session;
 import 'package:riverpod/riverpod.dart';
 
 import '../app/providers.dart';
 import '../auth/auth_repository.dart';
 import '../call/call_api.dart';
 import '../call/call_diagnostics.dart';
+import '../call/call_state.dart' show callNoticeProvider;
+import '../call/ordinary_room_media.dart';
 import '../call/room_options.dart';
 import '../call/speaker_focus.dart';
 import '../transport/grchat_connection.dart';
@@ -20,7 +22,14 @@ class VoiceState extends Notifier<Map<String, Set<String>>> {
   StreamSubscription<Map<String, dynamic>>? _pushSub;
 
   @override
-  Map<String, Set<String>> build() => {};
+  Map<String, Set<String>> build() {
+    final account = ref.container.listen(sessionProvider, (_, _) {
+      state = {};
+    });
+    ref.onDispose(account.close);
+    ref.onDispose(() => _pushSub?.cancel());
+    return {};
+  }
 
   void ensureListening() {
     _pushSub ??= ref.read(connectionProvider).pushes.listen(_onPush);
@@ -46,6 +55,7 @@ class VoiceState extends Notifier<Map<String, Set<String>>> {
     if (r['type'] == 'error') {
       throw GrchatException(r['code']?.toString() ?? 'UNKNOWN');
     }
+    if (!ref.mounted || !identical(s, ref.read(sessionProvider))) return false;
     await refresh(channelId);
     return r['resumed'] != false;
   }
@@ -61,7 +71,11 @@ class VoiceState extends Notifier<Map<String, Set<String>>> {
           'voice_leave',
           fields: {'session_token': s.token, 'channel_id': cur},
         );
-    if (response['type'] == 'error') return;
+    if (!ref.mounted ||
+        !identical(s, ref.read(sessionProvider)) ||
+        response['type'] == 'error') {
+      return;
+    }
     final next = Map<String, Set<String>>.from(state);
     next[cur] = {...?next[cur]}..remove(s.userId);
     state = next;
@@ -76,7 +90,11 @@ class VoiceState extends Notifier<Map<String, Set<String>>> {
           'voice_members',
           fields: {'session_token': s.token, 'channel_id': channelId},
         );
-    if (r['type'] == 'error') return;
+    if (!ref.mounted ||
+        !identical(s, ref.read(sessionProvider)) ||
+        r['type'] == 'error') {
+      return;
+    }
     final ids = ((r['members'] as List?) ?? const [])
         .map((m) => ((m as Map)['user_id'] ?? '').toString())
         .where((id) => id.isNotEmpty)
@@ -270,43 +288,30 @@ final voiceSessionApiProvider = Provider<CallApi>((ref) {
   return CallApi(ref.watch(connectionProvider), s);
 });
 
+// Resolve the factory once per join. An active lease owns that exact room.
+final voiceRoomFactoryProvider = Provider<Room Function()>((ref) => newRoom);
+
+final voiceCameraFactoryProvider = ordinaryCameraFactoryProvider;
+
 class VoiceSessionState extends Notifier<VoiceSession?> {
   Room? _room;
+  Session? _owner;
+  int _revision = 0;
+  Future<void>? _joining;
+  OrdinaryRoomMedia? _media;
+
+  bool _owns(Room room) =>
+      ref.mounted &&
+      identical(room, _room) &&
+      identical(_owner, ref.read(sessionProvider));
+
   EventsListener<RoomEvent>? _roomEvents;
   StreamSubscription<Map<String, dynamic>>? _pushSub;
 
-  /// LIVE camera device change in the voice room (§switch-camera): the SDK
-  /// restarts the published track; false = no live room.
-  Future<bool> switchVideoDevice(String deviceId) async {
-    final room = _room;
-    if (room == null) return false;
-    try {
-      await room.setVideoInputDevice(
-        MediaDevice(deviceId, deviceId, 'videoinput', null),
-      );
-      dlog('voice video device switched: $deviceId');
-      return true;
-    } catch (e) {
-      dlog('voice video device switch failed: $e');
-      return false;
-    }
-  }
-
-  /// Same for the microphone input.
-  Future<bool> switchMicDevice(String deviceId) async {
-    final room = _room;
-    if (room == null) return false;
-    try {
-      await room.setAudioInputDevice(
-        MediaDevice(deviceId, deviceId, 'audioinput', null),
-      );
-      dlog('voice mic device switched: $deviceId');
-      return true;
-    } catch (e) {
-      dlog('voice mic device switch failed: $e');
-      return false;
-    }
-  }
+  Future<bool> switchVideoDevice(String deviceId) async =>
+      await _media?.switchVideoDevice(deviceId) ?? false;
+  Future<bool> switchMicDevice(String deviceId) async =>
+      await _media?.switchMicDevice(deviceId) ?? false;
 
   /// Mic-level sampler: LiveKit only emits speaking transitions, so levels
   /// for the ring opacity are polled. 16 Hz + 0.1 quantization + no-op guard
@@ -333,11 +338,26 @@ class VoiceSessionState extends Notifier<VoiceSession?> {
 
   @override
   VoiceSession? build() {
+    // A hidden window must release its room on logout as well.
+    final account = ref.container.listen(sessionProvider, (_, _) {
+      _revision++;
+      _joining = null;
+      unawaited(_leaveRoom());
+      _clearSession();
+      _nicks.clear();
+      limits.clear();
+    });
+    ref.onDispose(account.close);
+    ref.onDispose(() {
+      _revision++;
+      unawaited(_leaveRoom());
+    });
     // Signaling roster moves (join/leave pushes): re-resolve nicks, then
     // re-merge the display list.
     ref.listen(voiceStateProvider, (_, _) {
       final cur = state;
-      if (cur == null) return;
+      final room = _room;
+      if (cur == null || room == null || !_owns(room)) return;
       _refreshRoster(cur.channelId).then((_) {
         if (ref.mounted) _syncPeers();
       });
@@ -403,8 +423,7 @@ class VoiceSessionState extends Notifier<VoiceSession?> {
     VoiceSession session,
     Room room,
   ) async {
-    bool ownsRoom() =>
-        connection.socketGeneration == generation && identical(room, _room);
+    bool ownsRoom() => connection.socketGeneration == generation && _owns(room);
     for (var attempt = 0; attempt < 4 && ownsRoom(); attempt++) {
       try {
         final resumed = await ref
@@ -412,8 +431,16 @@ class VoiceSessionState extends Notifier<VoiceSession?> {
             .join(session.channelId);
         if (!ownsRoom()) return;
         if (!resumed) {
-          await _leaveRoom();
+          final revision = _revision;
+          // Same channel and account. Preserve moderator locks and user mutes
+          // until a fresh authoritative roster explicitly changes them.
           state = null;
+          await _leaveRoom();
+          if (!ref.mounted ||
+              _revision != revision ||
+              connection.socketGeneration != generation) {
+            return;
+          }
           await join(channelId: session.channelId, title: session.title);
         }
         return;
@@ -433,70 +460,120 @@ class VoiceSessionState extends Notifier<VoiceSession?> {
     }
   }
 
-  /// Moderator locked my mic: force it off now, keep it locked.
   Future<void> _lockMic() async {
-    final room = _room;
-    try {
-      await room?.localParticipant?.setMicrophoneEnabled(false);
-    } catch (error) {
-      dlog('voice mic lock failed: ${error.runtimeType}');
-      if (ref.mounted && identical(room, _room)) await leave();
+    final media = _media;
+    if (media == null) {
+      // Signalling can lock the microphone before the SDK has a room.
+      state = state?.copyWith(muted: true);
       return;
     }
-    if (!ref.mounted || !identical(room, _room)) return;
+    await media.mute();
+  }
+
+  void _localChanged() {
     final live = state;
-    if (live != null && !live.muted) state = live.copyWith(muted: true);
+    final media = _media;
+    if (live == null || media == null) return;
+    state = live.copyWith(muted: media.muted, cameraOff: media.cameraOff);
+    _syncPeers();
+  }
+
+  void _cameraUnavailable() {
+    ref
+        .read(callNoticeProvider.notifier)
+        .show('Не удалось включить камеру. Проверьте выбранное устройство.');
   }
 
   /// Join after confirmation. Connect the SFU room in listen-only mode
   /// until the user explicitly enables the microphone.
   Future<void> join({required String channelId, required String title}) async {
-    if (state?.channelId == channelId) return;
-    if (state != null) await leave();
-    final s = ref.read(sessionProvider);
-    if (s == null) return;
+    final owner = ref.read(sessionProvider);
+    if (owner == null) return;
+    var revision = _revision;
+    bool current() =>
+        ref.mounted &&
+        revision == _revision &&
+        identical(owner, ref.read(sessionProvider));
+    final closing = _leaving ?? _releasing;
+    if (closing != null) await closing;
+    if (!current()) return;
+    final earlier = _joining;
+    if (earlier != null) await earlier;
+    if (!current() || state?.channelId == channelId) return;
+    if (state != null) {
+      final ending = leave();
+      revision = _revision;
+      await ending;
+      if (!current()) return;
+    }
+    final operation = _join(owner, channelId, title, ++_revision);
+    _joining = operation;
+    try {
+      await operation;
+    } finally {
+      if (identical(_joining, operation)) _joining = null;
+    }
+  }
+
+  Future<void> _join(
+    Session owner,
+    String channelId,
+    String title,
+    int attempt,
+  ) async {
+    bool current() =>
+        ref.mounted &&
+        _revision == attempt &&
+        identical(owner, ref.read(sessionProvider));
+    final createRoom = ref.read(voiceRoomFactoryProvider);
+    final openCamera = ref.read(voiceCameraFactoryProvider);
     final voice = ref.read(voiceStateProvider.notifier);
     final api = ref.read(voiceSessionApiProvider);
     await voice.join(channelId);
-    await _refreshNicks(channelId);
-    // Token or room failure after the signaling join: back the roster out,
-    // otherwise we linger as a ghost member with no audio.
-    late ({String url, String token, String room}) creds;
-    try {
-      creds = await api.voiceToken(channelId);
-    } catch (e) {
-      dlog('voice token failed: ${e.runtimeType}');
-      try {
-        await voice.leave();
-      } catch (_) {}
-      rethrow;
+    if (!current()) {
+      if (ref.mounted &&
+          identical(owner, ref.read(sessionProvider)) &&
+          _room == null) {
+        try {
+          await voice.leave();
+        } catch (_) {}
+      }
+      return;
     }
-    final room = newRoom();
     try {
-      _attach(room);
+      await _refreshNicks(channelId);
+      if (!current()) return;
+      final creds = await api.voiceToken(channelId);
+      if (!current()) return;
+      final room = createRoom();
+      _owner = owner;
+      _attach(room, openCamera);
       await room.connect(creds.url, creds.token);
-      final mutedByServer = serverMuted.contains(s.userId);
-      dlog('voice joined room=${creds.room}');
+      if (!current() || !_owns(room)) return;
+      dlog('voice joined');
       state = VoiceSession(
         channelId: channelId,
         title: title,
         room: creds.room,
         muted: true,
-        serverMutedMe: mutedByServer,
+        serverMutedMe: serverMuted.contains(owner.userId),
       );
       _speakerFocus.reset();
       _levelTimer?.cancel();
       _levelTimer = Timer.periodic(const Duration(milliseconds: 60), (_) {
-        if (state == null || _room == null) return;
+        if (!_owns(room) || state == null) return;
         _syncPeers();
       });
       _syncPeers();
-    } catch (e) {
-      dlog('voice join failed: ${e.runtimeType}');
+    } catch (error) {
+      if (!current()) return;
+      dlog('voice join failed: ${error.runtimeType}');
       await _leaveRoom();
-      try {
-        await voice.leave();
-      } catch (_) {}
+      if (current()) {
+        try {
+          await voice.leave();
+        } catch (_) {}
+      }
       rethrow;
     }
   }
@@ -510,16 +587,23 @@ class VoiceSessionState extends Notifier<VoiceSession?> {
   }
 
   Future<void> _leave() async {
-    if (state == null) return;
+    _revision++;
+    if (state == null && _room == null && _joining == null) return;
+    final owner = ref.read(sessionProvider);
     dlog('voice left');
     await _leaveRoom();
+    if (!ref.mounted || !identical(owner, ref.read(sessionProvider))) return;
+    _clearSession();
+    try {
+      await ref.read(voiceStateProvider.notifier).leave();
+    } catch (_) {}
+  }
+
+  void _clearSession() {
     state = null;
     mutedPeers.clear();
     serverMuted.clear();
     _speakerFocus.reset();
-    try {
-      await ref.read(voiceStateProvider.notifier).leave();
-    } catch (_) {}
   }
 
   void setMinimized(bool minimized) {
@@ -528,59 +612,15 @@ class VoiceSessionState extends Notifier<VoiceSession?> {
     state = cur.copyWith(minimized: minimized);
   }
 
-  /// Camera opt-in: first enable publishes, disable unpublishes.
-  Future<void> toggleCamera() async {
-    final cur = state;
-    if (cur == null) return;
-    final off = !cur.cameraOff;
-    try {
-      await _room?.localParticipant?.setCameraEnabled(!off);
-    } catch (_) {}
-    final live = state;
-    if (live == null || live.channelId != cur.channelId) return;
-    state = live.copyWith(cameraOff: off);
-    _syncPeers();
-  }
-
-  VideoTrack? get localVideoTrack {
-    final pubs = _room?.localParticipant?.videoTrackPublications;
-    if (pubs == null) return null;
-    for (final p in pubs) {
-      final t = p.track;
-      if (t is VideoTrack && !p.muted) return t;
-    }
-    return null;
-  }
+  Future<void> toggleCamera() async => _media?.toggleCamera();
+  VideoTrack? get localVideoTrack => _media?.localVideoTrack;
 
   Future<void> toggleMute() async {
-    final cur = state;
-    if (cur == null) return;
-    final muted = !cur.muted;
-    if (!muted && cur.serverMutedMe) {
-      // Locked by a moderator: unmute is refused, not silently dropped.
+    final live = state;
+    if (live != null && live.muted && live.serverMutedMe) {
       throw GrchatException('MUTED_BY_SERVER');
     }
-    final room = _room;
-    final participant = room?.localParticipant;
-    if (participant == null) return;
-    try {
-      await participant.setMicrophoneEnabled(!muted);
-    } catch (error) {
-      dlog('voice microphone state change failed: $error');
-      return;
-    }
-    final live = state;
-    if (live == null ||
-        live.channelId != cur.channelId ||
-        !identical(room, _room)) {
-      return;
-    }
-    if (!muted && live.serverMutedMe) {
-      await _lockMic();
-      return;
-    }
-    state = live.copyWith(muted: muted);
-    _syncPeers();
+    await _media?.toggleMute();
   }
 
   /// Deafen: mic off + stop hearing everyone (self-only). Undeafen restores
@@ -589,11 +629,9 @@ class VoiceSessionState extends Notifier<VoiceSession?> {
     final cur = state;
     if (cur == null) return;
     final deaf = !cur.deafened;
-    try {
-      if (deaf) {
-        await _room?.localParticipant?.setMicrophoneEnabled(false);
-      }
-    } catch (_) {}
+    final room = _room;
+    if (deaf) await _lockMic();
+    if (!ref.mounted || !identical(room, _room)) return;
     final live = state;
     if (live == null || live.channelId != cur.channelId) return;
     state = live.copyWith(deafened: deaf, muted: deaf ? true : live.muted);
@@ -638,6 +676,7 @@ class VoiceSessionState extends Notifier<VoiceSession?> {
     if (r['type'] == 'error') {
       throw GrchatException(r['code']?.toString() ?? 'UNKNOWN');
     }
+    if (!ref.mounted || !identical(s, ref.read(sessionProvider))) return null;
     final nick = _nicks[channelId]?[userId] ?? 'Участник';
     if (state?.channelId == channelId) {
       _rosterChanges[channelId]?[userId] = muted;
@@ -678,6 +717,7 @@ class VoiceSessionState extends Notifier<VoiceSession?> {
     if (r['type'] == 'error') {
       throw GrchatException(r['code']?.toString() ?? 'UNKNOWN');
     }
+    if (!ref.mounted || !identical(s, ref.read(sessionProvider))) return;
     final v = (r['user_limit'] as num?)?.toInt() ?? limit;
     limits[channelId] = v;
     final cur = state;
@@ -694,11 +734,21 @@ class VoiceSessionState extends Notifier<VoiceSession?> {
     if (cur != null) _syncPeers();
   }
 
-  void _attach(Room room) {
+  void _attach(Room room, OpenRoomCamera openCamera) {
     _room = room;
     _roomEvents?.dispose();
-    _roomEvents = room.createListener();
-    _roomEvents!
+    final events = _roomEvents = room.createListener();
+    _media = OrdinaryRoomMedia(
+      room,
+      events,
+      openCamera: openCamera,
+      current: () => _owns(room) && state != null,
+      changed: _localChanged,
+      micLocked: () => state?.serverMutedMe != false,
+      stopFailed: leave,
+      cameraUnavailable: _cameraUnavailable,
+    );
+    events
       ..on<RoomDisconnectedEvent>((event) {
         if (event.reason == DisconnectReason.participantRemoved &&
             identical(_room, room)) {
@@ -715,6 +765,7 @@ class VoiceSessionState extends Notifier<VoiceSession?> {
   }
 
   void _syncPeers() {
+    if (!ref.mounted) return;
     final cur = state;
     final room = _room;
     if (cur == null) return;
@@ -940,21 +991,35 @@ class VoiceSessionState extends Notifier<VoiceSession?> {
     }
   }
 
-  Future<void> _leaveRoom() async {
+  Future<void>? _releasing;
+
+  Future<void> _leaveRoom() =>
+      _releasing ??= _releaseRoom().whenComplete(() => _releasing = null);
+
+  Future<void> _releaseRoom() async {
+    // Detach synchronously. A late stop or disposal belongs to this room only.
+    final room = _room;
+    final events = _roomEvents;
+    final media = _media;
+    _media = null;
+    _room = null;
+    _owner = null;
+    _roomEvents = null;
     _rosterChanges.clear();
     _levelTimer?.cancel();
     _levelTimer = null;
     try {
-      _roomEvents?.dispose();
-    } catch (_) {}
-    _roomEvents = null;
-    try {
-      await _room?.disconnect();
+      await media?.close();
     } catch (_) {}
     try {
-      await _room?.dispose();
+      await events?.dispose();
     } catch (_) {}
-    _room = null;
+    try {
+      await room?.disconnect();
+    } catch (_) {}
+    try {
+      await room?.dispose();
+    } catch (_) {}
   }
 }
 

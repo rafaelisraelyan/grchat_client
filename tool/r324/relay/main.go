@@ -29,9 +29,11 @@ var (
 )
 
 type fixture struct {
+	retired                                                                    atomic.Uint64
 	host                                                                       net.IP
 	sfu                                                                        atomic.Pointer[localSFU]
 	ports                                                                      sync.Map
+	duplex                                                                     atomic.Bool
 	paused                                                                     atomic.Bool
 	control, allocations, permissions, packets, bytes, media, dropped, refused atomic.Uint64
 }
@@ -72,6 +74,7 @@ type udpGate struct {
 	net.PacketConn
 	f          *fixture
 	allocation bool
+	seen       atomic.Uint32
 }
 
 func (c *udpGate) allowed(a net.Addr) bool {
@@ -83,7 +86,20 @@ func (c *udpGate) allowed(a net.Addr) bool {
 		return false
 	}
 	if s := c.f.sfu.Load(); s != nil {
-		return s.allows(dest.Port)
+		if !c.f.duplex.Load() || dest.Port < firstPort || dest.Port > lastPort {
+			return s.allows(dest.Port)
+		}
+		// Record late packets after the SFU retired a port used by this exact
+		// allocation. This is diagnostic only. Never reuse past ownership.
+		bit := uint32(1) << uint(dest.Port-firstPort)
+		if s.allows(dest.Port) {
+			c.seen.Or(bit)
+			return true
+		}
+		if c.seen.Load()&bit != 0 {
+			c.f.retired.Add(1)
+		}
+		return false
 	}
 	_, owned := c.f.ports.Load(dest.Port)
 	return owned
@@ -96,6 +112,10 @@ func (c *udpGate) ReadFrom(buf []byte) (int, net.Addr, error) {
 		}
 		if !c.allowed(from) {
 			c.f.refused.Add(1)
+			continue
+		}
+		if c.allocation && c.f.duplex.Load() && c.f.paused.Load() {
+			c.f.dropped.Add(1)
 			continue
 		}
 		if !c.allocation {
@@ -148,7 +168,7 @@ func (f *fixture) AllocatePacketConn(info turn.AllocateListenerConfig) (net.Pack
 	}
 	addr := pc.LocalAddr().(*net.UDPAddr)
 	f.ports.Store(addr.Port, true)
-	return &udpGate{pc, f, true}, addr, nil
+	return &udpGate{PacketConn: pc, f: f, allocation: true}, addr, nil
 }
 
 // TCP as the TURN control transport is supported. TURN TCP relay allocations
@@ -162,6 +182,85 @@ func token() string {
 	var secret [24]byte
 	rand.Read(secret[:])
 	return hex.EncodeToString(secret[:])
+}
+
+type relay struct {
+	f      *fixture
+	server *turn.Server
+	socket io.Closer
+	config map[string]any
+}
+
+func (r *relay) close() {
+	_ = r.server.Close()
+	_ = r.socket.Close()
+}
+
+func (f *fixture) counters() map[string]uint64 {
+	return map[string]uint64{
+		"contacts": f.control.Load(), "allocations": f.allocations.Load(), "permissions": f.permissions.Load(),
+		"packets": f.packets.Load(), "bytes": f.bytes.Load(), "rtp": f.media.Load(),
+		"dropped": f.dropped.Load(), "refused": f.refused.Load(), "retired": f.retired.Load(),
+	}
+}
+
+// Only the optional "voice" build links a synthetic audio source.
+var voiceMode func(net.IP) error
+
+func startRelay(host net.IP, kind string, sfu *localSFU) (*relay, error) {
+	f := &fixture{host: host}
+	f.sfu.Store(sfu)
+	user, pass := token(), token()
+	const realm = "local.invalid"
+	factory := logging.NewDefaultLoggerFactory()
+	factory.Writer = io.Discard
+	cfg := turn.ServerConfig{
+		Realm:         realm,
+		LoggerFactory: factory,
+		AuthHandler: func(r *turn.RequestAttributes) (string, []byte, bool) {
+			if r.Username != user || r.Realm != realm || !f.local(r.SrcAddr) {
+				return "", nil, false
+			}
+			return user, turn.GenerateAuthKey(user, realm, pass), true
+		},
+		EventHandler: turn.EventHandler{
+			OnAllocationCreated: func(net.Addr, net.Addr, string, string, string, net.Addr, int) { f.allocations.Add(1) },
+			OnPermissionCreated: func(net.Addr, net.Addr, string, string, string, net.Addr, net.IP) { f.permissions.Add(1) },
+		},
+	}
+	permission := func(client net.Addr, peer net.IP) bool { return f.local(client) && peer.Equal(loop) }
+	var port int
+	var socket io.Closer
+	switch kind {
+	case "udp":
+		conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: host})
+		if err != nil {
+			return nil, err
+		}
+		socket = conn
+		port = conn.LocalAddr().(*net.UDPAddr).Port
+		cfg.PacketConnConfigs = []turn.PacketConnConfig{{
+			PacketConn: &udpGate{PacketConn: conn, f: f}, RelayAddressGenerator: f, PermissionHandler: permission,
+		}}
+	case "tcp":
+		l, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: host})
+		if err != nil {
+			return nil, err
+		}
+		socket = l
+		port = l.Addr().(*net.TCPAddr).Port
+		cfg.ListenerConfigs = []turn.ListenerConfig{{
+			Listener: &tcpGate{l, f}, RelayAddressGenerator: f, PermissionHandler: permission,
+		}}
+	default:
+		return nil, denied
+	}
+	server, err := turn.NewServer(cfg)
+	if err != nil {
+		_ = socket.Close()
+		return nil, err
+	}
+	return &relay{f, server, socket, map[string]any{"port": port, "username": user, "credential": pass}}, nil
 }
 
 func run() error {
@@ -186,58 +285,17 @@ func run() error {
 	default:
 		return denied
 	}
-	f := &fixture{host: host}
-	user, pass := token(), token()
-	const realm = "local.invalid"
-	factory := logging.NewDefaultLoggerFactory()
-	factory.Writer = io.Discard
-	cfg := turn.ServerConfig{
-		Realm:         realm,
-		LoggerFactory: factory,
-		AuthHandler: func(r *turn.RequestAttributes) (string, []byte, bool) {
-			if r.Username != user || r.Realm != realm || !f.local(r.SrcAddr) {
-				return "", nil, false
-			}
-			return user, turn.GenerateAuthKey(user, realm, pass), true
-		},
-		EventHandler: turn.EventHandler{
-			OnAllocationCreated: func(net.Addr, net.Addr, string, string, string, net.Addr, int) { f.allocations.Add(1) },
-			OnPermissionCreated: func(net.Addr, net.Addr, string, string, string, net.Addr, net.IP) { f.permissions.Add(1) },
-		},
+	if os.Args[2] == "voice" && voiceMode != nil && !host.Equal(loop) {
+		return voiceMode(host)
 	}
-	permission := func(client net.Addr, peer net.IP) bool { return f.local(client) && peer.Equal(loop) }
-	var port int
-	switch os.Args[2] {
-	case "udp":
-		conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: host})
-		if err != nil {
-			return err
-		}
-		defer conn.Close()
-		port = conn.LocalAddr().(*net.UDPAddr).Port
-		cfg.PacketConnConfigs = []turn.PacketConnConfig{{
-			PacketConn: &udpGate{conn, f, false}, RelayAddressGenerator: f, PermissionHandler: permission,
-		}}
-	case "tcp":
-		l, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: host})
-		if err != nil {
-			return err
-		}
-		defer l.Close()
-		port = l.Addr().(*net.TCPAddr).Port
-		cfg.ListenerConfigs = []turn.ListenerConfig{{
-			Listener: &tcpGate{l, f}, RelayAddressGenerator: f, PermissionHandler: permission,
-		}}
-	default:
-		return denied
-	}
-	server, err := turn.NewServer(cfg)
+	r, err := startRelay(host, os.Args[2], nil)
 	if err != nil {
 		return err
 	}
-	defer server.Close()
+	defer r.close()
+	f := r.f
 	out := json.NewEncoder(os.Stdout)
-	if err = out.Encode(map[string]any{"port": port, "username": user, "credential": pass}); err != nil {
+	if err = out.Encode(r.config); err != nil {
 		return err
 	}
 	in := bufio.NewScanner(os.Stdin)
@@ -267,11 +325,7 @@ func run() error {
 		default:
 			return denied
 		}
-		if err = out.Encode(map[string]uint64{
-			"contacts": f.control.Load(), "allocations": f.allocations.Load(), "permissions": f.permissions.Load(),
-			"packets": f.packets.Load(), "bytes": f.bytes.Load(), "rtp": f.media.Load(),
-			"dropped": f.dropped.Load(), "refused": f.refused.Load(),
-		}); err != nil {
+		if err = out.Encode(f.counters()); err != nil {
 			return err
 		}
 	}

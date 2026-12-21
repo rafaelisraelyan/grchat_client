@@ -6,6 +6,7 @@ param(
   [string] $ModCache = $env:GOMODCACHE,
   [string] $Flutter = 'flutter.bat',
   [switch] $MutedMedia,
+  [switch] $VoiceSessions,
   [string] $LiveKit,
   [ValidatePattern('^[0-9a-f]{40}$')] [string] $ProductCommit
 )
@@ -41,13 +42,16 @@ function Get-RelayFixtureIPv4 {
 $root = (Resolve-Path "$PSScriptRoot/../../..").Path
 $base = Join-Path $root 'build/relay324'
 $env:GRCHAT_QA_LOCAL_V4 = Get-RelayFixtureIPv4
-if ($MutedMedia) {
+if ($VoiceSessions -and ($MutedMedia -or -not $LiveKit)) {
+  throw 'Use -VoiceSessions and -LiveKit without -MutedMedia'
+}
+if ($MutedMedia -or $VoiceSessions) {
   $env:GRCHAT_QA_OBSERVER = (Resolve-Path "$PSScriptRoot/../devices/observe.ps1").Path
   $env:GRCHAT_QA_PWSH = (Get-Process -Id $PID).Path
 }
 $sfu = 'false'
 if ($LiveKit) {
-  if (-not $MutedMedia) { throw 'LiveKit requires -MutedMedia' }
+  if (-not ($MutedMedia -or $VoiceSessions)) { throw 'LiveKit requires -MutedMedia or -VoiceSessions' }
   $env:GRCHAT_QA_LIVEKIT_EXE = (Resolve-Path -LiteralPath $LiveKit).Path
   $sfu = 'true'
 }
@@ -64,11 +68,19 @@ $exe = Join-Path $base 'turn-fixture.exe'
 $null = New-Item -Path $base -ItemType Directory -Force
 Push-Location $PSScriptRoot
 try {
-  & $go mod verify
+  $goFlags = @()
+  $modules = @()
+  if ($VoiceSessions) {
+    $exe = Join-Path $base 'voice-fixture.exe'
+    # Reuse the pinned offline Pion dependencies from the original Opus fixture.
+    $modules = @('-modfile=../../r321/ice/go.mod')
+    $goFlags = @('-tags', 'voice') + $modules
+  }
+  & $go mod verify @modules
   if ($LASTEXITCODE) { throw 'Modules failed validation' }
-  & $go test -p 2 -count=1 -v -mod=readonly -timeout=40s .
+  & $go test -p 2 -count=1 -v -mod=readonly -timeout=40s @goFlags .
   if ($LASTEXITCODE) { throw 'Pion control failed' }
-  & $go build -p 2 -mod=readonly -trimpath -o $exe .
+  & $go build -p 2 -mod=readonly -trimpath @goFlags -o $exe .
   if ($LASTEXITCODE) { throw 'Fixture build failed' }
 } finally { Pop-Location }
 
@@ -95,21 +107,49 @@ $test = 'integration_test/r324/relay_test.dart'
 $null = New-Item -Path "$app/integration_test/r324" -ItemType Directory -Force
 Copy-Item -LiteralPath "$root/$test" -Destination "$app/$test" -Force
 Copy-Item -LiteralPath "$root/integration_test/r324/sfu.dart" -Destination "$app/integration_test/r324/sfu.dart" -Force
+$voice = $VoiceSessions.IsPresent.ToString().ToLowerInvariant()
+if ($VoiceSessions) {
+  $env:GRCHAT_ISOLATED_STARTUP_CHECK = '1'
+  if (-not (Select-String -Quiet -SimpleMatch -Pattern 'voiceRoomFactoryProvider' -LiteralPath "$app/lib/src/voice/voice_state.dart")) {
+    throw 'VoiceSessions requires a product commit with voiceRoomFactoryProvider'
+  }
+  if (-not (Select-String -Quiet -SimpleMatch -Pattern 'groupRoomFactoryProvider' -LiteralPath "$app/lib/src/call/group_call.dart")) {
+    throw 'VoiceSessions requires a product commit with groupRoomFactoryProvider'
+  }
+  $test = 'integration_test/r324/voice_session_test.dart'
+  foreach ($name in 'voice_session_test.dart', 'voice_pub.dart', 'voice_checks.dart', 'voice_group.dart') {
+    Copy-Item -LiteralPath "$root/integration_test/r324/$name" -Destination "$app/integration_test/r324/$name" -Force
+  }
+}
 Write-Output "Product commit $sha"
 Push-Location $app
 try {
+  if ($VoiceSessions) {
+    $env:TMP = Join-Path $base 'voice-temp'
+    $env:TEMP = $env:TMP
+    $null = New-Item -ItemType Directory -Force -Path $env:TMP
+  }
   & $Flutter pub get --offline --enforce-lockfile
   if ($LASTEXITCODE) { throw 'Pinned offline Flutter packages unavailable' }
   $media = $MutedMedia.IsPresent.ToString().ToLowerInvariant()
+  $released = $false
+  $groupReleased = $false
+  $warnings = 0
   # Do not record raw plugin logs, endpoints, credentials or SDP.
-  & $Flutter test --no-pub --reporter expanded -d windows "--dart-define=GRCHAT_QA_TURN_EXE=$exe" "--dart-define=GRCHAT_QA_MUTED_MEDIA=$media" "--dart-define=GRCHAT_QA_LIVEKIT=$sfu" $test 2>&1 |
+  & $Flutter test --no-pub --reporter expanded -d windows "--dart-define=GRCHAT_QA_TURN_EXE=$exe" "--dart-define=GRCHAT_QA_MUTED_MEDIA=$media" "--dart-define=GRCHAT_QA_LIVEKIT=$sfu" "--dart-define=GRCHAT_QA_VOICE=$voice" $test 2>&1 |
     ForEach-Object {
       $line = "$_"
-      if ($line -match 'ICE (loopback|virtual|sfu) (udp|tcp) media=(true|false) ') {
+      if ($VoiceSessions -and $line -match 'VOICE phase=release .* capture=0') { $released = $true }
+      if ($VoiceSessions -and $line -match 'VOICE phase=group-release participants=2 publishers=0 capture=0') { $groupReleased = $true }
+      if ($VoiceSessions -and $line.Contains('dataChannelCloseFailed')) { $warnings++ }
+      if ($VoiceSessions -and $line -match 'VOICE (phase=|failed |stack=|refusal |event error=)') {
+        $line.Substring($line.IndexOf('VOICE '))
+      } elseif ($line -match 'ICE (loopback|virtual|sfu) (udp|tcp) media=(true|false) ') {
         $line.Substring($line.IndexOf('ICE '))
       } elseif ($line -match 'Building Windows application|All tests passed|Some tests failed|Native relay (loopback|virtual|sfu)|relay_test\.dart:\d+|sfu\.dart:\d+|Bad state: (Local SFU verification|The local TURN|Missing |No fresh ICE|Relay-only|Unexpected acceptance)| (error [A-Z]+\d+|CMake Error)') {
         $line
       }
     }
-  if ($LASTEXITCODE) { throw 'Flutter native relay matrix failed' }
+  if ($VoiceSessions) { Write-Output "VOICE SDK dataChannelCloseFailed count=$warnings" }
+  if ($LASTEXITCODE -or ($VoiceSessions -and (-not $released -or -not $groupReleased))) { throw 'Flutter native relay matrix failed' }
 } finally { Pop-Location }
