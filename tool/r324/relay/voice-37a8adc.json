@@ -1,0 +1,405 @@
+{
+  "client": "37a8adc02871e7a89cca6cb1a99743e372b6c64d",
+  "platform": "Windows x64 Debug",
+  "mode": "VoiceSessions",
+  "hardware_input": false,
+  "go_passed": 7,
+  "flutter_passed": 1,
+  "runner_elapsed_s": 53,
+  "dataChannelCloseFailed": 18,
+  "events": [
+    {
+      "phase": "join",
+      "clients": 2,
+      "listen_only": true,
+      "synthetic": 0
+    },
+    {
+      "phase": "initial",
+      "media_ready_ms": 3
+    },
+    {
+      "phase": "initial",
+      "path": "udp",
+      "peer": 0,
+      "opus": 100,
+      "rx": 100,
+      "relay": true
+    },
+    {
+      "phase": "initial",
+      "path": "udp",
+      "peer": 1,
+      "opus": 100,
+      "rx": 100,
+      "relay": true
+    },
+    {
+      "phase": "initial",
+      "path": "udp",
+      "allocations": 4,
+      "rtp": 202,
+      "other_rtp": 0,
+      "refused": 0,
+      "retired": 0
+    },
+    {
+      "phase": "mute",
+      "local": true,
+      "remote": true,
+      "frames_while_muted": 0
+    },
+    {
+      "phase": "unmuted",
+      "media_ready_ms": 1
+    },
+    {
+      "phase": "unmuted",
+      "path": "udp",
+      "peer": 0,
+      "opus": 100,
+      "rx": 100,
+      "relay": true
+    },
+    {
+      "phase": "unmuted",
+      "path": "udp",
+      "peer": 1,
+      "opus": 100,
+      "rx": 100,
+      "relay": true
+    },
+    {
+      "phase": "unmuted",
+      "path": "udp",
+      "allocations": 4,
+      "rtp": 200,
+      "other_rtp": 0,
+      "refused": 0,
+      "retired": 0
+    },
+    {
+      "phase": "moderator",
+      "denied": true,
+      "unsubscribed": true,
+      "manual_restore": true
+    },
+    {
+      "phase": "restored",
+      "media_ready_ms": 2
+    },
+    {
+      "phase": "restored",
+      "path": "udp",
+      "peer": 0,
+      "opus": 100,
+      "rx": 100,
+      "relay": true
+    },
+    {
+      "phase": "restored",
+      "path": "udp",
+      "peer": 1,
+      "opus": 100,
+      "rx": 100,
+      "relay": true
+    },
+    {
+      "phase": "restored",
+      "path": "udp",
+      "allocations": 4,
+      "rtp": 200,
+      "other_rtp": 0,
+      "refused": 0,
+      "retired": 0
+    },
+    {
+      "phase": "sdk-mute",
+      "local": true,
+      "remote": true,
+      "sender_muted": true,
+      "enabled": false
+    },
+    {
+      "phase": "sdk-restore",
+      "manual": true
+    },
+    {
+      "phase": "wss",
+      "recovery_a": 1,
+      "recovery_b": 1
+    },
+    {
+      "phase": "reconnected",
+      "media_ready_ms": 2059
+    },
+    {
+      "phase": "reconnected",
+      "path": "udp",
+      "peer": 0,
+      "opus": 101,
+      "rx": 101,
+      "relay": true
+    },
+    {
+      "phase": "reconnected",
+      "path": "udp",
+      "peer": 1,
+      "opus": 101,
+      "rx": 101,
+      "relay": true
+    },
+    {
+      "phase": "reconnected",
+      "path": "udp",
+      "allocations": 8,
+      "rtp": 202,
+      "other_rtp": 0,
+      "refused": 3,
+      "retired": 3
+    },
+    {
+      "phase": "outage",
+      "dropped": 183,
+      "udp_rx": 0
+    },
+    {
+      "phase": "renewal",
+      "new_rooms": 2,
+      "manual_restore": true
+    },
+    {
+      "phase": "switched",
+      "media_ready_ms": 1
+    },
+    {
+      "phase": "switched",
+      "path": "tcp",
+      "peer": 0,
+      "opus": 100,
+      "rx": 100,
+      "relay": true
+    },
+    {
+      "phase": "switched",
+      "path": "tcp",
+      "peer": 1,
+      "opus": 100,
+      "rx": 100,
+      "relay": true
+    },
+    {
+      "phase": "switched",
+      "path": "tcp",
+      "allocations": 4,
+      "rtp": 200,
+      "other_rtp": 0,
+      "refused": 0,
+      "retired": 0
+    },
+    {
+      "phase": "denied",
+      "enabled": false,
+      "sender_muted": true,
+      "local_tracks": 0
+    },
+    {
+      "phase": "acl",
+      "revoked": true,
+      "remote_unpublished": true,
+      "sender_muted": true,
+      "local_tracks": 0,
+      "wrong_source_opens": 0
+    },
+    {
+      "phase": "manual",
+      "media_ready_ms": 0
+    },
+    {
+      "phase": "manual",
+      "path": "tcp",
+      "peer": 0,
+      "opus": 101,
+      "rx": 100,
+      "relay": true
+    },
+    {
+      "phase": "manual",
+      "path": "tcp",
+      "peer": 1,
+      "opus": 100,
+      "rx": 101,
+      "relay": true
+    },
+    {
+      "phase": "manual",
+      "path": "tcp",
+      "allocations": 4,
+      "rtp": 201,
+      "other_rtp": 0,
+      "refused": 0,
+      "retired": 0
+    },
+    {
+      "phase": "source_acl",
+      "mic_withdrawn": true,
+      "still_muted": true
+    },
+    {
+      "phase": "removed",
+      "session_cleared": true
+    },
+    {
+      "phase": "group-signalling",
+      "outgoing": true,
+      "ring_capture": 0,
+      "answer": true
+    },
+    {
+      "phase": "group-active",
+      "media_ready_ms": 1
+    },
+    {
+      "phase": "group-active",
+      "path": "tcp",
+      "peer": 0,
+      "opus": 101,
+      "rx": 101,
+      "relay": true
+    },
+    {
+      "phase": "group-active",
+      "path": "tcp",
+      "peer": 1,
+      "opus": 101,
+      "rx": 101,
+      "relay": true
+    },
+    {
+      "phase": "group-active",
+      "path": "tcp",
+      "allocations": 8,
+      "rtp": 201,
+      "other_rtp": 0,
+      "refused": 8,
+      "retired": 8
+    },
+    {
+      "phase": "group-mute",
+      "local": true,
+      "remote": true,
+      "frames_while_muted": 0
+    },
+    {
+      "phase": "group-unmuted",
+      "media_ready_ms": 1
+    },
+    {
+      "phase": "group-unmuted",
+      "path": "tcp",
+      "peer": 0,
+      "opus": 101,
+      "rx": 100,
+      "relay": true
+    },
+    {
+      "phase": "group-unmuted",
+      "path": "tcp",
+      "peer": 1,
+      "opus": 100,
+      "rx": 101,
+      "relay": true
+    },
+    {
+      "phase": "group-unmuted",
+      "path": "tcp",
+      "allocations": 8,
+      "rtp": 200,
+      "other_rtp": 0,
+      "refused": 8,
+      "retired": 8
+    },
+    {
+      "phase": "group-wss",
+      "recovery_a": 1,
+      "recovery_b": 1
+    },
+    {
+      "phase": "group-recovered",
+      "media_ready_ms": 2063
+    },
+    {
+      "phase": "group-recovered",
+      "path": "tcp",
+      "peer": 0,
+      "opus": 101,
+      "rx": 101,
+      "relay": true
+    },
+    {
+      "phase": "group-recovered",
+      "path": "tcp",
+      "peer": 1,
+      "opus": 101,
+      "rx": 101,
+      "relay": true
+    },
+    {
+      "phase": "group-recovered",
+      "path": "tcp",
+      "allocations": 12,
+      "rtp": 200,
+      "other_rtp": 0,
+      "refused": 12,
+      "retired": 12
+    },
+    {
+      "phase": "group-acl",
+      "revoked": true,
+      "wrong_source_opens": 0,
+      "manual": true
+    },
+    {
+      "phase": "group-restored",
+      "media_ready_ms": 1
+    },
+    {
+      "phase": "group-restored",
+      "path": "tcp",
+      "peer": 0,
+      "opus": 100,
+      "rx": 100,
+      "relay": true
+    },
+    {
+      "phase": "group-restored",
+      "path": "tcp",
+      "peer": 1,
+      "opus": 100,
+      "rx": 100,
+      "relay": true
+    },
+    {
+      "phase": "group-restored",
+      "path": "tcp",
+      "allocations": 12,
+      "rtp": 200,
+      "other_rtp": 0,
+      "refused": 12,
+      "retired": 12
+    },
+    {
+      "phase": "group-release",
+      "participants": 2,
+      "publishers": 0,
+      "capture": 0
+    },
+    {
+      "phase": "release",
+      "receivers": 6,
+      "synthetic": 12,
+      "os_samples": 14,
+      "capture": 0
+    }
+  ]
+}
