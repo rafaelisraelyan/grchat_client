@@ -6,11 +6,14 @@ import 'package:flutter/foundation.dart'
 import 'package:livekit_client/livekit_client.dart';
 
 import '../secure/group_channel.dart';
+import 'ordinary_room_fallback.dart'
+    if (dart.library.io) 'ordinary_room_io.dart'
+    show createOrdinaryRoom;
 import 'secure_room_policy.dart';
 
 /// Ordinary group calls and voice channels. Never a secure-room fallback.
 Room newRoom() =>
-    Room(roomOptions: const RoomOptions(adaptiveStream: true, dynacast: true));
+    createOrdinaryRoom(const RoomOptions(adaptiveStream: true, dynacast: true));
 
 /// One MLS epoch, one native provider and one private Room. No public media
 /// operations until the Windows transport can protect the very first frame.

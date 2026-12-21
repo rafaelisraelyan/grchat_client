@@ -123,6 +123,90 @@ extension _Checks on _Lab {
     );
   }
 
+  // Both production publisher and subscriber are native here. Media input
+  // remains blocked by the test messenger. Exchange only fixed test bytes.
+  Future<void> nativeDataRooms() async {
+    stage = 'native-data';
+    final before = closedPeers.length;
+    final channelsBefore = channels;
+    final inputs = opens;
+    final rooms = [newRoom(), newRoom()];
+    final listeners = <lk.EventsListener<lk.RoomEvent>>[];
+    final seen = <int>{};
+    final restored = <int>{};
+
+    Future<void> exchange(int round) async {
+      seen.clear();
+      for (final (i, room) in rooms.indexed) {
+        final local = room.localParticipant!;
+        await local.publishData([round, i], reliable: true, topic: 'synthetic');
+      }
+      await waitFor(
+        'native-data-$round',
+        () => seen.containsAll([round * 2, round * 2 + 1]),
+      );
+    }
+
+    try {
+      for (final (i, room) in rooms.indexed) {
+        final listener = room.createListener();
+        listeners.add(listener);
+        listener.on<lk.RoomReconnectedEvent>((_) => restored.add(i));
+        listener.on<lk.DataReceivedEvent>((e) {
+          if (e.topic != 'synthetic') return;
+          final payload = e.data;
+          if (payload.length != 2 || payload[1] != 1 - i) {
+            failed = true;
+            return;
+          }
+          seen.add(2 * payload.first + i);
+        });
+        await room
+            .connect(
+              'wss://127.0.0.1:${info['port']}',
+              clients[i].groupToken,
+              connectOptions: options(route),
+            )
+            .timeout(const Duration(seconds: 22));
+      }
+      await waitFor(
+        'native-pair',
+        () => rooms.every((room) => room.remoteParticipants.length == 1),
+      );
+      await exchange(1);
+      await rpc('cut');
+      await waitFor('native-resume', () => restored.length == 2, seconds: 31);
+      await exchange(2);
+      await ensureNoCapture();
+    } finally {
+      for (final listener in listeners) {
+        await listener.dispose();
+      }
+      for (final room in rooms.reversed) {
+        try {
+          await room.disconnect();
+        } finally {
+          await room.dispose();
+        }
+      }
+    }
+    await ensureNoCapture();
+    final count = closedPeers.length - before;
+    final drained = channels - channelsBefore;
+    _check(
+      !failed &&
+          count >= 4 &&
+          drained >= 4 &&
+          opens == inputs &&
+          disposedPeers.length == closedPeers.length &&
+          disposedPeers.containsAll(closedPeers),
+      'native shutdown',
+    );
+    debugPrint(
+      'VOICE phase=native-data peers=$count channels=$drained delivered=4 reconnects=${restored.length} late=0 capture=0',
+    );
+  }
+
   Future<void> run() async {
     await ensureNoCapture(first: true);
     start();
@@ -399,6 +483,7 @@ extension _Checks on _Lab {
       await waitFor('release', () => peers.isEmpty);
       await ensureNoCapture();
       await checkGroup();
+      await nativeDataRooms();
       _check(!failed, 'unexpected async error');
       debugPrint(
         'VOICE phase=release receivers=$receivers synthetic=$opens os_samples=$checks capture=0',

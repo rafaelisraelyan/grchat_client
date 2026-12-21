@@ -134,6 +134,7 @@ try {
   $media = $MutedMedia.IsPresent.ToString().ToLowerInvariant()
   $released = $false
   $groupReleased = $false
+  $nativeReleased = $false
   $warnings = 0
   # Do not record raw plugin logs, endpoints, credentials or SDP.
   & $Flutter test --no-pub --reporter expanded -d windows "--dart-define=GRCHAT_QA_TURN_EXE=$exe" "--dart-define=GRCHAT_QA_MUTED_MEDIA=$media" "--dart-define=GRCHAT_QA_LIVEKIT=$sfu" "--dart-define=GRCHAT_QA_VOICE=$voice" $test 2>&1 |
@@ -141,6 +142,7 @@ try {
       $line = "$_"
       if ($VoiceSessions -and $line -match 'VOICE phase=release .* capture=0') { $released = $true }
       if ($VoiceSessions -and $line -match 'VOICE phase=group-release participants=2 publishers=0 capture=0') { $groupReleased = $true }
+      if ($VoiceSessions -and $line -match 'VOICE phase=native-data .* delivered=4 reconnects=2 late=0 capture=0') { $nativeReleased = $true }
       if ($VoiceSessions -and $line.Contains('dataChannelCloseFailed')) { $warnings++ }
       if ($VoiceSessions -and $line -match 'VOICE (phase=|failed |stack=|refusal |event error=)') {
         $line.Substring($line.IndexOf('VOICE '))
@@ -151,5 +153,5 @@ try {
       }
     }
   if ($VoiceSessions) { Write-Output "VOICE SDK dataChannelCloseFailed count=$warnings" }
-  if ($LASTEXITCODE -or ($VoiceSessions -and (-not $released -or -not $groupReleased))) { throw 'Flutter native relay matrix failed' }
+  if ($LASTEXITCODE -or ($VoiceSessions -and (-not $released -or -not $groupReleased -or -not $nativeReleased -or $warnings -ne 0))) { throw 'Flutter native relay matrix failed' }
 } finally { Pop-Location }

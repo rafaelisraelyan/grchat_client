@@ -12,6 +12,8 @@ import 'package:grchat_client/src/app/providers.dart';
 import 'package:grchat_client/src/auth/auth_repository.dart';
 import 'package:grchat_client/src/call/call_tones.dart';
 import 'package:grchat_client/src/call/group_call.dart';
+import 'package:grchat_client/src/call/ordinary_room_io.dart'
+    show createOrdinaryWindowsPeer;
 import 'package:grchat_client/src/call/room_options.dart' show newRoom;
 import 'package:grchat_client/src/transport/grchat_connection.dart';
 import 'package:grchat_client/src/voice/voice_state.dart';
@@ -189,8 +191,39 @@ class _Lab {
       failed = true;
       throw StateError('unexpected capture or native publisher');
     }
-    return messenger.delegate.send(_channel, bytes);
+    if (!const {
+      'peerConnectionClose',
+      'peerConnectionDispose',
+      'dataChannelClose',
+    }.contains(method)) {
+      return messenger.delegate.send(_channel, bytes);
+    }
+    final id = args['peerConnectionId'] as String;
+    if (method == 'peerConnectionClose') {
+      if (!disposedPeers.contains(id) || !closedPeers.add(id)) failed = true;
+    } else if (method == 'peerConnectionDispose') {
+      if (!disposedPeers.add(id) || closedPeers.contains(id)) failed = true;
+    } else {
+      channels++;
+      if (closedPeers.contains(id) || disposedPeers.contains(id)) failed = true;
+    }
+    // Count plugin failures even if its own dispose catches them. Always
+    // return the actual method envelope to the real SDK.
+    final reply = await messenger.delegate.send(_channel, bytes);
+    if (reply == null) {
+      failed = true;
+    } else {
+      try {
+        _codec.decodeEnvelope(reply);
+      } on PlatformException {
+        failed = true;
+      }
+    }
+    return reply;
   }
+
+  final closedPeers = <String>{}, disposedPeers = <String>{};
+  int channels = 0;
 
   void start() {
     messenger.setMockMessageHandler(_channel, dispatch);
@@ -258,7 +291,7 @@ class _Factory {
       return pub;
     }
     lab.receivers++;
-    return subscriber = await createPeerConnection(config, constraints);
+    return subscriber = await createOrdinaryWindowsPeer(config, constraints);
   }
 }
 
