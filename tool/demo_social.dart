@@ -39,6 +39,8 @@ class _DemoSocialState {
       final expires = edge['expires_at'] as String?;
       if (expires != null && !DateTime.parse(expires).isAfter(now)) {
         edge['status'] = 'expired';
+        edge['created_at'] = expires;
+        seen.remove(edge['id']);
       }
     }
   }
@@ -47,6 +49,29 @@ class _DemoSocialState {
 extension _DemoSocial on DemoConnection {
   _Json? _socialCommand(String type, _Json fields) {
     switch (type) {
+      case 'social_publications':
+        final mode = fields['mode'];
+        if (!const {'for_you', 'subscriptions', 'friends'}.contains(mode)) {
+          return const {'type': 'error', 'code': 'BAD_REQUEST'};
+        }
+        final rows = _feedRows('posts')
+            .where(
+              (p) =>
+                  p['kind'] == 'post' &&
+                  (mode != 'friends' || p['activity'] == true),
+            )
+            .toList();
+        final stamp = rows.fold(DateTime.now().toUtc(), (time, row) {
+          final created = DateTime.parse(row['created_at']);
+          return created.isAfter(time) ? created : time;
+        });
+        return {
+          ..._discoveryPage(type, fields, rows),
+          'mode': mode,
+          'as_of': stamp.toUtc().toIso8601String(),
+        };
+      case 'social_notifications':
+        return _notificationPage(fields);
       case 'social_feed':
         _demoSocial.expireInvitations();
         return _discoveryPage(type, fields, _feedRows(fields['filter']));
@@ -70,8 +95,13 @@ extension _DemoSocial on DemoConnection {
         return result;
       case 'social_read':
         final id = fields['event_id'] as String;
-        if (!_feedRows(null).any((row) => row['id'] == id)) {
-          return DemoConnection._missing;
+        _demoSocial.expireInvitations();
+        final row = _feedRows(null).where((row) => row['id'] == id).firstOrNull;
+        if (row == null) return DemoConnection._missing;
+        if (fields.containsKey('event_stamp') &&
+            (row['status'] == null ||
+                row['created_at'] != fields['event_stamp'])) {
+          return const {'type': 'error', 'code': 'CONFLICT'};
         }
         if (_demoSocial.seen.add(id)) _notifySocial();
         return const {'type': 'social_read_ok'};
@@ -84,6 +114,57 @@ extension _DemoSocial on DemoConnection {
       default:
         return null;
     }
+  }
+
+  _Json _notificationPage(_Json fields) {
+    final view = fields['view'] ?? 'pending';
+    final limit = fields['limit'] ?? 20;
+    if ((view != 'pending' && view != 'history') ||
+        limit is! int ||
+        limit < 1 ||
+        limit > 50) {
+      return const {'type': 'error', 'code': 'BAD_REQUEST'};
+    }
+    _demoSocial.expireInvitations();
+    final pending = <_Json>[], history = <_Json>[];
+    int? nextExpiry;
+    for (final edge in _demoSocial.edges) {
+      if (_demoBlocked.contains(edge['user_id'])) continue;
+      final open = edge['status'] == 'pending';
+      final inbox = open && edge['outgoing'] != true;
+      final target = edge['target_id'];
+      final member = edge['kind'] == 'group'
+          ? _direct.any((dm) => dm['dm_id'] == target && dm['is_group'] == true)
+          : [
+              ...DemoConnection._communities,
+              ..._demoCommunities,
+            ].any((server) => server['community_id'] == target);
+      final row = <String, dynamic>{
+        ...edge,
+        'seen': _demoSocial.seen.contains(edge['id']),
+      };
+      if (!member) row.remove('target_id');
+      if (!open) row.remove('title');
+      (inbox ? pending : history).add(row);
+      if (open && edge['expires_at'] is String) {
+        final ms = DateTime.parse(edge['expires_at'])
+            .difference(DateTime.now())
+            .inMilliseconds;
+        if (ms > 0 && (nextExpiry == null || ms < nextExpiry)) nextExpiry = ms;
+      }
+    }
+    final page = _discoveryPage(
+      'social_notifications',
+      fields,
+      view == 'history' ? history : pending,
+    );
+    if (page['type'] == 'error') return page;
+    return {
+      ...page,
+      'pending_count': pending.length,
+      'unread_count': pending.where((e) => e['seen'] != true).length,
+      'next_expiry_ms': ?nextExpiry,
+    };
   }
 
   void _notifySocial() {
@@ -153,7 +234,12 @@ extension _DemoSocial on DemoConnection {
         yield {...edge, 'seen': _demoSocial.seen.contains(edge['id'])};
       }
     }
-    if (filter != null && filter != 'posts' && filter != 'activity') return;
+    if (filter != null &&
+        filter != 'posts' &&
+        filter != 'activity' &&
+        filter != 'timeline') {
+      return;
+    }
     final mention = RegExp(
       r'(?:^|[^\p{L}\p{N}_@])@' +
           RegExp.escape(DemoConnection.selfName) +
@@ -316,6 +402,22 @@ extension _DemoSocial on DemoConnection {
     if (edge['status'] == 'expired') {
       return const {'type': 'social_decide_ok', 'state': 'expired'};
     }
+    // Match SocialService.decide. An exact authorized replay acknowledges
+    // the existing edge without materializing another membership or push.
+    final replay = switch ((
+      edge['status'],
+      edge['outgoing'] == true,
+      fields['action'],
+    )) {
+      ('accepted', false, 'accept') ||
+      ('declined', false, 'decline') ||
+      ('revoked', true, 'revoke') => true,
+      ('removed', _, 'remove') when edge['kind'] == 'friend' => true,
+      _ => false,
+    };
+    if (replay) {
+      return {'type': 'social_decide_ok', 'state': edge['status']};
+    }
     final next = switch ((
       edge['status'],
       edge['outgoing'] == true,
@@ -330,8 +432,12 @@ extension _DemoSocial on DemoConnection {
     if (next == null) return const {'type': 'error', 'code': 'CONFLICT'};
     if (next == 'accepted') _joinInvitation(edge);
     edge['status'] = next;
-    _demoSocial.seen.add(id);
+    edge['created_at'] = DateTime.now().toUtc().toIso8601String();
+    _demoSocial.seen.remove(id);
     _notifySocial();
+    if (next == 'accepted' && edge['kind'] != 'friend') {
+      _events.add({'type': 'social_membership_changed'});
+    }
     return {'type': 'social_decide_ok', 'state': next};
   }
 
@@ -339,6 +445,7 @@ extension _DemoSocial on DemoConnection {
   // will rediscover their actual membership and content via its usual refresh.
   void _joinInvitation(_Json edge) {
     if (edge['kind'] == 'group') {
+      edge['target_id'] = 'route-party';
       _direct.add(
         _dm('route-party', [
           _author(DemoConnection.selfId),
@@ -358,6 +465,7 @@ extension _DemoSocial on DemoConnection {
         ),
       ];
     } else if (edge['kind'] == 'community') {
+      edge['target_id'] = 'base';
       _demoCommunities.add({
         'community_id': 'base',
         'alias': _demoAddressFree('base') ? 'base' : _id('demo-base'),

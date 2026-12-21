@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'package:grchat_client/main.dart' show GrchatApp;
+import 'package:grchat_client/src/desktop/shell/native_caption.dart';
 import 'package:grchat_client/src/app/appearance.dart';
 import 'package:grchat_client/src/app/providers.dart';
 import 'package:grchat_client/src/auth/auth_screen.dart' show authHintsProvider;
@@ -37,6 +38,8 @@ Future<void> main(List<String> args) async {
     await windowManager.setSize(const Size(680, 690));
   }
 
+  final caption = NativeCaption();
+  await caption.start();
   final data = DemoConnection();
   await data.seedMedia();
   if (args.contains('--long-feed')) data.extendPublicationFixture();
@@ -48,7 +51,7 @@ Future<void> main(List<String> args) async {
   runApp(
     UncontrolledProviderScope(
       container: container,
-      child: const GrchatApp(enableDesktopIntegrations: false),
+      child: GrchatApp(enableDesktopIntegrations: false, caption: caption),
     ),
   );
 }

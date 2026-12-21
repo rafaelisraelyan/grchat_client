@@ -1,3 +1,4 @@
+import '../widgets/atlas_motion.dart';
 import 'widgets/social_home.dart';
 
 import 'dart:async';
@@ -361,12 +362,17 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                     (_listPage || (scope == null && !_social)) &&
                     !page;
                 final canGoBack =
-                    _searchOpen || page || (!layout.hasSidebar && !showList);
+                    _searchOpen ||
+                    page ||
+                    (_social && !showList) ||
+                    (!layout.hasSidebar && !showList);
                 void back() {
                   if (_searchOpen) {
-                    setState(() => _searchOpen = false);
+                    _closeSearch();
                   } else if (page) {
                     setState(() => _closeInspector());
+                  } else if (_social && !showList) {
+                    _revealConversation();
                   } else {
                     _showList();
                   }
@@ -389,18 +395,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                         children: [
                           Column(
                             children: [
-                              if ((!layout.rail &&
-                                      (!layout.hasSidebar || page) &&
-                                      !showList) ||
-                                  _searchOpen)
-                                _toolbar(
-                                  context,
-                                  compact: !layout.rail,
-                                  showNavigation:
-                                      !page &&
-                                      !layout.hasSidebar &&
-                                      !_searchOpen,
-                                ),
                               const ConnectionBanner(),
                               const MissedBanner(),
                               Expanded(
@@ -459,22 +453,80 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                                                       child: TickerMode(
                                                                         enabled:
                                                                             !_social,
-                                                                        child:
-                                                                            child!,
+                                                                        child: AtlasEnter(
+                                                                          trigger: (
+                                                                            showList,
+                                                                            _social,
+                                                                          ),
+                                                                          onMount:
+                                                                              false,
+                                                                          enabled:
+                                                                              !showList &&
+                                                                              !_social,
+                                                                          boundary:
+                                                                              true,
+                                                                          offset:
+                                                                              layout.hasSidebar
+                                                                              ? const Offset(-9, 0)
+                                                                              : const Offset(24, 0),
+                                                                          ms: layout.hasSidebar
+                                                                              ? 185
+                                                                              : 215,
+                                                                          child: CompactChatNavigation(
+                                                                            enabled:
+                                                                                !layout.hasSidebar,
+                                                                            onBack:
+                                                                                _showList,
+                                                                            onSearch:
+                                                                                _openWorkspaceSearch,
+                                                                            onStart:
+                                                                                _openWorkspaceStart,
+                                                                            onSettings:
+                                                                                _openWorkspaceSettings,
+                                                                            searchFocus:
+                                                                                _searchButton,
+                                                                            child:
+                                                                                child!,
+                                                                          ),
+                                                                        ),
                                                                       ),
                                                                     ),
                                                                   ),
                                                                   if (_social)
-                                                                    SocialHome(
-                                                                      onPost: (scope, id) => _chatKey
-                                                                          .currentState
-                                                                          ?.openPost(
-                                                                            scope,
-                                                                            id,
-                                                                          ),
-                                                                      onBack: () => setState(
-                                                                        () => _social =
-                                                                            false,
+                                                                    AtlasEnter(
+                                                                      alpha: 0,
+                                                                      ms: 205,
+                                                                      child: SocialHome(
+                                                                        onPost: (
+                                                                          scope,
+                                                                          id,
+                                                                        ) => _chatKey.currentState?.openPost(scope, id),
+                                                                        onBack:
+                                                                            back,
+                                                                        backLabel:
+                                                                            scope ==
+                                                                                null
+                                                                            ? 'Вернуться к списку'
+                                                                            : 'Вернуться к переписке',
+                                                                        onSearch:
+                                                                            layout.hasSidebar
+                                                                            ? null
+                                                                            : () => setState(
+                                                                                () => _searchOpen = true,
+                                                                              ),
+                                                                        onSettings:
+                                                                            layout.hasSidebar
+                                                                            ? null
+                                                                            : () => _openSettings(
+                                                                                context,
+                                                                              ),
+                                                                        onStart:
+                                                                            layout.hasSidebar
+                                                                            ? null
+                                                                            : () => showAddMenu(
+                                                                                context,
+                                                                                ref,
+                                                                              ),
                                                                       ),
                                                                     ),
                                                                 ],
@@ -493,10 +545,17 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                                   ),
                                                 ),
                                                 if (showList)
-                                                  _contextSidebar(
-                                                    context,
-                                                    horizontal: true,
-                                                    mobile: true,
+                                                  AtlasEnter(
+                                                    offset: const Offset(
+                                                      -18,
+                                                      0,
+                                                    ),
+                                                    ms: 215,
+                                                    child: _contextSidebar(
+                                                      context,
+                                                      horizontal: true,
+                                                      mobile: true,
+                                                    ),
                                                   ),
                                                 if (layout.rail && !page)
                                                   Positioned(
@@ -560,17 +619,33 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                                             _inspector ==
                                                             _InspectorMode
                                                                 .closed,
-                                                        child: SizedBox.expand(
-                                                          key: const ValueKey(
-                                                            'workspace-details',
+                                                        child: AtlasEnter(
+                                                          trigger:
+                                                              _inspector !=
+                                                              _InspectorMode
+                                                                  .closed,
+                                                          enabled:
+                                                              _inspector !=
+                                                              _InspectorMode
+                                                                  .closed,
+                                                          ms: 220,
+                                                          alpha: .25,
+                                                          offset: const Offset(
+                                                            24,
+                                                            0,
                                                           ),
-                                                          child: WorkspacePane(
-                                                            gap: page ? 0 : 8,
-                                                            child:
-                                                                _detailsInspector(
-                                                                  scope,
-                                                                  page: page,
-                                                                ),
+                                                          child: SizedBox.expand(
+                                                            key: const ValueKey(
+                                                              'workspace-details',
+                                                            ),
+                                                            child: WorkspacePane(
+                                                              gap: page ? 0 : 8,
+                                                              child:
+                                                                  _detailsInspector(
+                                                                    scope,
+                                                                    page: page,
+                                                                  ),
+                                                            ),
                                                           ),
                                                         ),
                                                       ),
@@ -618,13 +693,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                                   recentKeys: List.of(
                                                     _navigationRecents,
                                                   ),
-                                                  onBack: () {
-                                                    setState(
-                                                      () => _searchOpen = false,
-                                                    );
-                                                    _searchButton
-                                                        .requestFocus();
-                                                  },
+                                                  onBack: _closeSearch,
+                                                  backLabel: _social
+                                                      ? 'Вернуться в пространство'
+                                                      : null,
                                                 ),
                                               ),
                                             ),
@@ -818,73 +890,27 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     collapsedCategories: _collapsedCategories,
   );
 
-  Widget _toolbar(
-    BuildContext context, {
-    required bool compact,
-    required bool showNavigation,
-  }) {
-    final colors = GrchatColors.of(context);
-    return Padding(
-      padding: EdgeInsets.symmetric(horizontal: compact ? 4 : 12),
-      child: SizedBox(
-        height: 48,
-        child: Row(
-          children: [
-            if (showNavigation)
-              IconButton(
-                tooltip: 'Открыть навигацию',
-                onPressed: _showList,
-                icon: const Icon(Icons.arrow_back_rounded),
-              ).labelOnly,
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                'GRChat',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: colors.textPrimary,
-                  fontSize: 18,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: -.6,
-                ),
-              ),
-            ),
-            if (compact &&
-                showNavigation &&
-                _workspaceLayout?.hasSidebar == false)
-              IconButton(
-                tooltip: 'Начать общение',
-                onPressed: () => showAddMenu(context, ref),
-                icon: Icon(
-                  Icons.add_circle_outline_rounded,
-                  color: colors.accent,
-                ),
-              ),
-            if (!compact)
-              TextButton.icon(
-                onPressed: () => _showPlaces(context),
-                icon: const Icon(Icons.swap_horiz_rounded, size: 19),
-                label: const Text('Перейти · Ctrl+K'),
-              ),
-            IconButton(
-              focusNode: _searchButton,
-              tooltip: 'Поиск',
-              onPressed: () => setState(() => _searchOpen = true),
-              icon: const Icon(Icons.search_rounded),
-            ).labelOnly,
-            IconButton(
-              tooltip: 'Настройки приложения',
-              style: IconButton.styleFrom(minimumSize: const Size.square(44)),
-              onPressed: () => Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => const SettingsScreen()),
-              ),
-              icon: const Icon(Icons.settings_outlined),
-            ).labelOnly,
-          ],
-        ),
-      ),
-    );
+  void _closeSearch() {
+    if (!_searchOpen) return;
+    setState(() => _searchOpen = false);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _searchOpen) return;
+      final target =
+          _searchButton.context?.mounted == true &&
+              _searchButton.parent != null &&
+              _searchButton.canRequestFocus
+          ? _searchButton
+          : _workspaceFocus;
+      target.requestFocus();
+    });
   }
+
+  void _openSettings(BuildContext context) => Navigator.push(
+    context,
+    MaterialPageRoute(builder: (_) => const SettingsScreen()),
+  );
+
+  void _openWorkspaceSearch() => setState(() => _searchOpen = true);
+  void _openWorkspaceStart() => showAddMenu(context, ref);
+  void _openWorkspaceSettings() => _openSettings(context);
 }

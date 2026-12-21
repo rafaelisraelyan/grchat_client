@@ -7,6 +7,10 @@ import 'package:crypto/crypto.dart';
 
 enum MediaCacheFormat {
   voiceM4a('m4a'),
+  musicMp3('mp3'),
+  musicWav('wav'),
+  musicOgg('ogg'),
+  musicFlac('flac'),
   videoMp4('mp4');
 
   const MediaCacheFormat(this.extension);
@@ -50,7 +54,7 @@ class MediaDiskCache {
   static final _hashPattern = RegExp(r'^[0-9a-f]{64}$');
   static final _generationPattern = RegExp(r'^[0-9a-f]{32}$');
   static final _entryPattern = RegExp(
-    r'^([0-9a-f]{32})-[0-9a-f]{64}\.(m4a|mp4)$',
+    r'^([0-9a-f]{32})-[0-9a-f]{64}\.(m4a|mp4|mp3|wav|ogg|flac)$',
   );
   static final _random = Random.secure();
   static const _sweepInterval = Duration(hours: 1);
@@ -117,7 +121,7 @@ class MediaDiskCache {
       try {
         return await _download(
           account: prepared.account,
-          destination: prepared.file,
+          destinationFor: () => prepared.file,
           generation: prepared.generation,
           sizeBytes: sizeBytes,
           format: format,
@@ -128,6 +132,55 @@ class MediaDiskCache {
         settled.complete();
       }
     }
+  }
+
+  /// Ordinary audio has no digest in message metadata. The addressed
+  /// transfer verifies its final block before returning the SHA-256 of
+  /// the closed staging file. Pin the account generation *before* I/O so
+  /// clearAccount can retire that generation while the network is busy.
+  Future<({MediaFileLease lease, String sha256})> acquireAudio({
+    required String accountId,
+    required String attachmentId,
+    required int sizeBytes,
+    required MediaCacheFormat format,
+    required Future<String> Function(File target) download,
+  }) async {
+    if (accountId.isEmpty ||
+        attachmentId.isEmpty ||
+        sizeBytes <= 0 ||
+        format == MediaCacheFormat.videoMp4) {
+      throw ArgumentError('Invalid audio cache key');
+    }
+    final (account, generation) = await _withMetadata((root) async {
+      await _sweepIfDue(root);
+      final directory = Directory.fromUri(
+        root.uri.resolve('${_key(accountId)}/'),
+      );
+      await _checkAccountDirectory(directory);
+      await directory.create();
+      return (directory, await _generation(directory));
+    });
+    late String digest;
+    final lease = await _download(
+      account: account,
+      generation: generation,
+      sizeBytes: sizeBytes,
+      format: format,
+      download: (target) async => digest = await download(target),
+      destinationFor: () {
+        final (_, identity) = _attachmentKey(
+          accountId,
+          attachmentId,
+          digest,
+          sizeBytes,
+          format,
+        );
+        return File.fromUri(
+          account.uri.resolve('$generation-$identity.${format.extension}'),
+        );
+      },
+    );
+    return (lease: lease, sha256: digest);
   }
 
   /// Returns an existing lease without starting or waiting for a download.
@@ -229,7 +282,7 @@ class MediaDiskCache {
 
   Future<MediaFileLease> _download({
     required Directory account,
-    required File destination,
+    required File Function() destinationFor,
     required String generation,
     required int sizeBytes,
     required MediaCacheFormat format,
@@ -257,6 +310,7 @@ class MediaDiskCache {
       }
       return await _withMetadata((root) async {
         if (await _generation(account) == generation) {
+          final destination = destinationFor();
           final existing = await _openCached(
             destination,
             sizeBytes,

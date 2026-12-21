@@ -174,6 +174,9 @@ LRESULT CALLBACK Win32Window::WndProc(HWND const window,
   } else if (Win32Window* that = GetThisFromHandle(window)) {
     // window_manager can consume close, exit-size-move and min/max messages.
     // Save before closing and apply tracking limits after plugin defaults.
+    if (const auto result = that->title_bar_.Handle(message, wparam, lparam)) {
+      return *result;
+    }
     that->geometry_.Observe(window, message, wparam);
     const auto result = that->MessageHandler(window, message, wparam, lparam);
     if (message == WM_GETMINMAXINFO && lparam) {
@@ -210,6 +213,7 @@ Win32Window::MessageHandler(HWND hwnd,
         // Size and position the child window.
         MoveWindow(child_content_, rect.left, rect.top, rect.right - rect.left,
                    rect.bottom - rect.top, TRUE);
+        title_bar_.ChildResized();
       }
       return 0;
     }
@@ -229,6 +233,7 @@ Win32Window::MessageHandler(HWND hwnd,
 }
 
 void Win32Window::Destroy() {
+  title_bar_.Detach();
   OnDestroy();
 
   if (window_handle_) {
@@ -248,6 +253,7 @@ Win32Window* Win32Window::GetThisFromHandle(HWND const window) noexcept {
 void Win32Window::SetChildContent(HWND content) {
   child_content_ = content;
   SetParent(content, window_handle_);
+  title_bar_.Attach(window_handle_, content);
   RECT frame = GetClientArea();
 
   MoveWindow(content, frame.left, frame.top, frame.right - frame.left,

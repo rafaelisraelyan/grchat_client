@@ -1,3 +1,5 @@
+import '../chat/widgets/social_moments_strip.dart';
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
@@ -711,6 +713,8 @@ class _AccountPanelState extends ConsumerState<AccountPanel> {
 
           if (_loaded && _tab == _Tab.profile) ...[
             _profile(colors),
+            if (ref.watch(sessionProvider)?.userId case final id?)
+              SocialMomentProfileStatus(userId: id),
             const SizedBox(height: 22),
             const Text(
               'Отображаемое имя',

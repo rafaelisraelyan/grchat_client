@@ -1268,6 +1268,10 @@ void main() {
   });
 
   testWidgets('quick nav palette dark', (t) async {
+    // Capture focus consistently, independent of how long the rail took to settle.
+    final previousCursor = EditableText.debugDeterministicCursor;
+    EditableText.debugDeterministicCursor = true;
+    addTearDown(() => EditableText.debugDeterministicCursor = previousCursor);
     t.view.physicalSize = const Size(1280, 720);
     t.view.devicePixelRatio = 1.0;
     addTearDown(t.view.resetPhysicalSize);

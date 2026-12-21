@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
+import '../app/file_activity.dart';
 import '../app/theme.dart';
 import '../auth/auth_repository.dart';
 import '../chat/file_api.dart';
@@ -398,7 +399,7 @@ Future<void> exportSecureCopy(
   String filename,
   Uint8List bytes,
   bool Function() current,
-) async {
+) => windowFiles.privateTransfer(() async {
   if (!current()) throw const MediaTransferCancelled();
   final target = File(
     folder.path + Platform.pathSeparator + attachmentBasename(filename),
@@ -419,7 +420,7 @@ Future<void> exportSecureCopy(
       }
     }
   }
-}
+});
 
 class SecureMediaGallery extends StatefulWidget {
   const SecureMediaGallery({

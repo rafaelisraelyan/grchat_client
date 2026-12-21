@@ -1,3 +1,5 @@
+import 'atlas_motion.dart';
+
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -5,8 +7,8 @@ import 'package:flutter/material.dart';
 import '../app/theme.dart';
 
 enum _Kind {
-  info('Информация', Icons.info_outline_rounded, 3000),
-  success('Готово', Icons.check_circle_outline_rounded, 1800),
+  info('Информация', Icons.info_outline_rounded, 2600),
+  success('Готово', Icons.check_circle_outline_rounded, 2600),
   warning('Внимание', Icons.warning_amber_rounded, 4500),
   error('Ошибка', Icons.error_outline_rounded, 6500);
 
@@ -205,7 +207,7 @@ class _ToastCardState extends State<_ToastCard>
     with SingleTickerProviderStateMixin {
   late final _animation = AnimationController(
     vsync: this,
-    duration: const Duration(milliseconds: 150),
+    duration: const Duration(milliseconds: 205),
     reverseDuration: const Duration(milliseconds: 120),
   );
   Timer? _timer;
@@ -288,73 +290,86 @@ class _ToastCardState extends State<_ToastCard>
         alignment: Alignment.bottomCenter,
         child: FadeTransition(
           opacity: _animation,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 360, minHeight: 38),
-            child: LayoutBuilder(
-              builder: (context, bounds) {
-                // Reserve the same space as the row. Short statuses must not
-                // introduce another scroll target or consume the user's click.
-                final right = closable ? 4.0 : 12.0;
-                final controls = 12 + 18 + 8 + right + (closable ? 48 : 0);
-                final painter = TextPainter(
-                  text: TextSpan(text: notice.text, style: style),
-                  textDirection: Directionality.of(context),
-                  textScaler: MediaQuery.textScalerOf(context),
-                )..layout(maxWidth: (bounds.maxWidth - controls).clamp(0, 360));
-                final overflow = painter.height + 16 > bounds.maxHeight;
-                painter.dispose();
-                return IgnorePointer(
-                  ignoring: !closable && !overflow,
-                  child: DecoratedBox(
-                    key: const ValueKey('gr-toast'),
-                    decoration: BoxDecoration(
-                      color: colors.surfaceElevated,
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(color: colors.borderSubtle),
-                      boxShadow: [
-                        BoxShadow(
-                          color: theme.shadowColor.withValues(alpha: .14),
-                          blurRadius: 12,
-                          offset: const Offset(0, 3),
-                        ),
-                      ],
-                    ),
-                    child: Material(
-                      type: MaterialType.transparency,
-                      child: Padding(
-                        padding: EdgeInsets.only(left: 12, right: right),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(notice.kind.icon, color: color, size: 18),
-                            const SizedBox(width: 8),
-                            Flexible(
-                              child: overflow
-                                  ? SingleChildScrollView(
-                                      primary: false,
-                                      child: message,
-                                    )
-                                  : message,
-                            ),
-                            if (closable)
-                              SizedBox.square(
-                                dimension: 48,
-                                child: IconButton(
-                                  tooltip: 'Закрыть уведомление',
-                                  icon: const Icon(
-                                    Icons.close_rounded,
-                                    size: 18,
-                                  ),
-                                  onPressed: _dismiss,
-                                ),
+          child: AnimatedBuilder(
+            animation: _animation,
+            builder: (context, item) {
+              final p = AtlasMotion.out.transform(_animation.value);
+              return Transform.translate(
+                offset: Offset(0, -8 * (1 - p)),
+                child: Transform.scale(scale: .97 + .03 * p, child: item),
+              );
+            },
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 360, minHeight: 38),
+              child: LayoutBuilder(
+                builder: (context, bounds) {
+                  // Reserve the same space as the row. Short statuses must not
+                  // introduce another scroll target or consume the user's click.
+                  final right = closable ? 4.0 : 12.0;
+                  final controls = 12 + 18 + 8 + right + (closable ? 48 : 0);
+                  final painter =
+                      TextPainter(
+                        text: TextSpan(text: notice.text, style: style),
+                        textDirection: Directionality.of(context),
+                        textScaler: MediaQuery.textScalerOf(context),
+                      )..layout(
+                        maxWidth: (bounds.maxWidth - controls).clamp(0, 360),
+                      );
+                  final overflow = painter.height + 16 > bounds.maxHeight;
+                  painter.dispose();
+                  return IgnorePointer(
+                    ignoring: !closable && !overflow,
+                    child: DecoratedBox(
+                      key: const ValueKey('gr-toast'),
+                      decoration: BoxDecoration(
+                        color: colors.surfaceElevated,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: colors.borderSubtle),
+                        boxShadow: [
+                          BoxShadow(
+                            color: theme.shadowColor.withValues(alpha: .14),
+                            blurRadius: 12,
+                            offset: const Offset(0, 3),
+                          ),
+                        ],
+                      ),
+                      child: Material(
+                        type: MaterialType.transparency,
+                        child: Padding(
+                          padding: EdgeInsets.only(left: 12, right: right),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(notice.kind.icon, color: color, size: 18),
+                              const SizedBox(width: 8),
+                              Flexible(
+                                child: overflow
+                                    ? SingleChildScrollView(
+                                        primary: false,
+                                        child: message,
+                                      )
+                                    : message,
                               ),
-                          ],
+                              if (closable)
+                                SizedBox.square(
+                                  dimension: 48,
+                                  child: IconButton(
+                                    tooltip: 'Закрыть уведомление',
+                                    icon: const Icon(
+                                      Icons.close_rounded,
+                                      size: 18,
+                                    ),
+                                    onPressed: _dismiss,
+                                  ),
+                                ),
+                            ],
+                          ),
                         ),
                       ),
                     ),
-                  ),
-                );
-              },
+                  );
+                },
+              ),
             ),
           ),
         ),

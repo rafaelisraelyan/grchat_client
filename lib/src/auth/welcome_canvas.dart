@@ -25,7 +25,29 @@ class WelcomeCanvas extends StatefulWidget {
   static const reactionKey = ValueKey('welcome-reaction');
   static const replyKey = ValueKey('welcome-reply');
   static const postKey = ValueKey('welcome-post');
-  static const cycleDuration = Duration(seconds: 24);
+  static const sceneMs = 7200;
+  static const scenes = 3;
+  static const cycleDuration = Duration(milliseconds: sceneMs * scenes);
+  static const progressKey = ValueKey('welcome.progress');
+
+  // Use the same clock as the cards. A paused or reduced motion scene
+  // never advances its highlight on a separate timer.
+  @visibleForTesting
+  static double markerWidth(double value, int index) {
+    final elapsed =
+        ((value - _WelcomeCanvasState._restingFrame) *
+                cycleDuration.inMicroseconds)
+            .round() %
+        cycleDuration.inMicroseconds;
+    const step = sceneMs * 1000;
+    final scene = elapsed ~/ step;
+    final transition = Curves.ease.transform(
+      ((elapsed % step - (step - 250000)) / 250000).clamp(0, 1),
+    );
+    if (scene == index) return 32 - 24 * transition;
+    if ((scene + 1) % scenes == index) return 8 + 24 * transition;
+    return 8;
+  }
 
   @override
   State<WelcomeCanvas> createState() => _WelcomeCanvasState();

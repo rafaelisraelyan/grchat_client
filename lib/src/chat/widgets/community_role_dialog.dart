@@ -1,9 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../widgets/action_hints.dart';
 import '../../app/theme.dart';
 import '../../auth/auth_repository.dart';
+import '../../widgets/action_hints.dart';
+import '../../widgets/atlas_motion.dart';
 import '../../widgets/esc_pop.dart';
 import '../../widgets/toast.dart';
 import '../community_roles.dart';
@@ -137,6 +138,9 @@ class CommunityRolesView extends ConsumerWidget {
                           ),
                           trailing: state.snapshot?.canManage == true
                               ? PopupMenuButton<_RoleAction>(
+                                  popUpAnimationStyle: AtlasMotion.menu(
+                                    context,
+                                  ),
                                   tooltip: 'Действия роли ${role.name}',
                                   icon: const Icon(Icons.more_horiz, size: 18),
                                   enabled: state.canEdit,

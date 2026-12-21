@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:grchat_client/src/app/file_activity.dart';
 import 'package:grchat_client/src/app/theme.dart';
 import 'package:grchat_client/src/call/media_session.dart';
 import 'package:grchat_client/src/chat/file_api.dart';
@@ -195,11 +196,17 @@ void main() {
     try {
       var n = 0;
       await expectLater(
-        exportSecureCopy(dir, 'voice.wav', bytes, () => ++n < 3),
+        exportSecureCopy(dir, 'voice.wav', bytes, () {
+          expect(windowFiles.busy, isTrue);
+          expect(windowFiles.current.visible, 0);
+          return ++n < 3;
+        }),
         throwsA(isA<MediaTransferCancelled>()),
       );
       expect(dir.listSync(), isEmpty);
+      expect(windowFiles.busy, isFalse);
       await exportSecureCopy(dir, '../voice.wav', bytes, () => true);
+      expect(windowFiles.busy, isFalse);
       await expectLater(
         exportSecureCopy(dir, 'voice.wav', Uint8List(1), () => true),
         throwsA(isA<PathExistsException>()),

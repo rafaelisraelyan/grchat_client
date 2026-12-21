@@ -14,6 +14,7 @@ add_executable(${BINARY_NAME} WIN32
   "video_thumbnail.cpp"
   "win32_window.cpp"
   "window_geometry.cpp"
+  "window_title_bar.cpp"
   "${FLUTTER_MANAGED_DIR}/generated_plugin_registrant.cc"
   "Runner.rc"
   "runner.exe.manifest"
@@ -36,7 +37,7 @@ target_compile_definitions(${BINARY_NAME} PRIVATE "NOMINMAX")
 # Add dependency libraries and include directories. Add any application-specific
 # dependencies here.
 target_link_libraries(${BINARY_NAME} PRIVATE flutter flutter_wrapper_app)
-target_link_libraries(${BINARY_NAME} PRIVATE "dwmapi.lib" "advapi32.lib")
+target_link_libraries(${BINARY_NAME} PRIVATE dwmapi advapi32 comctl32)
 target_link_libraries(${BINARY_NAME} PRIVATE mfplat mfreadwrite mfuuid windowscodecs ole32 windowsapp)
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 

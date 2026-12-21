@@ -1,3 +1,4 @@
+import '../widgets/atlas_motion.dart';
 import '../chat/workspace_folders.dart';
 import '../chat/widgets/workspace_folder_dialog.dart';
 
@@ -18,6 +19,7 @@ import '../desktop/desktop.dart';
 import '../desktop/desktop_log.dart';
 import '../media/media_prefs.dart';
 import '../notify/notify.dart';
+import '../desktop/shell/update_panel.dart';
 import '../update/update_service.dart';
 import '../voice/voice_state.dart';
 import '../widgets/esc_pop.dart';
@@ -413,7 +415,11 @@ class SettingsScreen extends ConsumerStatefulWidget {
 }
 
 class _SettingsScreenState extends ConsumerState<SettingsScreen> {
-  static const _navigationWidth = 224.0;
+  double _navigationWidth(BuildContext context) {
+    final scale = MediaQuery.textScalerOf(context).scale(16) / 16;
+    return 224.0 + 140.0 * (scale - 1).clamp(0, 1);
+  }
+
   static const _minimumDetailWidth = 560.0;
   static const _maximumDetailWidth = 976.0;
   static const _dividerWidth = 1.0;
@@ -433,7 +439,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
   bool _wide(BuildContext context) =>
       MediaQuery.sizeOf(context).width >=
-      _navigationWidth + _dividerWidth + _minimumDetailWidth;
+      _navigationWidth(context) + _dividerWidth + _minimumDetailWidth;
 
   @override
   void didChangeDependencies() {
@@ -506,15 +512,17 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 ),
           body: Center(
             child: ConstrainedBox(
-              constraints: const BoxConstraints(
+              constraints: BoxConstraints(
                 maxWidth:
-                    _navigationWidth + _dividerWidth + _maximumDetailWidth,
+                    _navigationWidth(context) +
+                    _dividerWidth +
+                    _maximumDetailWidth,
               ),
               child: Row(
                 children: [
                   if (wide) ...[
                     SizedBox(
-                      width: _navigationWidth,
+                      width: _navigationWidth(context),
                       child: _navigation(context, selected: selected),
                     ),
                     const SizedBox(width: _dividerWidth),
@@ -524,18 +532,23 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     child:
                         _editor ??
                         (wide || compactDetail
-                            ? ListView(
-                                key: PageStorageKey(
-                                  'settings-body-${selected.name}',
+                            ? AtlasEnter(
+                                ms: 185,
+                                trigger: selected,
+                                offset: const Offset(7, 0),
+                                child: ListView(
+                                  key: PageStorageKey(
+                                    'settings-body-${selected.name}',
+                                  ),
+                                  primary: false,
+                                  padding: const EdgeInsets.fromLTRB(
+                                    20,
+                                    8,
+                                    20,
+                                    28,
+                                  ),
+                                  children: [_content(context, selected)],
                                 ),
-                                primary: false,
-                                padding: const EdgeInsets.fromLTRB(
-                                  20,
-                                  8,
-                                  20,
-                                  28,
-                                ),
-                                children: [_content(context, selected)],
                               )
                             : _navigation(context)),
                   ),
@@ -904,12 +917,21 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               title: Text('Версия ${snap.data ?? '…'}'),
               subtitle: channel.when(
                 data: (c) => Text(
-                  c == UpdateChannel.beta ? 'Канал: бета' : 'Канал: релиз',
+                  c == UpdateChannel.beta
+                      ? 'Канал обновлений — бета'
+                      : 'Канал обновлений — релиз',
                 ),
-                loading: () => const Text('Канал: …'),
-                error: (_, _) => const Text('Канал: релиз'),
+                loading: () => const Text('Загружаем настройки…'),
+                error: (_, _) => const Text('Канал недоступен'),
               ),
-              trailing: SegmentedButton<UpdateChannel>(
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: SegmentedButton<UpdateChannel>(
+                showSelectedIcon: false,
                 segments: const [
                   ButtonSegment(
                     value: UpdateChannel.release,
@@ -918,7 +940,17 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   ButtonSegment(value: UpdateChannel.beta, label: Text('Бета')),
                 ],
                 selected: {channel.value ?? UpdateChannel.release},
-                onSelectionChanged: (s) => center.setChannel(s.first),
+                onSelectionChanged:
+                    !channel.hasValue ||
+                        switch (upd.status) {
+                          UpdateStatus.downloading ||
+                          UpdateStatus.verifying ||
+                          UpdateStatus.installing ||
+                          UpdateStatus.checking => true,
+                          _ => false,
+                        }
+                    ? null
+                    : (s) => center.setChannel(s.first),
               ),
             ),
           ),
@@ -969,22 +1001,27 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         }
         return ListTile(
           leading: const Icon(Icons.download),
-          title: Text(
-            'Доступна ${info.version}${info.prerelease ? ' (бета)' : ''}',
-          ),
-          subtitle: Text(
-            '$size — скачивание закроет приложение и установит обновление',
-          ),
-          onTap: () => center.downloadAndInstall(),
+          title: Text(updateActionLabel(upd)),
+          subtitle: Text('$size · Список изменений и загрузка'),
+          onTap: () => showUpdatePanel(context),
         );
       case UpdateStatus.downloading:
+      case UpdateStatus.verifying:
+      case UpdateStatus.installing:
+      case UpdateStatus.ready:
+        final ready = upd.status == UpdateStatus.ready;
         return ListTile(
-          leading: const Icon(Icons.download),
-          title: const Text('Скачиваем обновление…'),
-          subtitle: Padding(
-            padding: const EdgeInsets.only(top: 8),
-            child: LinearProgressIndicator(value: upd.progress ?? 0),
+          leading: Icon(
+            ready ? Icons.verified_outlined : Icons.system_update_alt,
           ),
+          title: Text(updateActionLabel(upd)),
+          subtitle: ready
+              ? const Text('Подпись и целостность проверены')
+              : Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: LinearProgressIndicator(value: upd.progress),
+                ),
+          onTap: () => showUpdatePanel(context),
         );
       case UpdateStatus.error:
         return ListTile(

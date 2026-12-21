@@ -1,3 +1,5 @@
+import 'atlas_motion.dart';
+
 import 'dart:async';
 import 'dart:typed_data';
 
@@ -11,6 +13,8 @@ import '../chat/file_api.dart';
 import '../chat/home_state.dart';
 import '../chat/models.dart';
 import '../chat/widgets/attachment_save.dart';
+import '../chat/widgets/music_actions.dart';
+import '../media/player/global_player.dart' show isMusicAttachment;
 import '../chat/widgets/media_thumbnail.dart';
 import '../chat/widgets/media_viewer.dart';
 import '../chat/widgets/message_context.dart';
@@ -158,81 +162,88 @@ class _AttachmentIndexState extends ConsumerState<AttachmentIndexView> {
     );
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 12),
-      child: CustomScrollView(
-        slivers: [
-          SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.only(top: 16),
-              child: widget.header,
-            ),
-          ),
-          if (images.isNotEmpty) ...[
-            title(widget.scope is DmScope ? 'Фото' : 'Медиа'),
-            SliverGrid.builder(
-              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: 3,
-                crossAxisSpacing: 4,
-                mainAxisSpacing: 4,
-              ),
-              itemCount: images.length,
-              itemBuilder: (_, i) => _ImageTile(
-                key: ValueKey(images[i].attachmentId),
-                entry: images[i],
-                open: () => open(images[i]),
-              ),
-            ),
-          ],
-          if (videos.isNotEmpty) ...[
-            title('Видео'),
-            SliverList.builder(
-              itemCount: videos.length,
-              itemBuilder: (_, i) => AttachmentFileRow(
-                entry: videos[i],
-                onTap: () => open(videos[i]),
-              ),
-            ),
-          ],
-          if (files.isNotEmpty) ...[
-            title('Файлы'),
-            SliverList.builder(
-              itemCount: files.length,
-              itemBuilder: (_, i) {
-                final a = files[i];
-                final scope = widget.scope;
-                return AttachmentFileRow(
-                  entry: a,
-                  onTap: a.mediaKind == null
-                      ? null
-                      : () => showMessageContext(
-                          context,
-                          ref,
-                          messageId: a.messageId,
-                          dmId: scope is DmScope ? scope.thread.id : null,
-                          channelId: scope is ChannelScope
-                              ? scope.channel.id
-                              : null,
-                        ),
-                );
-              },
-            ),
-          ],
-          if (_hasMore || _failed)
+      child: AtlasEnter(
+        onMount: false,
+        ms: 160,
+        offset: const Offset(0, 5),
+        trigger: widget.scope.key,
+        child: CustomScrollView(
+          slivers: [
             SliverToBoxAdapter(
-              child: Center(
-                child: TextButton(
-                  onPressed: _loading ? null : _load,
-                  child: Text(
-                    _loading
-                        ? 'Загрузка…'
-                        : _failed
-                        ? 'Повторить загрузку'
-                        : 'Показать ещё',
+              child: Padding(
+                padding: const EdgeInsets.only(top: 16),
+                child: widget.header,
+              ),
+            ),
+            if (images.isNotEmpty) ...[
+              title(widget.scope is DmScope ? 'Фото' : 'Медиа'),
+              SliverGrid.builder(
+                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: 3,
+                  crossAxisSpacing: 4,
+                  mainAxisSpacing: 4,
+                ),
+                itemCount: images.length,
+                itemBuilder: (_, i) => _ImageTile(
+                  key: ValueKey(images[i].attachmentId),
+                  entry: images[i],
+                  open: () => open(images[i]),
+                ),
+              ),
+            ],
+            if (videos.isNotEmpty) ...[
+              title('Видео'),
+              SliverList.builder(
+                itemCount: videos.length,
+                itemBuilder: (_, i) => AttachmentFileRow(
+                  entry: videos[i],
+                  onTap: () => open(videos[i]),
+                ),
+              ),
+            ],
+            if (files.isNotEmpty) ...[
+              title('Файлы'),
+              SliverList.builder(
+                itemCount: files.length,
+                itemBuilder: (_, i) {
+                  final a = files[i];
+                  final scope = widget.scope;
+                  return AttachmentFileRow(
+                    entry: a,
+                    scope: scope,
+                    onTap: a.mediaKind == null
+                        ? null
+                        : () => showMessageContext(
+                            context,
+                            ref,
+                            messageId: a.messageId,
+                            dmId: scope is DmScope ? scope.thread.id : null,
+                            channelId: scope is ChannelScope
+                                ? scope.channel.id
+                                : null,
+                          ),
+                  );
+                },
+              ),
+            ],
+            if (_hasMore || _failed)
+              SliverToBoxAdapter(
+                child: Center(
+                  child: TextButton(
+                    onPressed: _loading ? null : _load,
+                    child: Text(
+                      _loading
+                          ? 'Загрузка…'
+                          : _failed
+                          ? 'Повторить загрузку'
+                          : 'Показать ещё',
+                    ),
                   ),
                 ),
               ),
-            ),
-          const SliverToBoxAdapter(child: SizedBox(height: 12)),
-        ],
+            const SliverToBoxAdapter(child: SizedBox(height: 12)),
+          ],
+        ),
       ),
     );
   }
@@ -266,26 +277,32 @@ class _ImageTile extends ConsumerWidget {
         color: colors.surfaceElevated,
         borderRadius: BorderRadius.circular(8),
         clipBehavior: Clip.antiAlias,
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            bytes == null
-                ? fallback
-                : Image.memory(
-                    bytes,
-                    fit: BoxFit.cover,
-                    cacheWidth: 192,
-                    errorBuilder: (_, _, _) => fallback,
-                  ),
-            Material(
-              color: Colors.transparent,
-              child: InkWell(
-                key: ValueKey('index.open.${entry.fileId}'),
-                onTap: open,
-                focusColor: colors.accent.withValues(alpha: .45),
+        child: AtlasInteraction(
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              bytes == null
+                  ? fallback
+                  : AtlasPart(
+                      scale: 1.055,
+                      ms: 200,
+                      child: Image.memory(
+                        bytes,
+                        fit: BoxFit.cover,
+                        cacheWidth: 192,
+                        errorBuilder: (_, _, _) => fallback,
+                      ),
+                    ),
+              Material(
+                color: Colors.transparent,
+                child: InkWell(
+                  key: ValueKey('index.open.${entry.fileId}'),
+                  onTap: open,
+                  focusColor: colors.accent.withValues(alpha: .45),
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -293,7 +310,13 @@ class _ImageTile extends ConsumerWidget {
 }
 
 class AttachmentFileRow extends StatelessWidget {
-  const AttachmentFileRow({super.key, required this.entry, this.onTap});
+  const AttachmentFileRow({
+    super.key,
+    required this.entry,
+    this.onTap,
+    this.scope,
+  });
+  final Scope? scope;
   final AttachmentIndexEntry entry;
   final VoidCallback? onTap;
 
@@ -306,7 +329,11 @@ class AttachmentFileRow extends StatelessWidget {
       constraints: const BoxConstraints(minHeight: 48),
       child: Row(
         children: [
-          if (video)
+          if (scope != null &&
+              a.mediaKind == null &&
+              isMusicAttachment(a.attachment))
+            MusicActions.index(parent: scope!, row: a)
+          else if (video)
             ClipRRect(
               borderRadius: BorderRadius.circular(8),
               child: SizedBox(

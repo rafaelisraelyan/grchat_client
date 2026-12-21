@@ -1,6 +1,8 @@
 part of 'welcome_canvas.dart';
 
 const _stageSize = Size(560, 420);
+// Authoring positions in the original illustration. The playback duration
+// is WelcomeCanvas.cycleDuration. All cues share the rescaled clock.
 const _period = 24.0;
 
 class _LivingWelcome extends StatelessWidget {
@@ -34,9 +36,49 @@ class _LivingWelcome extends StatelessWidget {
             ),
           ),
         ),
+        Positioned(
+          right: 26,
+          bottom: 21,
+          child: RepaintBoundary(
+            child: CustomPaint(
+              key: WelcomeCanvas.progressKey,
+              size: const Size(60, 8),
+              painter: _WelcomeProgress(clock, colors.accent),
+            ),
+          ),
+        ),
       ],
     );
   }
+}
+
+class _WelcomeProgress extends CustomPainter {
+  _WelcomeProgress(this.clock, this.color) : super(repaint: clock);
+
+  final Animation<double> clock;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint();
+    double x = 0;
+    for (int i = 0; i < WelcomeCanvas.scenes; i++) {
+      final w = WelcomeCanvas.markerWidth(clock.value, i);
+      paint.color = color.withValues(alpha: .35 + .65 * ((w - 8) / 24));
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          Rect.fromLTWH(x, 0, w, size.height),
+          const Radius.circular(4),
+        ),
+        paint,
+      );
+      x += w + 6;
+    }
+  }
+
+  @override
+  bool shouldRepaint(_WelcomeProgress oldDelegate) =>
+      clock != oldDelegate.clock || color != oldDelegate.color;
 }
 
 class _Cue {
@@ -626,6 +668,8 @@ class _Activity extends CustomPainter {
       ..strokeWidth = 2
       ..strokeCap = StrokeCap.round;
     final count = dots ? 3 : 26;
+    final elapsedMs = clock.value * WelcomeCanvas.cycleDuration.inMilliseconds;
+    final envelope = .75 - .25 * math.cos(math.pi * elapsedMs / 1260);
     for (var index = 0; index < count; index++) {
       final unit = index / (count - 1);
       final x = 1.5 + (size.width - 3) * unit;
@@ -639,7 +683,8 @@ class _Activity extends CustomPainter {
             math.sin(unit * math.pi) *
                 size.height *
                 (.48 + .30 * math.sin(index * 2.6).abs()) *
-                (.83 + .17 * wave);
+                (.83 + .17 * wave) *
+                envelope;
         canvas.drawLine(
           Offset(x, (size.height - amplitude) / 2),
           Offset(x, (size.height + amplitude) / 2),

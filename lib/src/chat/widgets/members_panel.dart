@@ -2,17 +2,18 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../widgets/action_hints.dart';
 import '../../app/providers.dart';
 import '../../app/theme.dart';
 import '../../search/search_address.dart';
-import '../../widgets/esc_pop.dart';
+import '../../widgets/action_hints.dart';
+import '../../widgets/atlas_motion.dart';
 import '../../widgets/avatar.dart';
+import '../../widgets/esc_pop.dart';
+import '../../widgets/toast.dart';
 import '../chat_repository.dart';
 import '../home_state.dart';
-import 'community_roster_view.dart';
-import '../../widgets/toast.dart';
 import '../models.dart';
+import 'community_roster_view.dart';
 
 int _rank(String role) => switch (role) {
   'owner' => 4,
@@ -115,6 +116,7 @@ class _MemberRowState extends ConsumerState<_MemberRow> {
         ? (_roleOf(data.members, myId) ?? scope.community?.role ?? '')
         : '';
     final menu = PopupMenuButton<_ModAction>(
+      popUpAnimationStyle: AtlasMotion.menu(context),
       icon: const Icon(Icons.more_horiz, size: 18),
       tooltip: 'Действия',
       onSelected: (action) => _run(context, ref, repo, communityId, m, action),

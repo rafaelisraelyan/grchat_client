@@ -7,6 +7,7 @@ param(
   [switch]$Regenerate,
   [switch]$CheckLibraries,
   [switch]$HandshakeProbe,
+  [switch]$CancellableTls,
   [switch]$HistoryProbe,
   [switch]$ReconnectProbe,
   [switch]$Bench
@@ -89,6 +90,21 @@ try {
         'native_core/test/handshake_probe_test.dart')
     }
   }
+  if ($CancellableTls) {
+    # Keep the ordinary tests above and run the Windows prototype in fresh
+    # processes. Do not select the prototype for the Rust handshake control.
+    Invoke-VerifiedTool flutter.bat @(
+      'test','--no-pub','-r','expanded',
+      '--dart-define=GRCHAT_EXPERIMENTAL_TLS_CANCEL=true',
+      'test/cancellable_tls_test.dart','test/connection_test.dart',
+      'test/connection_ordered_test.dart','test/request_budget_test.dart',
+      'test/native_core')
+    Invoke-VerifiedTool flutter.bat @(
+      'test','--no-pub','-r','expanded',
+      '--dart-define=GRCHAT_EXPERIMENTAL_TLS_CANCEL=true',
+      '--dart-define=GRCHAT_REQUIRE_SIGNED=true',
+      'native_core/test/handshake_probe_test.dart')
+  }
   if ($Fixture) {
     $f = Get-Content -Raw -LiteralPath $Fixture | ConvertFrom-Json
     $base = Split-Path -Parent $Fixture
@@ -100,7 +116,7 @@ try {
         (Test-Path -LiteralPath (Join-Path $base 'stopped.txt'))) {
       throw 'Invalid or inactive local fixture'
     }
-    Invoke-VerifiedTool flutter.bat @(
+    $liveArgs = @(
       'test','--no-pub','-r','expanded',
       '--dart-define=GRCHAT_NATIVE_CORE=true','--dart-define=GRCHAT_REQUIRE_SIGNED=true',
       "--dart-define=GRCHAT_HISTORY_PROBE=$($HistoryProbe.IsPresent.ToString().ToLowerInvariant())",
@@ -110,7 +126,13 @@ try {
       "--dart-define=GRCHAT_DEV_CA=$($f.ca)",
       "--dart-define=GRCHAT_STAGE2B_PORT=$($f.serverPort)",
       "--dart-define=GRCHAT_STAGE2B_MAIL_FIXTURE=$($f.mail)",
-      "--dart-define=GRCHAT_FIXTURE_SHA=$($f.serverSha)",
-      'test/native_core','native_core/test/java_fixture_test.dart')
+      "--dart-define=GRCHAT_FIXTURE_SHA=$($f.serverSha)")
+    Invoke-VerifiedTool flutter.bat ($liveArgs + @(
+      'test/native_core','native_core/test/java_fixture_test.dart'))
+    if ($CancellableTls) {
+      Invoke-VerifiedTool flutter.bat ($liveArgs + @(
+        '--dart-define=GRCHAT_EXPERIMENTAL_TLS_CANCEL=true',
+        'native_core/test/java_fixture_test.dart'))
+    }
   }
 } finally { Pop-Location }

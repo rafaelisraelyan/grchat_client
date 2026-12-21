@@ -1,12 +1,12 @@
-import '../../widgets/scroll_fade.dart';
-import '../../settings/settings_screen.dart';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/providers.dart';
 import '../../app/theme.dart';
+import '../../settings/settings_screen.dart';
+import '../../widgets/atlas_motion.dart';
 import '../../widgets/avatar.dart';
+import '../../widgets/scroll_fade.dart';
 import '../home_state.dart';
 import '../workspace_folders.dart';
 
@@ -116,6 +116,7 @@ class FolderManager extends ConsumerWidget {
               subtitle: Text('Мест: ${folder.entries.length}'),
               onTap: current ? () => onEdit(folder) : null,
               trailing: PopupMenuButton<String>(
+                popUpAnimationStyle: AtlasMotion.menu(context),
                 tooltip: 'Действия папки ${folder.name}',
                 enabled: current,
                 onSelected: (action) {

@@ -1,3 +1,5 @@
+import '../../widgets/atlas_motion.dart';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -120,7 +122,7 @@ class CommunityRail extends ConsumerWidget {
         child: LayoutBuilder(
           key: const ValueKey('atlas.navigation.horizontal'),
           builder: (context, box) {
-            // Reserve enough room for the badge lane and the longest Russian
+            // Reserve enough room for the corner badge and the longest Russian
             // label. Keep creation visible even at large text settings.
             final minCell = 2 + scaler.scale(11) * 4.6;
             final single = box.maxWidth >= minCell * actions.length;
@@ -155,15 +157,22 @@ class CommunityRail extends ConsumerWidget {
             SizedBox(
               height: 64,
               child: Center(
-                child: IconButton.filled(
-                  tooltip: 'Ваше пространство',
-                  style: IconButton.styleFrom(
-                    fixedSize: const Size.square(42),
-                    backgroundColor: colors.accent,
-                    foregroundColor: colors.onAccent,
+                child: AtlasInteraction(
+                  child: IconButton.filled(
+                    tooltip: 'Ваше пространство',
+                    style: IconButton.styleFrom(
+                      fixedSize: const Size.square(42),
+                      backgroundColor: colors.accent,
+                      foregroundColor: colors.onAccent,
+                    ),
+                    onPressed: onHome,
+                    icon: const AtlasPart(
+                      scale: 1.055,
+                      press: .89,
+                      ms: 190,
+                      child: Icon(Icons.graphic_eq_rounded, size: 23),
+                    ),
                   ),
-                  onPressed: onHome,
-                  icon: const Icon(Icons.graphic_eq_rounded, size: 23),
                 ),
               ),
             ),
@@ -176,9 +185,11 @@ class CommunityRail extends ConsumerWidget {
                     const Divider(height: 10, indent: 12, endIndent: 12),
                   ];
                   final list = ListView(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 6,
-                      vertical: 8,
+                    padding: EdgeInsets.fromLTRB(
+                      6,
+                      pin && folders.items.isNotEmpty ? 0 : 8,
+                      6,
+                      8,
                     ),
                     children: [
                       if (!pin) ...fixed,
@@ -234,18 +245,26 @@ class CommunityRail extends ConsumerWidget {
                               AnimatedPositioned(
                                 duration: reduce
                                     ? Duration.zero
-                                    : const Duration(milliseconds: 180),
-                                curve: const Cubic(0, 0, .58, 1),
+                                    : const Duration(milliseconds: 230),
+                                curve: AtlasMotion.out,
                                 left: -6,
                                 top:
                                     folders.system.index * step +
                                     (step - 33) / 2,
-                                child: Container(
-                                  width: 3,
-                                  height: 28,
-                                  decoration: BoxDecoration(
-                                    color: colors.accent,
-                                    borderRadius: BorderRadius.circular(4),
+                                child: AtlasEnter(
+                                  key: const ValueKey('atlas.marker'),
+                                  trigger: folders.system,
+                                  onMount: false,
+                                  ms: 230,
+                                  alpha: 1,
+                                  scaleY: .74,
+                                  child: Container(
+                                    width: 3,
+                                    height: 28,
+                                    decoration: BoxDecoration(
+                                      color: colors.accent,
+                                      borderRadius: BorderRadius.circular(4),
+                                    ),
                                   ),
                                 ),
                               ),
@@ -259,18 +278,25 @@ class CommunityRail extends ConsumerWidget {
               ),
             ),
             Padding(
-              padding: const EdgeInsets.only(bottom: 16),
-              child: IconButton.filled(
-                style: IconButton.styleFrom(
-                  backgroundColor: colors.accent,
-                  foregroundColor: colors.onAccent,
-                  fixedSize: const Size.square(48),
-                  iconSize: 28,
-                ),
-                tooltip: 'Начать общение',
-                onPressed: onAddServer,
-                icon: const Icon(Icons.add_rounded),
-              ).labelOnly,
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: AtlasInteraction(
+                child: IconButton.filled(
+                  style: IconButton.styleFrom(
+                    backgroundColor: colors.accent,
+                    foregroundColor: colors.onAccent,
+                    fixedSize: const Size.square(48),
+                    iconSize: 28,
+                  ),
+                  tooltip: 'Начать общение',
+                  onPressed: onAddServer,
+                  icon: const AtlasPart(
+                    scale: 1.08,
+                    angle: -9,
+                    press: .89,
+                    child: Icon(Icons.add_rounded),
+                  ),
+                ).labelOnly,
+              ),
             ),
           ],
         ),

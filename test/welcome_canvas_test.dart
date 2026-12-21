@@ -26,6 +26,24 @@ Widget _host({bool reduceMotion = false, double scale = 1, bool auth = false}) {
 }
 
 void main() {
+  test('Web 34 progress uses three 7200 ms scenes with a 250 ms crossfade', () {
+    expect(WelcomeCanvas.cycleDuration.inMilliseconds, 21600);
+    List<double> at(int ms) => [
+      for (int i = 0; i < 3; i++)
+        WelcomeCanvas.markerWidth((.205 + ms / 21600) % 1, i),
+    ];
+    expect(at(0), [32, 8, 8]);
+    expect(at(6950), [32, 8, 8]);
+    expect(at(7075)[0], inExclusiveRange(8, 32));
+    expect(at(7075)[1], inExclusiveRange(8, 32));
+    expect(at(7200), [8, 32, 8]);
+    expect(at(14400), [8, 8, 32]);
+    expect(at(21600), [32, 8, 8]);
+    for (int ms = 0; ms <= 21600; ms += 25) {
+      expect(at(ms).reduce((a, b) => a + b), closeTo(48, .01));
+    }
+  });
+
   testWidgets(
     'a focused desktop window starts even before Flutter sends lifecycle',
     (tester) async {
@@ -74,6 +92,8 @@ void main() {
       WelcomeCanvas.callKey,
       WelcomeCanvas.roomKey,
     ];
+    final progress = find.byKey(WelcomeCanvas.progressKey);
+    expect(tester.getSize(progress), const Size(60, 8));
     final seen = <Key>{};
     var maximum = 0;
     for (var index = 0; index < 242; index++) {

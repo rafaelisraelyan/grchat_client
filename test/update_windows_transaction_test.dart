@@ -134,6 +134,7 @@ Compress-Archive -Path (Join-Path $new '*') -DestinationPath (Join-Path $Root 's
         String version = '2.0.0-beta.2+2',
         String installed = '2.0.0-beta.1+1',
         String? installPath,
+        int ownerPid = 2147483647,
       }) async {
         final script = File(path('$id\\apply.ps1'));
         final zip = File(path('$id\\update.zip'));
@@ -149,7 +150,7 @@ Compress-Archive -Path (Join-Path $new '*') -DestinationPath (Join-Path $Root 's
         expect(digest, isNotNull, reason: id);
         final directory = installPath ?? path(install);
         final body = UpdateCenter.buildApplyScript(
-          pid: 2147483647,
+          pid: ownerPid,
           zipPath: zip.path,
           dir: directory,
           exe: '$directory\\$exe',
@@ -162,13 +163,29 @@ Compress-Archive -Path (Join-Path $new '*') -DestinationPath (Join-Path $Root 's
         return script.path;
       }
 
+      File permit(String script) =>
+          File.fromUri(File(script).parent.uri.resolve('activation.ok'));
+      Future<ProcessResult> authorize(String script) async {
+        final marker = permit(script);
+        await marker.create(exclusive: true);
+        final result = await powerShell(script, []);
+        expect(
+          await marker.exists(),
+          isFalse,
+          reason: 'approval must be single-use',
+        );
+        return result;
+      }
+
       final previous = File(path('$install\\old.marker'));
       Future<String> runCheck(
         String script,
         List<String> options,
         int code,
       ) async {
-        final result = await powerShell(script, options);
+        final result = options.isEmpty
+            ? await authorize(script)
+            : await powerShell(script, options);
         final log = File.fromUri(File(script).parent.uri.resolve('apply.log'));
         final contents = await log.exists() ? await log.readAsString() : '';
         expect(
@@ -196,7 +213,11 @@ Compress-Archive -Path (Join-Path $new '*') -DestinationPath (Join-Path $Root 's
       await runCheck(mismatch, ['-StageOnly'], 1);
       expect(previous.existsSync(), isTrue);
 
-      final cancel = await updater('cancel', installPath: aliasedInstall);
+      final cancel = await updater(
+        'cancel',
+        installPath: aliasedInstall,
+        ownerPid: pid,
+      );
       // Simulate a full destination volume without filling a developer's disk.
       // Keep all production checks intact, including the archive digest.
       final limited = File(path('cancel\\limited.ps1'));
@@ -243,7 +264,28 @@ Compress-Archive -Path (Join-Path $new '*') -DestinationPath (Join-Path $Root 's
         digests.map((file) => (file as Map<String, dynamic>)['path']),
         contains(r'data\app.so'),
       );
+      // The launcher is already running when a call prevents the final
+      // approval. Cancellation must still acquire the lock and remove stage.
+      final waiting = powerShell(cancel, []);
+      final cancelLog = File(path('cancel\\apply.log'));
+      final approvalDeadline = DateTime.now().add(const Duration(seconds: 10));
+      while (!(await cancelLog.readAsString()).contains(
+            'WAITING for application approval',
+          ) &&
+          DateTime.now().isBefore(approvalDeadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 80));
+      }
+      expect(
+        await cancelLog.readAsString(),
+        contains('WAITING for application approval'),
+      );
       final cancellation = await runCheck(cancel, ['-DiscardStage'], 0);
+      expect((await waiting).exitCode, 3);
+      expect(
+        await cancelLog.readAsString(),
+        contains('did not authorize activation'),
+      );
+      expect(await permit(cancel).exists(), isFalse);
       expect(
         Directory(path('$install.grchat-stage-cancel')).existsSync(),
         isFalse,
@@ -253,9 +295,17 @@ Compress-Archive -Path (Join-Path $new '*') -DestinationPath (Join-Path $Root 's
 
       final tampered = await updater('tampered');
       await runCheck(tampered, ['-StageOnly'], 0);
+      // The simulated parent has already exited, but never gave permission.
+      expect((await powerShell(tampered, [])).exitCode, 3);
+      expect(previous.existsSync(), isTrue);
+      expect(File(path('tampered\\update.zip')).existsSync(), isTrue);
+      expect(
+        Directory(path('$install.grchat-backup-tampered')).existsSync(),
+        isFalse,
+      );
       await File(path('$install.grchat-stage-tampered\\data\\app.so'))
           .writeAsString('changed');
-      expect((await powerShell(tampered, [])).exitCode, 1);
+      expect((await authorize(tampered)).exitCode, 1);
       expect(previous.existsSync(), isTrue);
 
       final interrupted = await updater('interrupted');
@@ -288,7 +338,7 @@ Compress-Archive -Path (Join-Path $new '*') -DestinationPath (Join-Path $Root 's
       final blockedBackup = await Directory(
         path('$install.grchat-backup-valid'),
       ).create();
-      final blocked = await powerShell(valid, []);
+      final blocked = await authorize(valid);
       expect(
         blocked.exitCode,
         1,
@@ -300,8 +350,11 @@ Compress-Archive -Path (Join-Path $new '*') -DestinationPath (Join-Path $Root 's
         isTrue,
       );
       await blockedBackup.delete();
+      // Even a failed authorized attempt must not be replayable by the launcher.
+      expect((await powerShell(valid, [])).exitCode, 3);
+      expect(previous.existsSync(), isTrue);
 
-      final launched = await powerShell(valid, []);
+      final launched = await authorize(valid);
       expect(launched.exitCode, 1);
       expect(previous.existsSync(), isTrue);
       expect(

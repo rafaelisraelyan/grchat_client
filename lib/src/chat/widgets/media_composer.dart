@@ -1,3 +1,6 @@
+import 'message_motion.dart';
+import '../../widgets/atlas_motion.dart';
+
 import 'dart:async';
 import 'dart:math' as math;
 
@@ -584,26 +587,32 @@ class _MediaEditorPanelState extends ConsumerState<_MediaEditorPanel> {
         return KeyEventResult.handled;
       },
       child: draft != null
-          ? _DraftReview(
-              key: ObjectKey(draft),
-              id: _previewId,
-              draft: draft,
-              busy: busy,
-              sending: _upload != null,
-              progress: _progress,
-              error:
-                  error ??
-                  (_upload == null && _draftSends[draft]?.transmission != null
-                      ? 'Запись готова к повторной отправке'
-                      : null),
-              rangeLocked: _draftSends[draft]?.transmission != null,
-              onCancelUpload: _upload?.cancel,
-              onDiscard: () => _discard(controller),
-              onRecordAgain: () => _recordAgain(draft.kind),
-              onRestorePrevious: take.canRestorePrevious
-                  ? () => _exit(() => controller.restorePrevious(draft))
-                  : null,
-              onSend: (range) => _send(draft, range),
+          ? AtlasEnter(
+              trigger: ObjectKey(draft),
+              ms: 175,
+              alpha: 0,
+              offset: const Offset(0, 8),
+              child: _DraftReview(
+                key: ObjectKey(draft),
+                id: _previewId,
+                draft: draft,
+                busy: busy,
+                sending: _upload != null,
+                progress: _progress,
+                error:
+                    error ??
+                    (_upload == null && _draftSends[draft]?.transmission != null
+                        ? 'Запись готова к повторной отправке'
+                        : null),
+                rangeLocked: _draftSends[draft]?.transmission != null,
+                onCancelUpload: _upload?.cancel,
+                onDiscard: () => _discard(controller),
+                onRecordAgain: () => _recordAgain(draft.kind),
+                onRestorePrevious: take.canRestorePrevious
+                    ? () => _exit(() => controller.restorePrevious(draft))
+                    : null,
+                onSend: (range) => _send(draft, range),
+              ),
             )
           : LayoutBuilder(
               builder: (context, constraints) => Column(
@@ -706,14 +715,10 @@ class _RecordingStatus extends StatelessWidget {
     final colors = GrchatColors.of(context);
     return Row(
       children: [
-        SizedBox.square(
-          dimension: 7,
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              color: paused ? colors.textMuted : colors.danger,
-              shape: BoxShape.circle,
-            ),
-          ),
+        _RecordingLight(
+          elapsed: take.elapsed,
+          running: take.phase == MediaCapturePhase.recording,
+          paused: paused,
         ),
         const SizedBox(width: 8),
         Text(
@@ -747,6 +752,52 @@ class _RecordingStatus extends StatelessWidget {
             ),
           ),
       ],
+    );
+  }
+}
+
+/// The halo follows elapsed recording time. A paused or hidden recorder
+/// doesn't keep a decorative ticker running.
+class _RecordingLight extends StatelessWidget {
+  const _RecordingLight({
+    required this.elapsed,
+    required this.running,
+    required this.paused,
+  });
+  final Duration elapsed;
+  final bool running, paused;
+  @override
+  Widget build(BuildContext context) {
+    final colors = GrchatColors.of(context);
+    final stationary = !running || AtlasMotion.disabled(context);
+    final color = paused ? colors.textMuted : colors.danger;
+    return SizedBox.square(
+      dimension: 7,
+      child: TweenAnimationBuilder<double>(
+        duration: Duration(milliseconds: stationary ? 0 : 100),
+        tween: Tween(end: elapsed.inMilliseconds.toDouble()),
+        builder: (context, ms, child) {
+          final p = stationary
+              ? 0.0
+              : AtlasMotion.easeInOut.transform(
+                  1 - ((ms % 1600) / 800 - 1).abs(),
+                );
+          return DecoratedBox(
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: color,
+              boxShadow: p == 0
+                  ? null
+                  : [
+                      BoxShadow(
+                        color: color.withValues(alpha: .28 * p),
+                        spreadRadius: p * 5,
+                      ),
+                    ],
+            ),
+          );
+        },
+      ),
     );
   }
 }
@@ -1293,11 +1344,19 @@ class _ComposerIcon extends StatelessWidget {
       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
       padding: EdgeInsets.zero,
     );
-    final glyph = AnimatedSwitcher(
-      duration: MediaQuery.disableAnimationsOf(context)
-          ? Duration.zero
-          : const Duration(milliseconds: 140),
-      child: Icon(icon, key: ValueKey(icon)),
+    final mic = icon == Icons.mic_none;
+    final glyph = AtlasPart(
+      ms: 160,
+      press: .89,
+      scale: 1.04,
+      child: AtlasEnter(
+        alpha: 0,
+        scale: .56,
+        angle: mic ? 32 : -32,
+        ms: 165,
+        trigger: icon,
+        child: Icon(icon, key: ValueKey(icon)),
+      ),
     );
     final button = primary
         ? IconButton.filled(
@@ -1314,7 +1373,10 @@ class _ComposerIcon extends StatelessWidget {
             style: style,
             onPressed: onPressed,
           );
-    return important ? button.shortHint : button.labelOnly;
+    final control = AtlasInteraction(
+      child: important ? button.shortHint : button.labelOnly,
+    );
+    return mic ? SendMotionSlot(microphone: true, child: control) : control;
   }
 }
 

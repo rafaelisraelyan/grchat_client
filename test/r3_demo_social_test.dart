@@ -138,14 +138,35 @@ void main() {
         expect(invites, hasLength(2));
         expect((await discovery.search('стоянка')).items, isEmpty);
         expect((await discovery.search('пристани')).items, isEmpty);
+        final pushes = <String>[];
+        final listener = connection.pushes.listen((event) {
+          final type = event['type'] as String;
+          if (type.startsWith('social_')) pushes.add(type);
+        });
+        addTearDown(listener.cancel);
         for (final invite in invites) {
           expect(invite.expires, isNotNull);
           expect(await discovery.decide(invite.id, 'accept'), 'accepted');
+          await Future<void>.delayed(Duration.zero);
+          expect(pushes, ['social_changed', 'social_membership_changed']);
+          pushes.clear();
+          // Same idempotent result as SocialNotificationsTest on PostgreSQL.
+          expect(await discovery.decide(invite.id, 'accept'), 'accepted');
           await expectLater(
-            discovery.decide(invite.id, 'accept'),
+            discovery.decide(invite.id, 'decline'),
             failure('CONFLICT'),
           );
+          await Future<void>.delayed(Duration.zero);
+          expect(pushes, isEmpty);
         }
+        expect(
+          (await chat.myCommunities()).where((e) => e.id == 'base'),
+          hasLength(1),
+        );
+        expect(
+          (await chat.dmList()).where((e) => e.id == 'route-party'),
+          hasLength(1),
+        );
         final server = (await chat.myCommunities()).singleWhere(
           (s) => s.name == 'Базовый лагерь',
         );

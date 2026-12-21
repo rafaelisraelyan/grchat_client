@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../app/file_activity.dart';
 import '../auth/auth_repository.dart';
 import '../native_core/generated/api.dart' show NativeTransfer, TransportFault;
 import '../native_core/native_connection.dart';
@@ -73,7 +74,7 @@ class FileApi {
     required String mime,
     String text = '',
     void Function(double progress)? onProgress,
-  }) async {
+  }) => windowFiles.track(FileDirection.upload, (onProgress) async {
     final scope = channelId != null
         ? {'channel_id': channelId}
         : {'dm_id': dmId};
@@ -104,7 +105,7 @@ class FileApi {
           },
         );
         _throwIfError(r);
-        onProgress?.call((i + 1) / total);
+        onProgress((i + 1) / total);
       }
       final done = await _conn.request(
         'file_commit',
@@ -120,7 +121,7 @@ class FileApi {
       } catch (_) {}
       rethrow;
     }
-  }
+  }, onProgress: onProgress);
 
   /// Requires the same [uploadId] on retry. The server may already have the
   /// complete message or an acknowledged prefix of this exact file.
@@ -133,7 +134,7 @@ class FileApi {
     String text = '',
     void Function(double progress)? onProgress,
     MediaTransferCancellation? cancellation,
-  }) async {
+  }) => windowFiles.track(FileDirection.upload, (onProgress) async {
     if ((channelId == null) == (dmId == null)) {
       throw ArgumentError('Provide exactly one destination');
     }
@@ -168,7 +169,7 @@ class FileApi {
       throw GrchatException('MEDIA_NOT_SUPPORTED');
     }
     if (offer['committed'] == true) {
-      onProgress?.call(1);
+      onProgress(1);
       return;
     }
     try {
@@ -186,7 +187,7 @@ class FileApi {
       }
 
       if (_conn case final NativeGrchatConnection native) {
-        onProgress?.call(receivedBytes / size);
+        onProgress(receivedBytes / size);
         await _nativeBlocks(
           generation: generation,
           size: size,
@@ -212,7 +213,7 @@ class FileApi {
           await input.setPosition(receivedBytes);
           var sent = receivedBytes;
           var index = sent ~/ chunkSize;
-          onProgress?.call(sent / size);
+          onProgress(sent / size);
           while (sent < size) {
             cancellation?._check();
             final expected = (size - sent).clamp(0, chunkSize);
@@ -233,7 +234,7 @@ class FileApi {
             _throwIfError(ack);
             sent += chunk.length;
             index++;
-            onProgress?.call(sent / size);
+            onProgress(sent / size);
           }
         } finally {
           await input.close();
@@ -261,7 +262,7 @@ class FileApi {
       }
       rethrow;
     }
-  }
+  }, onProgress: onProgress);
 
   Future<void> _abortUpload(String fileId) async {
     try {
@@ -313,7 +314,7 @@ class FileApi {
 
   Future<Uint8List> download(String fileId) => _transfers?.call() == true
       ? receiveAddressed(fileId, MediaTransferCancellation())
-      : _withDownload(fileId, () => _receiveFile(fileId));
+      : _withDownload(fileId, (_) => _receiveFile(fileId));
 
   Future<Uint8List> _receiveFile(String fileId) async {
     final chunks = <int, List<int>>{};
@@ -356,7 +357,7 @@ class FileApi {
     MediaMessageMetadata media,
     File target, {
     MediaTransferCancellation? cancellation,
-  }) => _withDownload(attachment.fileId, () {
+  }) => _withDownload(attachment.fileId, (_) {
     cancellation?._check();
     return _receiveMedia(attachment, media, target, cancellation);
   });
@@ -364,8 +365,9 @@ class FileApi {
   // Legacy file_data and file_end carry a file ID but no request ID.
   Future<T> _withDownload<T>(
     String fileId,
-    Future<T> Function() receive,
-  ) async {
+    Future<T> Function(void Function(double)) receive, {
+    void Function(double)? onProgress,
+  }) => windowFiles.track(FileDirection.download, (progress) async {
     while (true) {
       final previous = _downloads[fileId];
       if (previous == null) break;
@@ -374,12 +376,12 @@ class FileApi {
     final finished = Completer<void>();
     _downloads[fileId] = finished.future;
     try {
-      return await receive();
+      return await receive(progress);
     } finally {
       _downloads.remove(fileId);
       finished.complete();
     }
-  }
+  }, onProgress: onProgress);
 
   Future<void> _receiveMedia(
     Attachment attachment,

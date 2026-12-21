@@ -11,7 +11,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:video_player/video_player.dart';
 
-import '../../widgets/action_hints.dart';
 import '../../app/providers.dart';
 import '../../app/theme.dart';
 import '../../desktop/document_preview.dart';
@@ -19,12 +18,14 @@ import '../../media/media_playback.dart';
 import '../../media/video_thumbnail.dart';
 import '../../media/video_thumbnail_capture.dart';
 import '../../transport/grchat_connection.dart';
+import '../../widgets/action_hints.dart';
+import '../../widgets/atlas_motion.dart';
 import '../../widgets/esc_pop.dart';
 import '../../widgets/toast.dart';
-import '../home_state.dart';
-import '../models.dart';
 import '../chat_repository.dart';
 import '../file_api.dart';
+import '../home_state.dart';
+import '../models.dart';
 import 'media_composer.dart';
 import 'media_composer_timeline.dart' show formatMediaTime;
 
@@ -609,6 +610,7 @@ class _BroadcastComposerState extends ConsumerState<BroadcastComposer> {
                           ),
                         if (showMenu)
                           PopupMenuButton<_PublicationAction>(
+                            popUpAnimationStyle: AtlasMotion.menu(context),
                             enabled: !draft.busy,
                             tooltip: 'Действия публикации',
                             icon: Icon(
@@ -748,21 +750,33 @@ class _BroadcastComposerState extends ConsumerState<BroadcastComposer> {
               if (draft.attachment case final attachment?)
                 LayoutBuilder(
                   builder: (context, bounds) {
-                    final preview = _AttachmentPreview(
-                      file: attachment,
-                      compact: true,
+                    final preview = AtlasEnter(
+                      ms: 180,
+                      alpha: 0,
+                      offset: const Offset(0, 4),
+                      child: _AttachmentPreview(
+                        file: attachment,
+                        compact: true,
+                      ),
                     );
                     final controls = <Widget>[
                       if (canPosition)
                         PopupMenuButton<String>(
+                          popUpAnimationStyle: AtlasMotion.menu(context),
                           tooltip: 'Расположение подписи',
                           enabled: !draft.busy,
                           initialValue: attachment.captionSide?.name ?? 'auto',
-                          icon: Icon(switch (attachment.captionSide) {
-                            CaptionSide.above => Icons.vertical_align_top,
-                            CaptionSide.below => Icons.vertical_align_bottom,
-                            null => Icons.format_align_left,
-                          }, size: 20),
+                          icon: AtlasEnter(
+                            trigger: attachment.captionSide,
+                            ms: 160,
+                            scale: .75,
+                            alpha: .2,
+                            child: Icon(switch (attachment.captionSide) {
+                              CaptionSide.above => Icons.vertical_align_top,
+                              CaptionSide.below => Icons.vertical_align_bottom,
+                              null => Icons.format_align_left,
+                            }, size: 20),
+                          ),
                           onSelected: (choice) {
                             if (identical(draft.attachment, attachment) &&
                                 !draft.busy) {
@@ -790,6 +804,7 @@ class _BroadcastComposerState extends ConsumerState<BroadcastComposer> {
                         ),
                       if (attachment.others.isNotEmpty)
                         PopupMenuButton<ReviewedPublicationFile>(
+                          popUpAnimationStyle: AtlasMotion.menu(context),
                           tooltip: 'Убрать отдельное вложение',
                           enabled: !draft.busy,
                           onSelected: (remove) {

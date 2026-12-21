@@ -337,6 +337,26 @@ void main() {
       expect(s, contains('apply.log'));
     });
 
+    test(
+      'launcher consumes final approval before staging can be activated',
+      () {
+        final s = script();
+        expect(s, contains(r'[ordered]@{'));
+        final wait = s.indexOf('WAITING for application approval');
+        final cancel = s.indexOf('did not authorize activation');
+        final lock = s.indexOf(r'$exclusive = [IO.File]::Open', wait);
+        final approval = s.indexOf(
+          r'Remove-Item -LiteralPath $activation -ErrorAction Stop',
+        );
+        final swap = s.indexOf(r'[IO.Directory]::Move($install, $backup)');
+        expect(wait, greaterThan(0));
+        expect(cancel, greaterThan(wait));
+        expect(lock, greaterThan(cancel));
+        expect(approval, greaterThan(lock));
+        expect(swap, greaterThan(approval));
+      },
+    );
+
     test('balanced braces', () {
       final s = script();
       int depth = 0;

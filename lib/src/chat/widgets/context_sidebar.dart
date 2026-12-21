@@ -1,32 +1,33 @@
-import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../widgets/action_hints.dart';
 import '../../app/providers.dart';
-import '../../secure/secure_navigation.dart';
 import '../../app/theme.dart';
 import '../../call/call_session.dart' show leaveVoice;
+import '../../secure/secure_navigation.dart';
 import '../../settings/settings_screen.dart';
-
 import '../../voice/voice_state.dart';
+import '../../widgets/action_hints.dart';
+import '../../widgets/atlas_motion.dart';
 import '../../widgets/avatar.dart';
-import '../home_state.dart';
-import '../workspace_folders.dart';
-import 'workspace_folder_dialog.dart';
-import 'sidebar_avatar.dart';
-import 'server_panel_style.dart';
 import '../../widgets/toast.dart';
-import '../models.dart';
 import '../community_channel_access.dart';
-import 'community_channel_access_dialog.dart';
+import '../home_state.dart';
+import '../models.dart';
+import '../workspace_folders.dart';
+import 'atlas_unread_badge.dart';
 import 'community_avatar.dart';
+import 'community_channel_access_dialog.dart';
 import 'community_channel_layout.dart';
 import 'community_settings_dialog.dart';
 import 'community_voice_access_dialog.dart';
 import 'dialogs.dart';
-import 'saved_messages.dart';
 import 'members_panel.dart';
+import 'saved_messages.dart';
+import 'server_panel_style.dart';
+import 'sidebar_avatar.dart';
+import 'workspace_folder_dialog.dart';
 
 /// Middle column: community channels or DM list, depending on rail context.
 class ContextSidebar extends ConsumerWidget {
@@ -73,7 +74,16 @@ class ContextSidebar extends ConsumerWidget {
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Expanded(child: content),
+              Expanded(
+                child: ClipRect(
+                  child: AtlasEnter(
+                    trigger: (folders.scopeId, data.activeCommunityId),
+                    onMount: false,
+                    offset: rooms ? const Offset(12, 0) : const Offset(0, 6),
+                    child: content,
+                  ),
+                ),
+              ),
               if (navigation != null && !mobile && !short) navigation!,
               if (!short || navigation == null)
                 UserPanel(
@@ -460,6 +470,7 @@ class _VoiceTileState extends ConsumerState<VoiceTile> {
                           child: SizedBox(
                             height: 32,
                             child: PopupMenuButton<_VoiceRoomAction>(
+                              popUpAnimationStyle: AtlasMotion.menu(context),
                               tooltip: 'Настройки голосового канала',
                               icon: const Icon(Icons.tune, size: 16),
                               padding: EdgeInsets.zero,
@@ -839,6 +850,7 @@ class DmRow extends StatelessWidget {
       ),
     );
     final action = await showMenu<_DmAction>(
+      popUpAnimationStyle: AtlasMotion.menu(context),
       context: context,
       position: RelativeRect.fromSize(at & Size.zero, overlay.size),
       semanticLabel: 'Действия с перепиской',
@@ -891,6 +903,8 @@ class DmRow extends StatelessWidget {
       return withMenu(
         SidebarAvatar(
           name: name,
+          unread: unread ?? 0,
+          muted: muted,
           selected: selected,
           onTap: onTap,
           onLongPress: canManage ? menu : null,
@@ -932,144 +946,162 @@ class DmRow extends StatelessWidget {
       ].join(', '),
       onTap: onTap,
       onLongPress: canManage ? menu : null,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(14),
-        onTap: onTap,
-        onLongPress: canManage ? menu : null,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 150),
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-          decoration: BoxDecoration(
-            color: selected ? c.surfaceSelected : Colors.transparent,
-            borderRadius: BorderRadius.circular(14),
-          ),
-          child: Row(
-            children: [
-              thread.isGroup
-                  ? _GroupAvatar(members: others)
-                  : others.isEmpty
-                  ? CircleAvatar(
-                      radius: 22,
-                      backgroundColor: c.accentMuted,
-                      child: Icon(
-                        Icons.bookmark_border_rounded,
-                        color: c.accent,
-                      ),
-                    )
-                  : Consumer(
-                      builder: (context, ref, _) {
-                        final peer = others.first;
-                        final online = ref.watch(
-                          homeStateProvider.select(
-                            (state) =>
-                                state.presence[peer.userId]?.online == true,
+      child: AtlasInteraction(
+        child: InkWell(
+          borderRadius: BorderRadius.circular(14),
+          onTap: onTap,
+          onLongPress: canManage ? menu : null,
+          child: AnimatedContainer(
+            duration: AtlasMotion.duration(context, 150),
+            curve: AtlasMotion.ease,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+              color: selected ? c.surfaceSelected : Colors.transparent,
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: Row(
+              children: [
+                AtlasPart(
+                  scale: 1.045,
+                  press: .955,
+                  child: thread.isGroup
+                      ? _GroupAvatar(members: others)
+                      : others.isEmpty
+                      ? CircleAvatar(
+                          radius: 22,
+                          backgroundColor: c.accentMuted,
+                          child: Icon(
+                            Icons.bookmark_border_rounded,
+                            color: c.accent,
                           ),
-                        );
-                        return Stack(
-                          children: [
-                            Avatar(peer.nick, preset: peer.avatar, radius: 22),
-                            if (online)
-                              Positioned(
-                                right: 0,
-                                bottom: 0,
-                                child: Container(
-                                  width: 12,
-                                  height: 12,
-                                  decoration: BoxDecoration(
-                                    shape: BoxShape.circle,
-                                    color: c.online,
-                                    border: Border.all(
-                                      width: 2,
-                                      color: selected
-                                          ? c.surfaceSelected
-                                          : c.bgSidebar,
+                        )
+                      : Consumer(
+                          builder: (context, ref, _) {
+                            final peer = others.first;
+                            final online = ref.watch(
+                              homeStateProvider.select(
+                                (state) =>
+                                    state.presence[peer.userId]?.online == true,
+                              ),
+                            );
+                            return Stack(
+                              children: [
+                                Avatar(
+                                  peer.nick,
+                                  preset: peer.avatar,
+                                  radius: 22,
+                                ),
+                                if (online)
+                                  Positioned(
+                                    right: 0,
+                                    bottom: 0,
+                                    child: Container(
+                                      width: 12,
+                                      height: 12,
+                                      decoration: BoxDecoration(
+                                        shape: BoxShape.circle,
+                                        color: c.online,
+                                        border: Border.all(
+                                          width: 2,
+                                          color: selected
+                                              ? c.surfaceSelected
+                                              : c.bgSidebar,
+                                        ),
+                                      ),
                                     ),
                                   ),
-                                ),
-                              ),
-                          ],
-                        );
-                      },
-                    ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: hasUnread || selected
-                            ? FontWeight.w700
-                            : FontWeight.w600,
-                        color: hasUnread || selected
-                            ? c.textPrimary
-                            : c.textSecondary,
-                      ),
-                    ),
-                    Text(
-                      preview,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 14, color: c.textMuted),
-                    ),
-                  ],
-                ),
-              ),
-              if (showStatus || hasUnread)
-                Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: [
-                    if (stamp != null)
-                      Text(
-                        stamp,
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: selected ? c.accent : c.textMuted,
+                              ],
+                            );
+                          },
                         ),
-                      ),
-                    Row(
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: AtlasPart(
+                    offset: const Offset(3, 0),
+                    ms: 200,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        if (thread.pinned)
-                          Icon(
-                            Icons.push_pin_outlined,
-                            size: 15,
-                            color: c.textMuted,
+                        Text(
+                          name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: hasUnread || selected
+                                ? FontWeight.w700
+                                : FontWeight.w600,
+                            color: hasUnread || selected
+                                ? c.textPrimary
+                                : c.textSecondary,
                           ),
-                        if (muted)
-                          Icon(
-                            Icons.notifications_off_outlined,
-                            size: 15,
-                            color: c.textMuted,
-                          ),
-                        if (hasUnread && (muted || thread.pinned))
-                          const SizedBox(width: 4),
-                        if (hasUnread)
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 7,
-                              vertical: 2,
-                            ),
-                            decoration: BoxDecoration(
-                              color: muted ? c.textMuted : c.accent,
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                            child: Text(
-                              unread! > 99 ? '99+' : '$unread',
-                              style: TextStyle(fontSize: 11, color: c.onAccent),
-                            ),
-                          ),
+                        ),
+                        Text(
+                          preview,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 14, color: c.textMuted),
+                        ),
                       ],
                     ),
-                  ],
+                  ),
                 ),
-            ],
+                if (showStatus || hasUnread)
+                  Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      if (stamp != null)
+                        Text(
+                          stamp,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: selected ? c.accent : c.textMuted,
+                          ),
+                        ),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (thread.pinned)
+                            Icon(
+                              Icons.push_pin_outlined,
+                              size: 15,
+                              color: c.textMuted,
+                            ),
+                          if (muted)
+                            Icon(
+                              Icons.notifications_off_outlined,
+                              size: 15,
+                              color: c.textMuted,
+                            ),
+                          if (hasUnread && (muted || thread.pinned))
+                            const SizedBox(width: 4),
+                          if (hasUnread)
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: muted ? c.textMuted : c.accent,
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Text(
+                                AtlasUnreadBadge.label(unread!),
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: c.onAccent,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
+              ],
+            ),
           ),
         ),
       ),
@@ -1278,6 +1310,7 @@ class _CollectionListState extends ConsumerState<_CollectionList> {
       final content = widget.avatarsOnly
           ? SidebarAvatar(
               name: name,
+              unread: unread,
               avatar: avatar,
               selected: selected,
               onTap: tap,
@@ -1309,8 +1342,8 @@ class _CollectionListState extends ConsumerState<_CollectionList> {
                 style: TextStyle(fontSize: 14, color: colors.textSecondary),
               ),
               trailing: unread > 0
-                  ? Badge.count(
-                      count: unread,
+                  ? AtlasUnreadBadge.trailing(
+                      unread,
                       backgroundColor: colors.accent,
                       textColor: colors.onAccent,
                     )
@@ -1681,6 +1714,7 @@ class _FoldersMenu extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final folders = ref.watch(workspaceFoldersProvider);
     return PopupMenuButton<String>(
+      popUpAnimationStyle: AtlasMotion.menu(context),
       tooltip: 'Папки навигации',
       icon: const Icon(Icons.folder_outlined),
       onSelected: (id) {

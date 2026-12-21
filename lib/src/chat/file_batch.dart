@@ -80,7 +80,8 @@ extension AttachmentBatch on FileApi {
     ({String id, DateTime date})? schedule,
     required bool Function() active,
     void Function(double)? onProgress,
-  }) async {
+    void Function(String)? onConfirmed,
+  }) => windowFiles.track(FileDirection.upload, (onProgress) async {
     if (files.isEmpty ||
         files.length > 5 ||
         (channelId == null) == (dmId == null)) {
@@ -163,6 +164,12 @@ extension AttachmentBatch on FileApi {
           committing = false;
         }
         _throwIfError(done);
+      }
+      if (!replay &&
+          schedule == null &&
+          done['type'] == 'message_sent' &&
+          done['message_id'] is String) {
+        onConfirmed?.call(done['message_id'] as String);
       }
       if (durable) {
         if (schedule != null
@@ -272,7 +279,7 @@ extension AttachmentBatch on FileApi {
             cancellation: null,
             checkBatch: check,
             onProgress: (done) =>
-                onProgress?.call((sent + done * file.length) / total),
+                onProgress((sent + done * file.length) / total),
             open: () => native.openFileTransfer(
               generation: generation,
               token: _session.token,
@@ -322,7 +329,7 @@ extension AttachmentBatch on FileApi {
                   throw GrchatException('BAD_INDEX');
                 }
                 sent += offset;
-                onProgress?.call(sent / total);
+                onProgress(sent / total);
                 yield packet;
                 offset = 0;
               }
@@ -362,5 +369,5 @@ extension AttachmentBatch on FileApi {
     } finally {
       if (server != null) _activeBatches.remove(scope);
     }
-  }
+  }, onProgress: onProgress);
 }

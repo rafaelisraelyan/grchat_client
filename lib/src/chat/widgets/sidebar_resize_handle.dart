@@ -1,3 +1,5 @@
+import '../../widgets/atlas_motion.dart';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -32,20 +34,32 @@ class _SidebarResizeHandleState extends State<SidebarResizeHandle> {
   double _origin = 0, _width = 0;
   SidebarSize? _drag;
   late SidebarSize _initial;
-  final _focus = FocusNode(debugLabel: 'sidebar resize');
-  FocusNode? _previousFocus;
+  static const _cancel = SingleActivator(
+    LogicalKeyboardKey.escape,
+    includeRepeats: false,
+  );
 
   @override
   void dispose() {
-    _focus.dispose();
+    // The window can lose its sidebar before a pointer-up or cancel.
+    if (_drag != null) FocusManager.instance.removeEarlyKeyEventHandler(_key);
     super.dispose();
   }
 
-  void _start(DragStartDetails details) {
-    if (!_focus.hasFocus) {
-      _previousFocus = FocusManager.instance.primaryFocus;
-      _focus.requestFocus();
+  KeyEventResult _key(KeyEvent event) {
+    if (_drag == null ||
+        !_cancel.accepts(event, HardwareKeyboard.instance) ||
+        ModalRoute.isCurrentOf(context) == false) {
+      return KeyEventResult.ignored;
     }
+    _end(cancel: true);
+    return KeyEventResult.handled;
+  }
+
+  void _start(DragStartDetails details) {
+    // Transferring focus, even briefly, clears an editor's IME composition.
+    // Only intercept Escape for the lifetime of the pointer drag.
+    FocusManager.instance.addEarlyKeyEventHandler(_key);
     _origin = details.globalPosition.dx;
     _width = widget.layout.sidebar;
     _initial = widget.preference;
@@ -73,17 +87,10 @@ class _SidebarResizeHandleState extends State<SidebarResizeHandle> {
   void _end({bool cancel = false}) {
     final result = _drag;
     if (result == null || !mounted) return;
-    final previous = _previousFocus;
-    _previousFocus = null;
-    if (_focus.hasPrimaryFocus &&
-        (previous?.context?.mounted ?? false) &&
-        previous!.canRequestFocus) {
-      previous.requestFocus();
-    }
+    FocusManager.instance.removeEarlyKeyEventHandler(_key);
     setState(() {
       _drag = null;
       _hover = false;
-      _focused = false;
     });
     if (cancel) {
       widget.onPreview(null);
@@ -160,12 +167,8 @@ class _SidebarResizeHandleState extends State<SidebarResizeHandle> {
             const SingleActivator(LogicalKeyboardKey.enter): _toggle,
           if (!widget.rooms)
             const SingleActivator(LogicalKeyboardKey.space): _toggle,
-          if (_drag != null)
-            const SingleActivator(LogicalKeyboardKey.escape): () =>
-                _end(cancel: true),
         },
         child: FocusableActionDetector(
-          focusNode: _focus,
           mouseCursor: SystemMouseCursors.resizeColumn,
           onShowFocusHighlight: (value) => setState(() => _focused = value),
           child: MouseRegion(
@@ -183,17 +186,23 @@ class _SidebarResizeHandleState extends State<SidebarResizeHandle> {
                 onHorizontalDragUpdate: _update,
                 onHorizontalDragEnd: (_) => _end(),
                 onHorizontalDragCancel: () => _end(cancel: true),
-                child: Center(
-                  child: AnimatedContainer(
-                    key: const ValueKey('atlas.resize.indicator'),
-                    width: 2,
-                    height: double.infinity,
-                    duration: MediaQuery.disableAnimationsOf(context)
-                        ? Duration.zero
-                        : const Duration(milliseconds: 100),
-                    color: visible
-                        ? GrchatColors.of(context).accent
-                        : Colors.transparent,
+                child: TapRegion(
+                  groupId: EditableText,
+                  behavior: HitTestBehavior.opaque,
+                  child: Center(
+                    child: AnimatedContainer(
+                      key: const ValueKey('atlas.resize.indicator'),
+                      width: 2,
+                      height: double.infinity,
+                      duration: MediaQuery.disableAnimationsOf(context)
+                          ? Duration.zero
+                          : const Duration(milliseconds: 150),
+                      curve: AtlasMotion.ease,
+                      color: visible
+                          ? GrchatColors.of(context).accent
+                                .withValues(alpha: .9)
+                          : Colors.transparent,
+                    ),
                   ),
                 ),
               ),

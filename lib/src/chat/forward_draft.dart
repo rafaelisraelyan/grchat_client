@@ -205,9 +205,12 @@ class ForwardDrafts extends Notifier<Map<String, ForwardDraft>> {
           true) {
         throw GrchatException('NO_PERMISSION');
       }
+      final arrivals = ref.read(homeStateProvider.notifier).arrivals;
+      final revision = arrivals.revision;
       await ref
           .read(chatRepositoryProvider)
           .forwardBatch(
+            onConfirmed: (id) => arrivals.confirmed(revision, id),
             target: target,
             messages: draft.messages,
             requestId: id,

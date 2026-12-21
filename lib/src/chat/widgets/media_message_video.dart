@@ -1,3 +1,5 @@
+import '../../widgets/atlas_motion.dart';
+
 import 'dart:async';
 import 'dart:math' as math;
 
@@ -526,27 +528,33 @@ class _VideoNoteControlsState extends State<_VideoNoteControls> {
                         _focusByPointer();
                         widget.toggle();
                       },
-                      child: playing
-                          ? null
-                          : Center(
-                              child: DecoratedBox(
-                                decoration: BoxDecoration(
-                                  color: Colors.black.withValues(alpha: .64),
-                                  shape: BoxShape.circle,
-                                  border: _keyboard
-                                      ? Border.all(color: accent, width: 2)
-                                      : null,
-                                ),
-                                child: SizedBox.square(
-                                  dimension: 38,
-                                  child: Icon(
-                                    failed ? Icons.refresh : Icons.play_arrow,
-                                    size: 20,
-                                    color: Colors.white,
-                                  ),
-                                ),
+                      child: TweenAnimationBuilder<double>(
+                        duration: AtlasMotion.duration(context, 150),
+                        tween: Tween(end: playing ? 0.0 : 1.0),
+                        curve: AtlasMotion.ease,
+                        builder: (context, alpha, child) => alpha == 0
+                            ? const SizedBox.expand()
+                            : Opacity(opacity: alpha, child: child),
+                        child: Center(
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: Colors.black.withValues(alpha: .64),
+                              shape: BoxShape.circle,
+                              border: _keyboard
+                                  ? Border.all(color: accent, width: 2)
+                                  : null,
+                            ),
+                            child: SizedBox.square(
+                              dimension: 38,
+                              child: Icon(
+                                failed ? Icons.refresh : Icons.play_arrow,
+                                size: 20,
+                                color: Colors.white,
                               ),
                             ),
+                          ),
+                        ),
+                      ),
                     ),
                   ),
                 ),

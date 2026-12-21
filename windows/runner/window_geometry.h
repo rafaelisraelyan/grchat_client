@@ -11,8 +11,9 @@ struct WindowMetrics {
   RECT work;
   UINT dpi;
   SIZE frame;
-  LONG title_dp = 0;
+  double title_dp = 0;
 
+  LONG TitlePixels() const;
   SIZE Minimum() const;
   RECT Fit(RECT bounds, bool keep_position = false) const;
 };
@@ -50,6 +51,7 @@ class WindowGeometry {
   // Persistence is opt-in. A demo, test, or legacy client never accesses
   // the user's placement. Minimum tracking applies to every runner window.
   bool EnablePlacement(HWND window);
+  bool SetTitleHeight(HWND window, double title_dp);
   int FirstShowCommand();
   void Observe(HWND window, UINT message, WPARAM wparam);
   void Constrain(HWND window, MINMAXINFO& info) const;
@@ -64,6 +66,7 @@ class WindowGeometry {
   DpiForMonitor dpi_for_monitor_;
   PlacementStore& store_;
   SavedPlacement last_{};
+  double title_dp_ = 0;
   HMONITOR restoring_ = nullptr;
   bool active_ = false;
   bool show_maximized_ = false;

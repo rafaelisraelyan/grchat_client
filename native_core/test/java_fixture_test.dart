@@ -10,6 +10,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:grchat_client/src/auth/auth_repository.dart';
 import 'package:grchat_client/src/chat/chat_repository.dart';
 import 'package:grchat_client/src/chat/file_api.dart';
+import 'package:grchat_client/src/chat/history_rows.dart';
 import 'package:grchat_client/src/chat/models.dart';
 import 'package:grchat_client/src/native_core/generated/api.dart';
 import 'package:grchat_client/src/native_core/native_connection.dart';
@@ -202,6 +203,64 @@ void main() {
       'signed reconnect retires pending reads and recovers the same session',
       _reconnectProbe,
       timeout: const Timeout(Duration(minutes: 5)),
+    );
+  }
+
+  if (const bool.fromEnvironment('GRCHAT_EXPERIMENTAL_TLS_CANCEL')) {
+    test(
+      'cancelable TLS rejects an unknown issuer and mismatched host',
+      () async {
+        // The ephemeral fixture certificate has exactly the IP SAN 127.0.0.1.
+        final gate = await _TlsGate.start(port, mismatchedHost: true);
+        addTearDown(gate.close);
+        for (final (host, target, debug) in [
+          ('127.0.0.1', port, false),
+          ('127.0.0.2', gate.port, true),
+        ]) {
+          final client = GrchatConnection(isDebug: debug);
+          try {
+            await expectLater(
+              client.connect(host, target).timeout(const Duration(seconds: 5)),
+              throwsA(isA<HandshakeException>()),
+            );
+            expect(client.socketGeneration, 0);
+          } finally {
+            await client.dispose();
+          }
+        }
+        expect(gate.connected, 1);
+        expect(gate.receivedBytes, greaterThan(0));
+      },
+    );
+
+    test(
+      'a rejected signature still expires at the existing request deadline',
+      () async {
+        var rejected = 0;
+        final client = GrchatConnection(
+          verifier: (line) async {
+            final check = await checkServerSig(line, '1' * 64);
+            if (check == ServerSigCheck.bad) rejected++;
+            return check;
+          },
+        );
+        addTearDown(client.dispose);
+        await client.connect('127.0.0.1', port);
+        const id = 'rejected-signature-ping';
+        final timer = Stopwatch()..start();
+        await expectLater(
+          client.request('ping', reqId: id),
+          throwsA(isA<TimeoutException>()),
+        );
+        expect(
+          timer.elapsed,
+          greaterThanOrEqualTo(const Duration(milliseconds: 14900)),
+        );
+        expect(rejected, greaterThan(0));
+        expect(client.isOpen, isTrue);
+        await expectLater(client.request('ping', reqId: id), throwsStateError);
+      },
+      timeout: const Timeout(Duration(seconds: 35)),
     );
   }
 

@@ -1,3 +1,5 @@
+import '../../widgets/atlas_motion.dart';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -39,10 +41,17 @@ class ForwardComposerSlot extends ConsumerWidget {
           child: ExcludeFocus(excluding: draft != null, child: child),
         ),
         if (draft != null)
-          _ForwardComposer(
-            key: ValueKey(draft.requestId),
-            draft: draft,
-            short: short,
+          AtlasEnter(
+            ms: 160,
+            offset: const Offset(0, 4),
+            alpha: 0,
+            curve: AtlasMotion.easeOut,
+            trigger: draft.requestId,
+            child: _ForwardComposer(
+              key: ValueKey(draft.requestId),
+              draft: draft,
+              short: short,
+            ),
           ),
       ],
     );
@@ -108,14 +117,19 @@ class _ForwardComposer extends ConsumerWidget {
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Text(
-                                    title,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      color: c.accent,
-                                      fontWeight: FontWeight.w600,
-                                      fontSize: 13,
+                                  AtlasEnter(
+                                    trigger: draft.anonymous,
+                                    alpha: 0,
+                                    ms: 145,
+                                    child: Text(
+                                      title,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        color: c.accent,
+                                        fontWeight: FontWeight.w600,
+                                        fontSize: 13,
+                                      ),
                                     ),
                                   ),
                                   if (!short)
@@ -275,33 +289,43 @@ class _ForwardComposer extends ConsumerWidget {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     for (final m in draft.messages)
-                      Container(
-                        decoration: BoxDecoration(
-                          color: c.surface,
-                          borderRadius: BorderRadius.circular(14),
-                        ),
-                        margin: const EdgeInsets.only(bottom: 8),
-                        padding: const EdgeInsets.all(14),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              showName && _nameOf(m).isNotEmpty
-                                  ? 'Переслано · ${_nameOf(m)}'
-                                  : 'Пересланное сообщение',
-                              style: TextStyle(
-                                color: c.accent,
-                                fontWeight: FontWeight.w600,
-                                fontSize: 13,
+                      AtlasEnter(
+                        trigger: caption,
+                        ms: 185,
+                        offset: const Offset(0, 5),
+                        child: Container(
+                          decoration: BoxDecoration(
+                            color: c.surface,
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          margin: const EdgeInsets.only(bottom: 8),
+                          padding: const EdgeInsets.all(14),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              AtlasEnter(
+                                trigger: showName,
+                                ms: 145,
+                                alpha: 0,
+                                child: Text(
+                                  showName && _nameOf(m).isNotEmpty
+                                      ? 'Переслано · ${_nameOf(m)}'
+                                      : 'Пересланное сообщение',
+                                  style: TextStyle(
+                                    color: c.accent,
+                                    fontWeight: FontWeight.w600,
+                                    fontSize: 13,
+                                  ),
+                                ),
                               ),
-                            ),
-                            const SizedBox(height: 6),
-                            for (final file in m.attachments)
-                              _ForwardAttachment(file, m.media),
-                            if (m.text.isNotEmpty &&
-                                (m.attachments.isEmpty || caption))
-                              Text(m.text),
-                          ],
+                              const SizedBox(height: 6),
+                              for (final file in m.attachments)
+                                _ForwardAttachment(file, m.media),
+                              if (m.text.isNotEmpty &&
+                                  (m.attachments.isEmpty || caption))
+                                Text(m.text),
+                            ],
+                          ),
                         ),
                       ),
                     if (draft.allowAuthor)

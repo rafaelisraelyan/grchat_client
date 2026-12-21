@@ -4,6 +4,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../app/file_activity.dart';
 import '../../app/providers.dart';
 import '../../media/media_edit_file.dart';
 import '../../widgets/action_hints.dart';
@@ -138,7 +139,12 @@ class _SaveAttachmentButtonState extends ConsumerState<SaveAttachmentButton>
     }
   }
 
-  Future<void> _save() async {
+  // The download can be absent (gallery), or already complete by the time
+  // we copy to the user's file. Hold the restart guard until flush, close
+  // and removal of the temporary source. Do not double count downloads.
+  Future<void> _save() => windowFiles.privateTransfer(_copy);
+
+  Future<void> _copy() async {
     if (_transfer != null) return;
     final attachment = widget.attachment;
     final session = ref.read(sessionProvider);

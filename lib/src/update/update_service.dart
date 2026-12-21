@@ -9,7 +9,9 @@ import 'package:riverpod/riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../call/call_diagnostics.dart';
+import '../media/media_playback.dart';
 import 'release_version.dart';
+import 'update_activity.dart';
 
 /// Self-update from the public grchat-releases repo (anonymous GitHub API).
 /// Stable channel tracks full releases, beta also takes prereleases.
@@ -24,12 +26,14 @@ class UpdateInfo {
     required this.prerelease,
     this.sha256Url,
     this.sigUrl,
+    this.notes = '',
   });
   final String version;
   final String tag;
   final String url;
   final int sizeBytes;
   final bool prerelease;
+  final String notes;
 
   /// URL of the `<asset>.sha256` sidecar, if the release published one.
   /// Integrity only (catches a corrupt download); it is NOT the trust gate,
@@ -41,7 +45,60 @@ class UpdateInfo {
   final String? sigUrl;
 }
 
-enum UpdateStatus { idle, checking, available, downloading, uptodate, error }
+enum UpdateStatus {
+  idle,
+  checking,
+  available,
+  downloading,
+  verifying,
+  ready,
+  installing,
+  uptodate,
+  error,
+}
+
+/// The only update artifact retained between the user's two explicit
+/// actions is the private copy of the signed archive and its verified digest.
+typedef _Prepared = ({File archive, String digest});
+
+final class _BusyInstallation implements Exception {
+  const _BusyInstallation(this.blocker);
+  final RestartBlocker blocker;
+}
+
+/// One periodic job per desktop window. A background failure must not
+/// erase a known release or replace a more important system status.
+class UpdatePoller {
+  UpdatePoller(this.check);
+  final Future<void> Function() check;
+  static const interval = Duration(minutes: 25);
+  Timer? _timer;
+  bool _running = false;
+
+  void start() {
+    if (_timer != null) return;
+    _timer = Timer.periodic(interval, (_) => unawaited(_poll()));
+    unawaited(_poll());
+  }
+
+  Future<void> _poll() async {
+    if (_running || _timer == null) return;
+    _running = true;
+    try {
+      await check();
+    } catch (error) {
+      // A periodic timer cannot expose an unhandled transport failure.
+      dlog('background update check failed: ${error.runtimeType}');
+    } finally {
+      _running = false;
+    }
+  }
+
+  void dispose() {
+    _timer?.cancel();
+    _timer = null;
+  }
+}
 
 class UpdateUiState {
   const UpdateUiState({
@@ -66,6 +123,13 @@ class UpdateCenter extends Notifier<UpdateUiState> {
   static const _maxArchiveBytes = 256 * 1024 * 1024;
   var _generation = 0;
   var _committing = false;
+  bool _checking = false;
+  bool _quitting = false;
+  final _outstanding = <Future<void>>{};
+  HttpClient? _activeDownload;
+  _Prepared? _prepared;
+  Timer? _expiry;
+  static const _research = bool.fromEnvironment('GRCHAT_EXPERIMENTAL_MLS');
 
   /// Ed25519 public key (64 hex chars) that release zips must be signed
   /// with. Generate the pair with `dart run tool/sign_release.dart keygen`,
@@ -76,10 +140,64 @@ class UpdateCenter extends Notifier<UpdateUiState> {
 
   /// In-place install only exists on Windows (PowerShell + framework ZIP support).
   /// Other platforms see the version notice and fetch the dmg by hand.
-  static bool get supportsInstall => Platform.isWindows && !_demo;
+  static bool get supportsInstall => Platform.isWindows && !_demo && !_research;
 
   @override
-  UpdateUiState build() => const UpdateUiState();
+  UpdateUiState build() {
+    ref.onDispose(() => unawaited(shutdown()));
+    return const UpdateUiState();
+  }
+
+  // An old cancelled download may be cleaning up while the next one starts.
+  // Wait for this window's work only. Never enumerate other updater folders.
+  Future<void> _own(Future<void> Function() work) async {
+    final done = Completer<void>();
+    _outstanding.add(done.future);
+    try {
+      await work();
+    } finally {
+      _outstanding.remove(done.future);
+      done.complete();
+    }
+  }
+
+  Future<void> shutdown() async {
+    if (!_quitting) {
+      _quitting = true;
+      ++_generation;
+      _activeDownload?.close(force: true);
+      _activeDownload = null;
+      _discard();
+    }
+    await Future.wait(_outstanding.toList());
+  }
+
+  void _discard() {
+    _expiry?.cancel();
+    _expiry = null;
+    final prepared = _prepared;
+    _prepared = null;
+    if (prepared != null) unawaited(_own(() => _cleanup(prepared.archive)));
+  }
+
+  Future<void> _cleanup(File zip) async {
+    try {
+      if (await zip.exists()) await zip.delete();
+      final directory = zip.parent;
+      if (await directory.exists() && await directory.list().isEmpty) {
+        await directory.delete();
+      }
+    } on FileSystemException catch (error) {
+      dlog('update cleanup failed: ${error.runtimeType}');
+    }
+  }
+
+  bool get _inProgress => switch (state.status) {
+    UpdateStatus.downloading ||
+    UpdateStatus.verifying ||
+    UpdateStatus.installing => true,
+    _ => false,
+  };
 
   Future<UpdateChannel> channel() async {
     final prefs = await SharedPreferences.getInstance();
@@ -89,13 +207,17 @@ class UpdateCenter extends Notifier<UpdateUiState> {
   }
 
   Future<void> setChannel(UpdateChannel c) async {
+    if (_quitting || _committing || _inProgress) return;
     final generation = ++_generation;
+    _discard();
+    state = const UpdateUiState();
     final prefs = await SharedPreferences.getInstance();
     if (generation != _generation) return;
     await prefs.setString(
       _channelKey,
       c == UpdateChannel.beta ? 'beta' : 'release',
     );
+    if (!ref.mounted || generation != _generation) return;
     ref.invalidate(updateChannelProvider);
     if (!_committing) state = const UpdateUiState();
   }
@@ -106,17 +228,24 @@ class UpdateCenter extends Notifier<UpdateUiState> {
     return '${info.version}+${info.buildNumber}';
   }
 
-  Future<void> check() async {
-    if (_demo) {
+  Future<void> check() => _check(background: false);
+  Future<void> checkInBackground() => _check(background: true);
+
+  Future<void> _check({required bool background}) async {
+    if (_quitting || (background && (!supportsInstall || _checking))) return;
+    if (_demo || _research) {
       state = const UpdateUiState(
         status: UpdateStatus.error,
-        message: 'В демоверсии обновления отключены',
+        message: _demo
+            ? 'В демоверсии обновления отключены'
+            : 'Для исследовательской сборки нужен отдельный пакет',
       );
       return;
     }
-    if (_committing || state.status == UpdateStatus.downloading) return;
+    if (_committing || _inProgress || _prepared != null || _checking) return;
     final generation = ++_generation;
-    state = const UpdateUiState(status: UpdateStatus.checking);
+    _checking = true;
+    if (!background) state = const UpdateUiState(status: UpdateStatus.checking);
     try {
       final ch = await channel();
       final rel = await _latestInfo(ch);
@@ -126,6 +255,7 @@ class UpdateCenter extends Notifier<UpdateUiState> {
         throw const FormatException('Unknown installed version');
       }
       if (rel == null) {
+        if (background) return;
         state = const UpdateUiState(
           status: UpdateStatus.error,
           message: 'Релизов пока нет',
@@ -140,15 +270,29 @@ class UpdateCenter extends Notifier<UpdateUiState> {
     } catch (e) {
       if (generation != _generation) return;
       // Raw exceptions never reach the UI; the detail goes to the log.
-      dlog('update check failed: $e');
+      dlog('update check failed: ${e.runtimeType}');
+      if (background) return;
       state = const UpdateUiState(
         status: UpdateStatus.error,
         message: 'Не вышло проверить обновление',
       );
+    } finally {
+      _checking = false;
     }
   }
 
-  Future<void> downloadAndInstall() async {
+  void cancelDownload() {
+    if (state.status != UpdateStatus.downloading) return;
+    ++_generation;
+    _activeDownload?.close(force: true);
+    _activeDownload = null;
+    state = UpdateUiState(status: UpdateStatus.available, info: state.info);
+  }
+
+  Future<void> download() => _own(_runDownload);
+
+  Future<void> _runDownload() async {
+    if (_quitting) return;
     final info = state.info;
     if (info == null ||
         !supportsInstall ||
@@ -165,14 +309,18 @@ class UpdateCenter extends Notifier<UpdateUiState> {
       info: info,
       progress: 0,
     );
-    Directory? temporary;
     File? archive;
     try {
-      temporary = await Directory.systemTemp.createTemp('grchat_upd');
+      final temporary = await Directory.systemTemp.createTemp('grchat_upd');
       final zip = File.fromUri(temporary.uri.resolve('update.zip'));
       archive = zip;
+      requireCurrent();
+      var reported = 0;
       await _download(info.url, zip, info.sizeBytes, (p) {
         requireCurrent();
+        final percent = (100 * p).floor();
+        if (percent == reported) return;
+        reported = percent;
         state = UpdateUiState(
           status: UpdateStatus.downloading,
           info: info,
@@ -180,6 +328,7 @@ class UpdateCenter extends Notifier<UpdateUiState> {
         );
       });
       requireCurrent();
+      state = UpdateUiState(status: UpdateStatus.verifying, info: info);
       final digest = await _verify(zip, info);
       requireCurrent();
       if (digest == null) {
@@ -190,35 +339,109 @@ class UpdateCenter extends Notifier<UpdateUiState> {
         );
         return;
       }
+      final ready = (archive: zip, digest: digest);
+      _prepared = ready;
+      archive = null;
+      _expiry = Timer(const Duration(minutes: 30), () {
+        if (_prepared != ready || !ref.mounted) return;
+        _discard();
+        state = UpdateUiState(
+          status: UpdateStatus.available,
+          info: info,
+          message: 'Срок хранения истёк. Скачайте обновление ещё раз.',
+        );
+      });
+      state = UpdateUiState(status: UpdateStatus.ready, info: info);
+    } catch (error) {
+      if (generation == _generation && ref.mounted) _failure(info, error);
+    } finally {
+      if (archive != null) await _cleanup(archive);
+    }
+  }
+
+  Future<void> install() => _own(_runInstall);
+
+  Future<void> _runInstall() async {
+    if (_quitting) return;
+    final info = state.info;
+    final candidate = _prepared;
+    if (!supportsInstall ||
+        candidate == null ||
+        info == null ||
+        state.status != UpdateStatus.ready ||
+        _committing) {
+      return;
+    }
+
+    final guard = ref.read(restartGuardProvider);
+    final busy = guard();
+    if (busy != null) {
+      state = UpdateUiState(
+        status: UpdateStatus.ready,
+        info: info,
+        message: busy.hint,
+      );
+      return;
+    }
+    final generation = ++_generation;
+    void requireCurrent() {
+      if (generation != _generation || !ref.mounted) {
+        throw StateError('Update cancelled');
+      }
+      final reason = guard();
+      if (reason != null) throw _BusyInstallation(reason);
+    }
+
+    _expiry?.cancel();
+    _prepared = null;
+    state = UpdateUiState(status: UpdateStatus.installing, info: info);
+    try {
       final installed = await currentVersion();
       requireCurrent();
-      await _apply(zip, info.version, installed, digest, requireCurrent);
-    } catch (e) {
-      final active = _committing || generation == _generation;
-      _committing = false;
-      if (!active) return;
-      dlog('update failed: ${e.runtimeType}');
-      state = UpdateUiState(
-        status: UpdateStatus.error,
-        info: info,
-        message:
-            e is _InsufficientUpdateSpace ||
-                (e is FileSystemException &&
-                    const {39, 112}.contains(e.osError?.errorCode))
-            ? 'Недостаточно места для обновления. Освободите место и повторите.'
-            : 'Не удалось подготовить обновление',
-      );
-    } finally {
-      // Staging keeps its diagnosis and recovery script; downloads can go.
-      try {
-        if (archive != null && await archive.exists()) await archive.delete();
-        if (temporary != null && await temporary.list().isEmpty) {
-          await temporary.delete();
-        }
-      } on FileSystemException catch (e) {
-        dlog('update cleanup failed: $e');
+      final zip = candidate.archive;
+      if (await zip.length() != info.sizeBytes ||
+          (await sha256.bind(zip.openRead()).single).toString() !=
+              candidate.digest) {
+        throw StateError('Archive changed after verification');
       }
+      requireCurrent();
+      await _apply(
+        zip,
+        info.version,
+        installed,
+        candidate.digest,
+        requireCurrent,
+      );
+    } catch (error) {
+      _committing = false;
+      if (generation != _generation || !ref.mounted) return;
+      if (error is _BusyInstallation) {
+        state = UpdateUiState(
+          status: UpdateStatus.available,
+          info: info,
+          message:
+              '${error.blocker.hint}. Скачайте пакет повторно, когда будете готовы.',
+        );
+      } else {
+        _failure(info, error);
+      }
+    } finally {
+      await _cleanup(candidate.archive);
     }
+  }
+
+  void _failure(UpdateInfo info, Object error) {
+    dlog('update failed: ${error.runtimeType}');
+    state = UpdateUiState(
+      status: UpdateStatus.error,
+      info: info,
+      message:
+          error is _InsufficientUpdateSpace ||
+              (error is FileSystemException &&
+                  const {39, 112}.contains(error.osError?.errorCode))
+          ? 'Недостаточно места для обновления. Освободите место и повторите.'
+          : 'Не удалось подготовить обновление',
+    );
   }
 
   Future<UpdateInfo?> _latestInfo(UpdateChannel ch) async {
@@ -291,12 +514,27 @@ class UpdateCenter extends Notifier<UpdateUiState> {
         url: zip.$1,
         sizeBytes: zip.$2,
         prerelease: version.isPrerelease,
+        notes: releaseNotes(release['body']),
         sha256Url: _findAsset(assets, tag, '$_assetName.sha256')?.$1,
         sigUrl: signature.$1,
       );
       if (_comesBefore(selected, candidate)) selected = candidate;
     }
     return selected;
+  }
+
+  // Render as plain text in the application, never as links or HTML.
+  static String releaseNotes(Object? value) {
+    if (value is! String) return '';
+    final safe = value
+        .replaceAll(
+          RegExp(r'[\x00-\x08\x0B\x0C\x0E-\x1F\x7F\u202A-\u202E\u2066-\u2069]'),
+          '',
+        )
+        .trim();
+    return safe.length <= 4096
+        ? safe
+        : '${String.fromCharCodes(safe.runes.take(4095))}…';
   }
 
   static (String, int)? _findAsset(
@@ -483,6 +721,7 @@ class UpdateCenter extends Notifier<UpdateUiState> {
       throw const FormatException('Invalid archive size');
     }
     final client = HttpClient()..connectionTimeout = _ioTimeout;
+    _activeDownload = client;
     try {
       final req = await client.getUrl(Uri.parse(url));
       req.headers.set('User-Agent', 'grchat-client');
@@ -509,6 +748,7 @@ class UpdateCenter extends Notifier<UpdateUiState> {
         await file.close();
       }
     } finally {
+      if (identical(_activeDownload, client)) _activeDownload = null;
       client.close(force: true);
     }
   }
@@ -546,6 +786,7 @@ $failed = "$install.grchat-failed-$tag"
 $lockPath = "$install.grchat-update.lock"
 $stageManifest = Join-Path ([IO.Path]::GetDirectoryName($archive)) 'stage-digests.json'
 $entryName = [IO.Path]::GetFileName($entry)
+$activation = Join-Path ([IO.Path]::GetDirectoryName($archive)) 'activation.ok'
 
 function Write-UpdateLog([string]$message) {
   try { Add-Content -LiteralPath $applyLog -Encoding UTF8 -Value ((Get-Date -Format o) + " $message") }
@@ -668,6 +909,7 @@ function Restore-Backup {
 }
 
 $exclusive = $null
+$allowed = $false
 $ownsStage = $false
 $moved = $false
 try {
@@ -682,6 +924,7 @@ try {
     exit 0
   }
   if ($StageOnly) {
+    if (Test-Path -LiteralPath $activation) { throw 'Activation already requested' }
     if (Test-Path -LiteralPath $stage) { throw 'Staging path already exists' }
     Assert-OriginalVersion $entry
     if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ine $archiveSha256) {
@@ -715,11 +958,32 @@ try {
     exit 0
   }
 
-  $exclusive = [IO.File]::Open($lockPath, 'OpenOrCreate', 'ReadWrite', 'None')
   if ($Recover) {
+    $exclusive = [IO.File]::Open($lockPath, 'OpenOrCreate', 'ReadWrite', 'None')
     Restore-Backup
     exit 0
   }
+
+  # The launcher can start before the app has performed its last busy check.
+  # Wait without taking the installation lock so -DiscardStage can always run.
+  # A subsequent process exit alone is never permission to install.
+  Write-UpdateLog 'WAITING for application approval'
+  $waiting = [Diagnostics.Stopwatch]::StartNew()
+  while (!(Test-Path -LiteralPath $activation -PathType Leaf)) {
+    if (!(Test-Path -LiteralPath $stage -PathType Container) -or
+        !(Get-Process -Id $pid0 -ErrorAction SilentlyContinue) -or
+        $waiting.ElapsedMilliseconds -ge 20000) { break }
+    Start-Sleep -Milliseconds 50
+  }
+  # Check again in case approval and process exit happened together.
+  if (!(Test-Path -LiteralPath $activation -PathType Leaf)) {
+    Write-UpdateLog 'CANCELLED application did not authorize activation'
+    exit 3
+  }
+  $exclusive = [IO.File]::Open($lockPath, 'OpenOrCreate', 'ReadWrite', 'None')
+  # Delete under the lock. A second launcher cannot reuse this permission.
+  Remove-Item -LiteralPath $activation -ErrorAction Stop
+  $allowed = $true
   Assert-StagedBundle
   Assert-OriginalVersion $entry
   $authorizedFiles = [IO.File]::ReadAllText($stageManifest)
@@ -776,7 +1040,7 @@ try {
   if ($StageOnly -and ($_.Exception.GetBaseException().HResult -band 0xffff) -in 39, 112) {
     exit 112
   }
-  if ($exclusive -and !$StageOnly -and !$Recover -and !$DiscardStage -and !$moved -and
+  if ($allowed -and !$moved -and
       (Test-Path -LiteralPath $entry -PathType Leaf)) {
     $alreadyRunning = Get-InstallProcesses
     if (!$alreadyRunning) {
@@ -786,7 +1050,7 @@ try {
   }
   exit 1
 } finally {
-  if ($exclusive -and !$StageOnly -and !$Recover -and !$DiscardStage) {
+  if ($allowed) {
     Remove-Item -LiteralPath $archive -Force -ErrorAction SilentlyContinue
   }
   if ($exclusive) { $exclusive.Dispose() }
@@ -864,6 +1128,13 @@ try {
     }
     try {
       requireCurrent();
+      // Release decoder resources and any temporary short-path copies before
+      // exiting. A new play, call or transfer during teardown cancels restart.
+      await ref.read(mediaPlaybackProvider.notifier).stop();
+      requireCurrent();
+      if (ref.read(mediaPlaybackProvider).phase != MediaPlaybackPhase.idle) {
+        throw const _BusyInstallation(RestartBlocker.transfer);
+      }
       _committing = true;
       dlog('update staged $version, recovery script=${script.path}');
       final process = await Process.start(
@@ -874,6 +1145,16 @@ try {
       if (await process.exitCode != 0) {
         throw StateError('Could not launch installer');
       }
+      // The launcher can yield to a call, capture or transfer. Never force
+      // an exit if the window became busy while spawning the process.
+      requireCurrent();
+      if (ref.read(mediaPlaybackProvider).phase != MediaPlaybackPhase.idle) {
+        throw const _BusyInstallation(RestartBlocker.transfer);
+      }
+      // No await or event-loop turn between the last check, granting permission
+      // for this unique staging attempt, and exiting the application.
+      File.fromUri(zip.parent.uri.resolve('activation.ok'))
+          .createSync(exclusive: true);
     } catch (_) {
       final cleanup = await runScript('-DiscardStage');
       if (cleanup.exitCode != 0) {

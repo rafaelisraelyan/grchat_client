@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart';
 
+import '../app/file_activity.dart';
 import '../auth/auth_repository.dart';
 import '../chat/file_api.dart';
 import '../transport/client_request_id.dart';
@@ -287,80 +288,85 @@ class SecureMediaTransfer {
 
   /// Persist only framed ciphertext before making the first network request.
   /// The returned resume record belongs exclusively in the protected vault.
-  Future<MediaRecord> stage(List<SecureUpload> files, File spool) async {
-    _check();
-    final selected = _selection(files);
-    final manifest = <MediaRecord>[];
-    final handle = await spool.open(mode: FileMode.writeOnly);
-    try {
-      await _encrypt(selected, manifest, (_, _, bytes, _) async {
-        await handle.writeFrom(bytes);
+  Future<MediaRecord> stage(List<SecureUpload> files, File spool) =>
+      windowFiles.privateTransfer(() async {
+        _check();
+        final selected = _selection(files);
+        final manifest = <MediaRecord>[];
+        final handle = await spool.open(mode: FileMode.writeOnly);
+        try {
+          await _encrypt(selected, manifest, (_, _, bytes, _) async {
+            await handle.writeFrom(bytes);
+          });
+          _check();
+          await handle.flush();
+          return {'v': 1, 'files': manifest};
+        } finally {
+          await handle.close();
+        }
       });
-      _check();
-      await handle.flush();
-      return {'v': 1, 'files': manifest};
-    } finally {
-      await handle.close();
-    }
-  }
 
   /// Replaying every part handles both lost acknowledgements and server expiry.
   /// Authenticate the local chunk before handing it back to the transport.
-  Future<int> replay(File spool, MediaRecord manifest, String uploadId) async {
-    _check();
-    final items = SecureAttachment.parse(manifest);
-    final total = items.fold<int>(0, (n, item) => n + item.size);
-    final parts = secureAlbumParts(items.map((item) => item.size));
-    _validate(parts <= 4096);
-    final input = await spool.open();
-    var sent = 0;
-    try {
-      _validate(await input.length() == total + parts * 28);
-      for (final item in items) {
-        final key = SecretKey(base64Decode(item._key));
+  Future<int> replay(File spool, MediaRecord manifest, String uploadId) =>
+      windowFiles.privateTransfer(() async {
+        _check();
+        final items = SecureAttachment.parse(manifest);
+        final total = items.fold<int>(0, (n, item) => n + item.size);
+        final parts = secureAlbumParts(items.map((item) => item.size));
+        _validate(parts <= 4096);
+        final input = await spool.open();
+        var sent = 0;
         try {
-          for (var index = 0; index * _partSize < item.size; index++) {
-            _check();
-            final count = (item.size - index * _partSize).clamp(1, _partSize);
-            final bytes = await input.read(count + 28);
-            _validate(bytes.length == count + 28);
-            final plain = await _cipher.decrypt(
-              SecretBox.fromConcatenation(
-                bytes,
-                nonceLength: 12,
-                macLength: 16,
-              ),
-              secretKey: key,
-              aad: _aad(item, index),
-            );
-            if (plain is Uint8List) plain.fillRange(0, plain.length, 0);
-            final result = await _part('secure_blob_put', {
-              'upload_id': uploadId,
-              'blob_id': item.id,
-              'part': index,
-              'payload': base64Encode(bytes),
-            });
-            _validate(result['part'] == index);
-            sent += count;
-            progress?.call(sent / total);
+          _validate(await input.length() == total + parts * 28);
+          for (final item in items) {
+            final key = SecretKey(base64Decode(item._key));
+            try {
+              for (var index = 0; index * _partSize < item.size; index++) {
+                _check();
+                final count = (item.size - index * _partSize).clamp(
+                  1,
+                  _partSize,
+                );
+                final bytes = await input.read(count + 28);
+                _validate(bytes.length == count + 28);
+                final plain = await _cipher.decrypt(
+                  SecretBox.fromConcatenation(
+                    bytes,
+                    nonceLength: 12,
+                    macLength: 16,
+                  ),
+                  secretKey: key,
+                  aad: _aad(item, index),
+                );
+                if (plain is Uint8List) plain.fillRange(0, plain.length, 0);
+                final result = await _part('secure_blob_put', {
+                  'upload_id': uploadId,
+                  'blob_id': item.id,
+                  'part': index,
+                  'payload': base64Encode(bytes),
+                });
+                _validate(result['part'] == index);
+                sent += count;
+                progress?.call(sent / total);
+              }
+            } finally {
+              key.destroy();
+            }
           }
+          _check();
+          return parts;
         } finally {
-          key.destroy();
+          await input.close();
         }
-      }
-      _check();
-      return parts;
-    } finally {
-      await input.close();
-    }
-  }
+      });
 
   /// Only publish the manifest through the protected MLS application channel.
   /// A pending or echoed operation owns its blobs even if the final sync failed.
   Future<void> upload(
     List<SecureUpload> files,
     Future<void> Function(MediaRecord media, void Function() queued) publish,
-  ) async {
+  ) => windowFiles.privateTransfer(() async {
     _check();
     final selected = _selection(files);
     final total = selected.fold<int>(0, (amount, f) => amount + f.size);
@@ -393,51 +399,52 @@ class SecureMediaTransfer {
         }
       }
     }
-  }
+  });
 
-  Future<Uint8List> download(SecureAttachment file) async {
-    _check();
-    final data = Uint8List(file.size);
-    final key = SecretKey(base64Decode(file._key));
-    try {
-      for (var part = 0; part * _partSize < file.size; part++) {
-        final response = await _part('secure_blob_get', {
-          'blob_id': file.id,
-          'sender_device_id': sender,
-          'part': part,
-        });
-        final encoded = response['payload'];
-        _validate(encoded is String && encoded.length <= 43692);
-        final bytes = base64Decode(encoded as String);
-        final offset = part * _partSize;
-        _validate(
-          bytes.length == (file.size - offset).clamp(1, _partSize) + 28,
-        );
-        final box = SecretBox.fromConcatenation(
-          bytes,
-          nonceLength: 12,
-          macLength: 16,
-        );
-        final plain = await _cipher.decrypt(
-          box,
-          secretKey: key,
-          aad: _aad(file, part),
-        );
+  Future<Uint8List> download(SecureAttachment file) =>
+      windowFiles.privateTransfer(() async {
+        _check();
+        final data = Uint8List(file.size);
+        final key = SecretKey(base64Decode(file._key));
         try {
+          for (var part = 0; part * _partSize < file.size; part++) {
+            final response = await _part('secure_blob_get', {
+              'blob_id': file.id,
+              'sender_device_id': sender,
+              'part': part,
+            });
+            final encoded = response['payload'];
+            _validate(encoded is String && encoded.length <= 43692);
+            final bytes = base64Decode(encoded as String);
+            final offset = part * _partSize;
+            _validate(
+              bytes.length == (file.size - offset).clamp(1, _partSize) + 28,
+            );
+            final box = SecretBox.fromConcatenation(
+              bytes,
+              nonceLength: 12,
+              macLength: 16,
+            );
+            final plain = await _cipher.decrypt(
+              box,
+              secretKey: key,
+              aad: _aad(file, part),
+            );
+            try {
+              _check();
+              data.setAll(offset, plain);
+            } finally {
+              if (plain is Uint8List) plain.fillRange(0, plain.length, 0);
+            }
+            progress?.call((offset + plain.length) / file.size);
+          }
           _check();
-          data.setAll(offset, plain);
+          return data;
+        } catch (_) {
+          data.fillRange(0, data.length, 0);
+          rethrow;
         } finally {
-          if (plain is Uint8List) plain.fillRange(0, plain.length, 0);
+          key.destroy();
         }
-        progress?.call((offset + plain.length) / file.size);
-      }
-      _check();
-      return data;
-    } catch (_) {
-      data.fillRange(0, data.length, 0);
-      rethrow;
-    } finally {
-      key.destroy();
-    }
-  }
+      });
 }

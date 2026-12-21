@@ -11,16 +11,19 @@ import 'package:grchat_client/src/app/providers.dart';
 import 'package:grchat_client/src/app/theme.dart';
 import 'package:grchat_client/src/auth/auth_repository.dart';
 import 'package:grchat_client/src/chat/adaptive_workspace.dart';
+import 'package:grchat_client/src/chat/discovery_repository.dart';
 import 'package:grchat_client/src/chat/home_screen.dart';
 import 'package:grchat_client/src/chat/home_state.dart';
 import 'package:grchat_client/src/chat/models.dart';
 import 'package:grchat_client/src/chat/sidebar_preferences.dart';
 import 'package:grchat_client/src/chat/widgets/atlas_navigation_item.dart';
+import 'package:grchat_client/src/chat/widgets/atlas_unread_badge.dart';
 import 'package:grchat_client/src/chat/widgets/chat_view.dart';
 import 'package:grchat_client/src/chat/widgets/community_rail.dart';
 import 'package:grchat_client/src/chat/widgets/context_sidebar.dart';
 import 'package:grchat_client/src/chat/widgets/sidebar_avatar.dart';
 import 'package:grchat_client/src/chat/widgets/sidebar_resize_handle.dart';
+import 'package:grchat_client/src/chat/widgets/unread_navigator.dart';
 import 'package:grchat_client/src/transport/grchat_connection.dart';
 
 import 'find_action_hint.dart';
@@ -74,6 +77,9 @@ Future<_Inbox> _mount(WidgetTester t, double width, {double scale = 1}) async {
         connectionProvider.overrideWithValue(connection),
         sessionProvider.overrideWith(_Session.new),
         homeStateProvider.overrideWith(_Inbox.new),
+        discoveryCapabilitiesProvider.overrideWith(
+          (_) async => (social: false, search: false),
+        ),
       ],
       child: MaterialApp(theme: grchatDark, home: const HomeScreen()),
     ),
@@ -92,6 +98,280 @@ final _field = find
 final _handle = find.byType(SidebarResizeHandle);
 
 void main() {
+  testWidgets('a menu opened over a different chat cannot trigger an action', (
+    t,
+  ) async {
+    final inbox = await _mount(t, 400);
+    final more = find.byKey(const ValueKey('chat.more'));
+    await t.tap(more);
+    await t.pumpAndSettle();
+    expect(find.text('Поиск'), findsOneWidget);
+    await inbox.selectDm(_Inbox.dm('Борис'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Поиск'));
+    await t.pumpAndSettle();
+    expect(find.text('Поиск и переход'), findsNothing);
+    expect(more.hitTestable(), findsOneWidget);
+    await t.tap(more);
+    await t.pumpAndSettle();
+    await t.tap(find.text('Поиск'));
+    await t.pumpAndSettle();
+    expect(find.text('Поиск и переход'), findsOneWidget);
+  });
+
+  testWidgets('a narrow conversation has one header, calls and a menu', (
+    t,
+  ) async {
+    await _mount(t, 400);
+    final back = find.byKey(const ValueKey('chat.back'));
+    final more = find.byKey(const ValueKey('chat.more'));
+    final header = find.byKey(const ValueKey('chat.header'));
+    for (final (width, scale) in [(400.0, 1.0), (320.0, 2.0), (680.0, 1.0)]) {
+      t.view.physicalSize = Size(width, 600);
+      t.platformDispatcher.textScaleFactorTestValue = scale;
+      await t.pumpAndSettle();
+      expect(find.text('GRChat'), findsNothing);
+      expect(t.getTopLeft(header).dy, lessThan(2));
+      if (scale == 1) expect(t.getSize(header).height, lessThanOrEqualTo(64));
+      for (final target in [
+        back,
+        more,
+        findActionHint('Профиль'),
+        findActionHint('Позвонить'),
+        findActionHint('Видеозвонок'),
+      ]) {
+        expect(target.hitTestable(), findsOneWidget);
+        expect(t.getSize(target).shortestSide, greaterThanOrEqualTo(44));
+      }
+      await t.tap(more);
+      await t.pumpAndSettle();
+      expect(find.text('Начать общение'), findsOneWidget);
+      expect(find.text('Настройки приложения'), findsOneWidget);
+      if (width < 500) {
+        expect(find.text('Поиск'), findsOneWidget);
+        await t.tap(find.text('Поиск'));
+      } else {
+        expect(find.text('Поиск'), findsNothing);
+        await t.sendKeyEvent(LogicalKeyboardKey.escape);
+        await t.pumpAndSettle();
+        await t.tap(findActionHint('Поиск'));
+      }
+      await t.pumpAndSettle();
+      expect(find.text('Поиск и переход'), findsOneWidget);
+      expect(header, findsNothing);
+      await t.tap(findActionHint('Назад к переписке'));
+      await t.pumpAndSettle();
+      expect(header, findsOneWidget);
+      expect(t.takeException(), isNull);
+    }
+  });
+
+  testWidgets(
+    'editor, focus, selection and composing text survive a narrow window',
+    (t) async {
+      await _mount(t, 1440);
+      await t.enterText(_field, 'Встретимся у причала');
+      final element = t.element(_field);
+      final edit = t.widget<TextField>(_field);
+      final controller = edit.controller!;
+      const select = TextSelection(baseOffset: 2, extentOffset: 7);
+      const composing = TextRange(start: 1, end: 9);
+      controller.value = controller.value.copyWith(
+        selection: select,
+        composing: composing,
+      );
+      final value = controller.value;
+      for (final (width, scale) in [
+        (400.0, 1.0),
+        (400.0, 2.0),
+        (320.0, 2.0),
+        (680.0, 1.0),
+        (1440.0, 1.0),
+      ]) {
+        t.view.physicalSize = Size(width, 600);
+        t.platformDispatcher.textScaleFactorTestValue = scale;
+        await t.pumpAndSettle();
+        expect(t.element(_field), same(element));
+        expect(t.widget<TextField>(_field).controller, same(controller));
+        expect(edit.focusNode!.hasFocus, isTrue);
+        expect(controller.value, value);
+        if (scale == 2) {
+          expect(t.getSize(_field).width, greaterThan(width - 80));
+          final attach = findActionHint('Прикрепить файл');
+          expect(
+            t.getTopLeft(attach).dy,
+            greaterThanOrEqualTo(t.getBottomLeft(_field).dy),
+          );
+          expect(attach.hitTestable(), findsOneWidget);
+          expect(findActionHint('Отправить').hitTestable(), findsOneWidget);
+        }
+        expect(t.takeException(), isNull);
+      }
+    },
+  );
+
+  test(
+    'unread labels cap only the visible count and never repeat the plus',
+    () {
+      for (final (count, label, partial) in [
+        (1, '1', '1+'),
+        (99, '99', '99+'),
+        (100, '100', '100+'),
+        (303, '303', '303+'),
+        (998, '998', '998+'),
+        (999, '999', '999+'),
+        (1000, '999+', '999+'),
+        (931380, '999+', '999+'),
+      ]) {
+        expect(AtlasUnreadBadge.label(count), label);
+        expect(AtlasUnreadBadge.label(count, partial: true), partial);
+      }
+    },
+  );
+
+  testWidgets('a list row reads the exact number beyond its visual limit', (
+    t,
+  ) async {
+    for (final count in [999, 1000, 931380]) {
+      await t.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ListTile(
+              title: const Text('Комната'),
+              trailing: AtlasUnreadBadge.trailing(count),
+              onTap: () {},
+            ),
+          ),
+        ),
+      );
+      expect(find.text(count > 999 ? '999+' : '$count'), findsOneWidget);
+      final label = t.getSemantics(find.byType(ListTile)).label;
+      expect(label, contains('Непрочитанных $count'));
+      expect(label, isNot(contains('999+')));
+    }
+  });
+
+  testWidgets('a full chat row and the history navigator share the 999 limit', (
+    t,
+  ) async {
+    for (final count in [0, 103, 999, 1000, 931380]) {
+      await t.pumpWidget(
+        ProviderScope(
+          overrides: [homeStateProvider.overrideWith(_Inbox.new)],
+          child: MaterialApp(
+            theme: grchatDark,
+            home: Scaffold(
+              body: MediaQuery(
+                data: const MediaQueryData(textScaler: TextScaler.linear(2)),
+                child: Column(
+                  children: [
+                    SizedBox(
+                      width: 220,
+                      child: DmRow(
+                        thread: _Inbox.dm('Борис'),
+                        myId: 'owner',
+                        selected: false,
+                        unread: count,
+                        onTap: () {},
+                      ),
+                    ),
+                    UnreadNavigator(
+                      count: count,
+                      firstUnread: true,
+                      onPressed: () {},
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      if (count == 0) {
+        expect(find.text('0'), findsNothing);
+      } else {
+        expect(find.text(count > 999 ? '999+' : '$count'), findsNWidgets(2));
+        final announcement = t.getSemantics(find.byType(UnreadNavigator)).label;
+        expect(announcement, contains('$count'));
+      }
+      expect(t.takeException(), isNull);
+    }
+  });
+
+  for (final scale in [1.0, 2.0]) {
+    testWidgets('one narrow social header and one way back at $scale', (
+      t,
+    ) async {
+      final inbox = await _mount(t, 400, scale: scale);
+      await t.enterText(_field, 'Маршрут к причалу');
+      final editor = t.widget<TextField>(_field).controller!;
+      Future<void> open() async {
+        await t.tap(findActionHint('Открыть навигацию'));
+        await t.pumpAndSettle();
+        await t.tap(find.byTooltip('Ваше пространство'));
+        await t.pumpAndSettle();
+        final header = find.byKey(const ValueKey('social.header'));
+        expect(header, findsOneWidget);
+        expect(t.getTopLeft(header).dy, lessThan(12));
+        expect(t.getSize(header).height, lessThanOrEqualTo(96));
+        final back = find.byKey(const ValueKey('social.back'));
+        expect(back.hitTestable(), findsOneWidget);
+        expect(t.getSize(back).shortestSide, greaterThanOrEqualTo(44));
+        expect(findActionHint('Открыть навигацию'), findsNothing);
+        expect(find.text('GRChat'), findsNothing);
+        expect(find.byTooltip('Настройки приложения'), findsNothing);
+        expect(
+          find.byKey(const ValueKey('social.more')).hitTestable(),
+          findsOneWidget,
+        );
+        expect(t.takeException(), isNull);
+      }
+
+      await open();
+      final more = find.byKey(const ValueKey('social.more'));
+      await t.tap(more);
+      await t.pumpAndSettle();
+      expect(find.text('Начать общение'), findsOneWidget);
+      expect(find.text('Настройки приложения'), findsOneWidget);
+      expect(find.text('Войти по приглашению'), findsOneWidget);
+      expect(t.takeException(), isNull);
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await t.pumpAndSettle();
+      if (find.byTooltip('Поиск').evaluate().isNotEmpty) {
+        await t.tap(find.byTooltip('Поиск'));
+      } else {
+        await t.tap(more);
+        await t.pumpAndSettle();
+        await t.tap(find.text('Поиск'));
+      }
+      await t.pumpAndSettle();
+      expect(find.text('Поиск и переход'), findsOneWidget);
+      expect(find.text('GRChat'), findsNothing);
+      expect(find.byKey(const ValueKey('social.header')), findsNothing);
+      await t.tap(findActionHint('Вернуться в пространство'));
+      await t.pumpAndSettle();
+      expect(
+        FocusManager.instance.primaryFocus?.debugLabel,
+        'Workspace shortcuts',
+      );
+      await t.tap(find.byKey(const ValueKey('social.back')));
+      await t.pumpAndSettle();
+      expect(t.widget<TextField>(_field).controller, same(editor));
+      await open();
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await t.pumpAndSettle();
+      expect(t.widget<TextField>(_field).controller, same(editor));
+      await open();
+      await t.binding.handlePopRoute();
+      await t.pumpAndSettle();
+      expect(t.widget<TextField>(_field).controller, same(editor));
+      expect(editor.text, 'Маршрут к причалу');
+      expect(inbox.selections, 0);
+      expect(t.takeException(), isNull);
+    });
+  }
+
   test('atlas4 separate list and room widths leave a readable pane', () {
     AdaptiveWorkspaceLayout at(
       double width, {
@@ -181,9 +461,103 @@ void main() {
     },
   );
   for (final scale in [1.0, 1.5, 2.0]) {
+    testWidgets(
+      'collapsed badges follow the avatar and share its tap at $scale',
+      (t) async {
+        final avatarKey = const ValueKey('fixture.avatar');
+        var hits = 0;
+        for (final theme in [grchatDark, grchatLight]) {
+          Rect? first;
+          for (final n in [
+            0,
+            1,
+            9,
+            12,
+            99,
+            303,
+            998,
+            999,
+            1000,
+            7939,
+            931380,
+            0,
+          ]) {
+            await t.pumpWidget(
+              MaterialApp(
+                theme: theme,
+                home: Material(
+                  child: MediaQuery(
+                    data: MediaQueryData(textScaler: TextScaler.linear(scale)),
+                    child: Center(
+                      child: SizedBox(
+                        width: SidebarGeometry.collapsed - 12,
+                        child: SidebarAvatar(
+                          name: 'Чат',
+                          avatar: SizedBox.square(
+                            key: avatarKey,
+                            dimension: 44,
+                          ),
+                          selected: n.isOdd,
+                          unread: n,
+                          muted: n.isEven,
+                          onTap: () => hits++,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            );
+            await t.pumpAndSettle();
+            final tile = find.byType(SidebarAvatar);
+            final row = t.getRect(tile);
+            final face = t.getRect(find.byKey(avatarKey));
+            expect(face, first ??= face);
+            final badge = find.byType(AtlasUnreadBadge);
+            expect(find.text('Чат'), findsNothing);
+            expect(t.getSemantics(tile).label, 'Чат');
+            if (n == 0) {
+              expect(badge, findsNothing);
+              expect(t.getSemantics(tile).value, isEmpty);
+            } else {
+              expect(badge, findsOneWidget);
+              final mark = t.getRect(badge);
+              expect(t.getSemantics(tile).value, 'Непрочитанных $n');
+              expect(find.text(n > 999 ? '999+' : '$n'), findsOneWidget);
+              expect(mark.overlaps(face), isTrue);
+              expect(mark.top, greaterThan(face.center.dy));
+              expect(mark.center.dx, greaterThan(face.center.dx));
+              expect(mark.right, greaterThan(face.right));
+              expect(mark.bottom, greaterThan(face.bottom));
+              expect(row.contains(mark.bottomRight), isTrue);
+              expect(row.contains(mark.topLeft), isTrue);
+              final old = hits;
+              await t.tapAt(mark.center);
+              await t.pumpAndSettle();
+              expect(hits, old + 1);
+            }
+            expect(t.takeException(), isNull);
+          }
+        }
+      },
+    );
     testWidgets('atlas4 unread geometry and semantics at $scale', (t) async {
       Rect? icon, label;
-      for (final count in [0, 1, 9, 99, 152]) {
+      for (final count in [
+        0,
+        1,
+        9,
+        10,
+        99,
+        100,
+        303,
+        998,
+        999,
+        1000,
+        7939,
+        931380,
+        0,
+      ]) {
         await t.pumpWidget(
           MaterialApp(
             theme: grchatDark,
@@ -221,13 +595,35 @@ void main() {
         expect(lr, label ??= lr);
         expect(ir.center.dx, closeTo(lr.center.dx, 0.01));
         if (count > 0) {
-          final mark = t.getRect(find.text(count > 99 ? '99+' : '$count'));
-          expect(mark.top, greaterThanOrEqualTo(ir.bottom - 0.1));
+          final badge = find.byType(AtlasUnreadBadge);
+          expect(
+            find.descendant(
+              of: badge,
+              matching: find.text(count > 999 ? '999+' : '$count'),
+            ),
+            findsOneWidget,
+          );
+          final mark = t.getRect(badge);
+          final tile = t.getRect(find.byType(AtlasNavigationItem));
+          expect(mark.overlaps(ir), isTrue);
+          expect(mark.top, greaterThan(ir.center.dy));
           expect(mark.bottom, lessThanOrEqualTo(lr.top + 0.1));
           expect(mark.center.dx, greaterThan(ir.center.dx));
+          expect(tile.contains(mark.bottomRight), isTrue);
+          expect(tile.contains(mark.topLeft), isTrue);
+          if (scale == 1 && count < 10) {
+            expect(mark.center.dx - ir.center.dx, closeTo(13, 0.1));
+            expect(mark.center.dy - ir.center.dy, closeTo(11, 0.1));
+          }
           expect(
             t.getSemantics(find.byType(AtlasNavigationItem)).value,
             contains('$count'),
+          );
+        } else {
+          expect(find.byType(AtlasUnreadBadge), findsNothing);
+          expect(
+            t.getSemantics(find.byType(AtlasNavigationItem)).value,
+            isEmpty,
           );
         }
         expect(t.takeException(), isNull);
@@ -346,13 +742,13 @@ void main() {
         findsNothing,
       );
       expect(
-        find.descendant(of: _row('Борис'), matching: find.text('99+')),
-        findsNothing,
+        find.descendant(of: _row('Борис'), matching: find.text('178')),
+        findsOneWidget,
       );
       expect(
         find.descendant(
           of: find.byType(CommunityRail),
-          matching: find.text('99+'),
+          matching: find.text('178'),
         ),
         findsWidgets,
       );
@@ -436,6 +832,131 @@ void main() {
       expect(t.takeException(), isNull);
     },
   );
+  testWidgets(
+    'mouse drag keeps the live editor and Escape cancels only the drag',
+    (t) async {
+      await _mount(t, 1440, scale: 2);
+      final sidebar = find.byType(ContextSidebar);
+      final width = t.getSize(sidebar).width;
+      await t.showKeyboard(_field);
+      const value = TextEditingValue(
+        text: 'Встретимся у причала',
+        selection: TextSelection(baseOffset: 2, extentOffset: 7),
+        composing: TextRange(start: 1, end: 9),
+      );
+      t.testTextInput.updateEditingValue(value);
+      await t.pumpAndSettle();
+      final editor = t.element(_field);
+      final input = t.widget<TextField>(_field);
+
+      void checkEditor() {
+        expect(t.element(_field), same(editor));
+        expect(input.focusNode!.hasPrimaryFocus, isTrue);
+        expect(t.testTextInput.hasAnyClients, isTrue);
+        expect(input.controller!.value, value);
+        expect(t.takeException(), isNull);
+      }
+
+      final mouse = await t.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: Offset.zero);
+      addTearDown(mouse.removePointer);
+      Future<void> start() async {
+        await mouse.down(t.getCenter(_handle));
+        await t.pump();
+        checkEditor();
+        await mouse.moveBy(const Offset(-270, 0));
+        await t.pumpAndSettle();
+        expect(t.getSize(sidebar).width, SidebarGeometry.collapsed);
+        checkEditor();
+      }
+
+      await start();
+      expect(await t.sendKeyEvent(LogicalKeyboardKey.escape), isTrue);
+      await t.pumpAndSettle();
+      expect(t.getSize(sidebar).width, width);
+      checkEditor();
+      await mouse.moveBy(const Offset(15, 0));
+      await mouse.up();
+      await t.pumpAndSettle();
+      expect(t.getSize(sidebar).width, width);
+      checkEditor();
+
+      await start();
+      await mouse.cancel();
+      await t.pumpAndSettle();
+      expect(t.getSize(sidebar).width, width);
+      checkEditor();
+
+      await start();
+      t.view.physicalSize = const Size(320, 600);
+      await t.pumpAndSettle();
+      expect(_handle, findsNothing);
+      checkEditor();
+      await mouse.up();
+      t.view.physicalSize = const Size(1440, 600);
+      await t.pumpAndSettle();
+      expect(t.getSize(sidebar).width, width);
+      checkEditor();
+
+      await start();
+      await mouse.up();
+      await t.pumpAndSettle();
+      expect(t.getSize(sidebar).width, SidebarGeometry.collapsed);
+      checkEditor();
+    },
+  );
+
+  testWidgets('Escape in a narrow chat stays with an active IME', (t) async {
+    await _mount(t, 320, scale: 2);
+    await t.showKeyboard(_field);
+    const value = TextEditingValue(
+      text: 'Встреча',
+      selection: TextSelection.collapsed(offset: 7),
+      composing: TextRange(start: 0, end: 7),
+    );
+    t.testTextInput.updateEditingValue(value);
+    await t.pumpAndSettle();
+    final input = t.widget<TextField>(_field);
+    final handled = await t.sendKeyEvent(LogicalKeyboardKey.escape);
+    await t.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('chat.editor')).hitTestable(),
+      findsOneWidget,
+    );
+    expect(input.focusNode!.hasPrimaryFocus, isTrue);
+    expect(input.controller!.value, value);
+    expect(handled, isFalse);
+    t.testTextInput.updateEditingValue(
+      value.copyWith(composing: TextRange.empty),
+    );
+    await t.pump();
+    expect(await t.sendKeyEvent(LogicalKeyboardKey.escape), isTrue);
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('chat.editor')), findsNothing);
+    expect(_row('Борис').hitTestable(), findsOneWidget);
+  });
+
+  testWidgets('Enter belongs to the IME until composition is committed', (
+    t,
+  ) async {
+    await _mount(t, 400, scale: 2);
+    await t.showKeyboard(_field);
+    const value = TextEditingValue(
+      text: 'Встреча',
+      selection: TextSelection.collapsed(offset: 7),
+      composing: TextRange(start: 0, end: 7),
+    );
+    t.testTextInput.updateEditingValue(value);
+    await t.pumpAndSettle();
+    final input = t.widget<TextField>(_field);
+    final handled = await t.sendKeyEvent(LogicalKeyboardKey.enter);
+    await t.pump();
+    expect(input.focusNode!.hasPrimaryFocus, isTrue);
+    expect(input.controller!.value, value);
+    expect(handled, isFalse);
+    expect(t.takeException(), isNull);
+  });
+
   testWidgets('atlas4 interrupted drag never replaces the last saved width', (
     t,
   ) async {

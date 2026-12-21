@@ -5,11 +5,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import '../widgets/action_hints.dart';
-import '../app/providers.dart';
 import '../app/appearance.dart' show isolatedStartupCheck;
+import '../app/providers.dart';
 import '../app/theme.dart';
 import '../settings/theme_picker.dart';
+import '../widgets/action_hints.dart';
+import '../widgets/atlas_motion.dart';
 import '../widgets/code_input.dart';
 import '../widgets/connection_banner.dart';
 import 'auth_repository.dart';
@@ -380,126 +381,166 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
                                     borderRadius: BorderRadius.circular(24),
                                   )
                                 : null,
-                            child: ListView(
-                              key: AuthScreen.formKey,
-                              shrinkWrap: true,
-                              padding: const EdgeInsets.all(28),
-                              children: [
-                                if (!wide) ...[
-                                  const Align(
-                                    alignment: Alignment.centerLeft,
-                                    child: _Logo(),
-                                  ),
-                                  const SizedBox(height: 18),
-                                ],
-                                Row(
-                                  children: [
-                                    Expanded(
-                                      child: Text(
-                                        _title(),
-                                        style: TextStyle(
-                                          color: colors.textPrimary,
-                                          fontSize:
-                                              wide &&
-                                                  constraints.maxWidth >= 1020
-                                              ? 34
-                                              : 26,
-                                          fontWeight: FontWeight.w700,
-                                          letterSpacing: -.7,
-                                        ),
-                                      ),
+                            child: AtlasEnter(
+                              ms: 250,
+                              trigger: _mode,
+                              alpha: 0,
+                              offset: const Offset(0, 7),
+                              child: ListView(
+                                key: AuthScreen.formKey,
+                                shrinkWrap: true,
+                                padding: const EdgeInsets.all(28),
+                                children: [
+                                  if (!wide) ...[
+                                    const Align(
+                                      alignment: Alignment.centerLeft,
+                                      child: _Logo(),
                                     ),
-                                    if (_development)
-                                      IconButton(
-                                        key: const ValueKey('auth.connection'),
-                                        tooltip: 'Настройки подключения',
-                                        icon: const Icon(Icons.tune_rounded),
-                                        isSelected: _connectionVisible,
-                                        onPressed: _busy
-                                            ? null
-                                            : () => setState(
-                                                () => _connectionVisible =
-                                                    !_connectionVisible,
-                                              ),
-                                      ),
-                                    IconButton(
-                                      tooltip: 'Выбрать цветовую тему',
-                                      icon: const Icon(
-                                        Icons.brightness_6_outlined,
-                                      ),
-                                      onPressed: () =>
-                                          ThemePicker.show(context),
-                                    ).labelOnly,
+                                    const SizedBox(height: 18),
                                   ],
-                                ),
-                                const SizedBox(height: 24),
-                                if (hints != null &&
-                                    _mode != _Mode.code &&
-                                    _mode != _Mode.resetConfirm)
-                                  Padding(
-                                    padding: const EdgeInsets.only(bottom: 12),
-                                    child: Text(
-                                      switch (_mode) {
-                                        _Mode.login => hints.login,
-                                        _Mode.register => hints.register,
-                                        _ => hints.address,
-                                      },
-                                      style: TextStyle(
-                                        color: colors.textSecondary,
-                                      ),
-                                    ),
-                                  ),
-                                ..._modeFields(colors, hints),
-                                if (_error != null || _status != null) ...[
-                                  const SizedBox(height: 8),
-                                  Semantics(
-                                    liveRegion: true,
-                                    child: Text(
-                                      (_error ?? _status)!,
-                                      style: TextStyle(
-                                        color: _error != null
-                                            ? colors.danger
-                                            : colors.textMuted,
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                                if (_connectionVisible) ...[
-                                  const SizedBox(height: 12),
                                   Row(
                                     children: [
                                       Expanded(
-                                        flex: 3,
-                                        child: _field(
-                                          _host,
-                                          'Сервер',
-                                          keyboard: TextInputType.url,
-                                          showLabel: true,
-                                          onChanged: _editEndpoint,
+                                        child: Text(
+                                          _title(),
+                                          style: TextStyle(
+                                            color: colors.textPrimary,
+                                            fontSize:
+                                                wide &&
+                                                    constraints.maxWidth >= 1020
+                                                ? 34
+                                                : 26,
+                                            fontWeight: FontWeight.w700,
+                                            letterSpacing: -.7,
+                                          ),
                                         ),
                                       ),
-                                      const SizedBox(width: 8),
-                                      Expanded(
-                                        child: _field(
-                                          _port,
-                                          'Порт',
-                                          keyboard: TextInputType.number,
-                                          showLabel: true,
-                                          onChanged: _editEndpoint,
+                                      if (_development)
+                                        IconButton(
+                                          style: IconButton.styleFrom(
+                                            minimumSize: const Size(44, 44),
+                                            visualDensity:
+                                                VisualDensity.standard,
+                                          ),
+                                          key: const ValueKey(
+                                            'auth.connection',
+                                          ),
+                                          tooltip: 'Настройки подключения',
+                                          icon: const Icon(Icons.tune_rounded),
+                                          isSelected: _connectionVisible,
+                                          onPressed: _busy
+                                              ? null
+                                              : () => setState(
+                                                  () => _connectionVisible =
+                                                      !_connectionVisible,
+                                                ),
                                         ),
-                                      ),
+                                      IconButton(
+                                        style: IconButton.styleFrom(
+                                          minimumSize: const Size(44, 44),
+                                          visualDensity: VisualDensity.standard,
+                                        ),
+                                        tooltip: 'Выбрать цветовую тему',
+                                        icon: const Icon(
+                                          Icons.brightness_6_outlined,
+                                        ),
+                                        onPressed: () =>
+                                            ThemePicker.show(context),
+                                      ).labelOnly,
                                     ],
                                   ),
+                                  const SizedBox(height: 24),
+                                  if (hints != null &&
+                                      _mode != _Mode.code &&
+                                      _mode != _Mode.resetConfirm)
+                                    Padding(
+                                      padding: const EdgeInsets.only(
+                                        bottom: 12,
+                                      ),
+                                      child: Text(
+                                        switch (_mode) {
+                                          _Mode.login => hints.login,
+                                          _Mode.register => hints.register,
+                                          _ => hints.address,
+                                        },
+                                        style: TextStyle(
+                                          color: colors.textSecondary,
+                                        ),
+                                      ),
+                                    ),
+                                  ..._modeFields(colors, hints),
+                                  if (_error != null || _status != null) ...[
+                                    const SizedBox(height: 8),
+                                    AtlasEnter(
+                                      ms: 175,
+                                      trigger: (_error, _status),
+                                      offset: const Offset(0, 8),
+                                      alpha: 0,
+                                      child: Semantics(
+                                        liveRegion: true,
+                                        child: Text(
+                                          (_error ?? _status)!,
+                                          style: TextStyle(
+                                            color: _error != null
+                                                ? colors.danger
+                                                : colors.textMuted,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                  if (_connectionVisible) ...[
+                                    const SizedBox(height: 12),
+                                    Row(
+                                      children: [
+                                        Expanded(
+                                          flex: 3,
+                                          child: _field(
+                                            _host,
+                                            'Сервер',
+                                            keyboard: TextInputType.url,
+                                            showLabel: true,
+                                            onChanged: _editEndpoint,
+                                          ),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Expanded(
+                                          child: _field(
+                                            _port,
+                                            'Порт',
+                                            keyboard: TextInputType.number,
+                                            showLabel: true,
+                                            onChanged: _editEndpoint,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ],
+                                  const SizedBox(height: 16),
+                                  AtlasInteraction(
+                                    child: AtlasPart(
+                                      ms: 180,
+                                      press: .986,
+                                      offset: const Offset(0, -1),
+                                      child: FilledButton(
+                                        style: FilledButton.styleFrom(
+                                          minimumSize: const Size(44, 44),
+                                          visualDensity: VisualDensity.standard,
+                                        ),
+                                        key: const ValueKey(
+                                          'registration.submit',
+                                        ),
+                                        onPressed: _canSubmit ? _submit : null,
+                                        child: Text(
+                                          _busy ? '...' : _submitLabel(),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(height: 8),
+                                  ..._switchLinks(colors),
                                 ],
-                                const SizedBox(height: 16),
-                                FilledButton(
-                                  key: const ValueKey('registration.submit'),
-                                  onPressed: _canSubmit ? _submit : null,
-                                  child: Text(_busy ? '...' : _submitLabel()),
-                                ),
-                                const SizedBox(height: 8),
-                                ..._switchLinks(colors),
-                              ],
+                              ),
                             ),
                           ),
                         ),
@@ -612,6 +653,10 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
       };
 
   Widget _link(String label, VoidCallback action) => TextButton(
+    style: TextButton.styleFrom(
+      minimumSize: const Size(44, 44),
+      visualDensity: VisualDensity.standard,
+    ),
     onPressed: _busy
         ? null
         : () {
@@ -814,9 +859,16 @@ class _SignInIdentity extends StatelessWidget {
       child: Stack(
         fit: StackFit.expand,
         children: [
-          ClipRRect(
-            borderRadius: BorderRadius.circular(20),
-            child: const WelcomeCanvas(),
+          AtlasEnter(
+            ms: 520,
+            curve: const Cubic(.23, .82, .22, 1),
+            offset: const Offset(0, 12),
+            scale: .98,
+            alpha: 0,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(20),
+              child: const WelcomeCanvas(),
+            ),
           ),
           Padding(
             padding: const EdgeInsets.all(38),
@@ -826,14 +878,30 @@ class _SignInIdentity extends StatelessWidget {
                 direction: Axis.vertical,
                 spacing: 10,
                 children: [
-                  const _Logo(),
-                  Text(
-                    'GRChat',
-                    style: TextStyle(
-                      color: colors.textPrimary,
-                      fontWeight: FontWeight.w800,
-                      fontSize: 50,
-                      letterSpacing: -1.7,
+                  const AtlasEnter(
+                    ms: 520,
+                    delay: 220,
+                    curve: Cubic(.23, .82, .22, 1),
+                    offset: Offset(0, 12),
+                    scale: .98,
+                    alpha: 0,
+                    child: _Logo(),
+                  ),
+                  AtlasEnter(
+                    ms: 520,
+                    delay: 440,
+                    curve: const Cubic(.23, .82, .22, 1),
+                    offset: const Offset(0, 12),
+                    scale: .98,
+                    alpha: 0,
+                    child: Text(
+                      'GRChat',
+                      style: TextStyle(
+                        color: colors.textPrimary,
+                        fontWeight: FontWeight.w800,
+                        fontSize: 50,
+                        letterSpacing: -1.7,
+                      ),
                     ),
                   ),
                 ],

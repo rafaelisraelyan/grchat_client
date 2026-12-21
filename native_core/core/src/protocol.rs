@@ -14,6 +14,30 @@ pub const MAX_REQUEST: usize = 64 * 1024;
 /// Server-to-client pages and four-chunk file windows exceed MAX_REQUEST.
 /// A default server outbound buffer of 4 Mi UTF-16 code units fits in 12 MiB.
 pub const MAX_RESPONSE: usize = 12 * 1024 * 1024;
+const RETAINED_BYTES: usize = 256 * 1024;
+
+/// One complete JSONL envelope. Only the routing code may take ownership.
+/// A callback that ignores a malformed or obsolete response pays no copy.
+pub(crate) struct ReceivedLine<'a>(&'a mut BytesMut);
+
+impl ReceivedLine<'_> {
+    pub(crate) fn bytes(&mut self) -> &mut [u8] {
+        self.0.as_mut()
+    }
+
+    pub(crate) fn into_text(self) -> Result<String, Fault> {
+        let bytes = if self.0.len() > RETAINED_BYTES {
+            // This staging allocation would be discarded anyway. Remove
+            // spare capacity so the event byte budget still covers the
+            // entire buffer, even after a power-of-two growth step.
+            let owned: Vec<u8> = std::mem::take(self.0).into();
+            owned.into_boxed_slice().into_vec()
+        } else {
+            self.0.to_vec()
+        };
+        String::from_utf8(bytes).map_err(|_| Fault::Invalid)
+    }
+}
 
 #[derive(Default)]
 pub struct Lines {
@@ -26,8 +50,16 @@ impl Lines {
     /// mid-message. split_off is avoided to keep the staging buffer reusable.
     pub fn feed(
         &mut self,
-        mut bytes: &[u8],
+        bytes: &[u8],
         mut on_line: impl FnMut(&mut [u8]) -> Result<(), Fault>,
+    ) -> Result<(), Fault> {
+        self.feed_received(bytes, |mut line| on_line(line.bytes()))
+    }
+
+    pub(crate) fn feed_received(
+        &mut self,
+        mut bytes: &[u8],
+        mut on_line: impl FnMut(ReceivedLine<'_>) -> Result<(), Fault>,
     ) -> Result<(), Fault> {
         while !bytes.is_empty() {
             let at = memchr::memchr(b'\n', bytes);
@@ -44,11 +76,12 @@ impl Lines {
             }
             let len = self.pending.len() - usize::from(self.pending.last() == Some(&b'\r'));
             if len > 0 {
-                on_line(&mut self.pending[..len])?;
+                self.pending.truncate(len);
+                on_line(ReceivedLine(&mut self.pending))?;
             }
             self.pending.clear();
             // Don't retain a large history page for the lifetime of a connection.
-            if self.pending.capacity() > 256 * 1024 {
+            if self.pending.capacity() > RETAINED_BYTES {
                 self.pending = BytesMut::new();
             }
             bytes = &bytes[take + 1..];
@@ -60,6 +93,10 @@ impl Lines {
         !self.pending.is_empty()
     }
 }
+
+#[cfg(test)]
+#[path = "storage_probe.rs"]
+mod storage_probe;
 
 pub fn new_request_id() -> String {
     uuid::Uuid::new_v4().to_string()

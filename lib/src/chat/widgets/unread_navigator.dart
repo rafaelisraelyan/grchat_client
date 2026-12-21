@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../app/theme.dart';
+import 'atlas_unread_badge.dart';
 
 /// Lives in the history Stack. Only the visible capsule participates in hit testing.
 class UnreadNavigator extends StatelessWidget {
@@ -80,7 +81,7 @@ class UnreadNavigator extends StatelessWidget {
                       vertical: 2,
                     ),
                     child: Text(
-                      count > 99 ? '99+' : '$count',
+                      AtlasUnreadBadge.label(count),
                       textAlign: TextAlign.center,
                       style: TextStyle(
                         color: colors.textPrimary,

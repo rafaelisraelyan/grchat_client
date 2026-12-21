@@ -6,6 +6,7 @@ import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:video_player/video_player.dart';
 
+import '../app/file_activity.dart';
 import '../app/providers.dart';
 import '../chat/file_api.dart';
 import '../chat/home_state.dart';
@@ -29,6 +30,7 @@ class MediaPlaybackState {
     this.rate = 1,
     this.videoController,
     this.muted = false,
+    this.protectedSource = false,
   });
 
   final String? id;
@@ -40,6 +42,7 @@ class MediaPlaybackState {
   final double rate;
   final VideoPlayerController? videoController;
   final bool muted;
+  final bool protectedSource;
 
   MediaPlaybackState withChanges({
     MediaPlaybackPhase? phase,
@@ -61,10 +64,11 @@ class MediaPlaybackState {
         ? null
         : videoController ?? this.videoController,
     muted: muted ?? this.muted,
+    protectedSource: protectedSource,
   );
 }
 
-typedef _PlaybackSource = ({String path, Future<void> Function()? release});
+typedef PlaybackSource = ({String path, Future<void> Function()? release});
 typedef _PreviewRange = ({Duration start, Duration end});
 
 /// One media player for the window. Opening another item releases the
@@ -260,17 +264,79 @@ class MediaPlayback extends Notifier<MediaPlaybackState> {
     await _toggleCurrent(id);
   }
 
+  /// Resume only the source whose permission was just checked. A call or
+  /// logout can arrive even while the decoder is rewinding a completed item.
+  Future<void> resumeQueueAudio(String id, bool Function() permitted) =>
+      _command((player, before) async {
+        if (before.id != id || !permitted()) return null;
+        final restart = before.phase == MediaPlaybackPhase.complete;
+        if (!restart && before.phase != MediaPlaybackPhase.paused) return null;
+        if (restart) await player.seek(Duration.zero);
+        if (!permitted()) return null;
+        await player.play();
+        return (MediaPlaybackState current) => current.withChanges(
+          phase: MediaPlaybackPhase.playing,
+          position: restart ? Duration.zero : null,
+        );
+      });
+
+  /// Queue audio uses the very same serialized decoder, cancellation
+  /// and source lease as a note, a draft preview or the private viewer.
+  Future<void> openQueueAudio({
+    required String id,
+    required String? channelId,
+    required String mime,
+    required String extension,
+    required int Function() sizeBytes,
+    required int durationMs,
+    required Duration cursor,
+    required double Function() volume,
+    required double Function() rate,
+    required Future<PlaybackSource> Function(MediaTransferCancellation) load,
+  }) => _start(
+    id: id,
+    channelId: channelId,
+    kind: MediaMessageKind.voice,
+    durationMs: durationMs,
+    load: load,
+    position: cursor,
+    audio: (
+      mime: mime,
+      extension: extension,
+      sizeBytes: sizeBytes,
+      volume: volume,
+      rate: rate,
+    ),
+  );
+
   /// Owns the authenticated buffer until the decoder is released. Never pass
   /// private bytes to NativeMediaFile, a preview, or the ordinary disk cache.
   Future<void> openSecureAttachment(
     String id,
     Uint8List data, {
     required bool voice,
+    bool Function()? permitted,
+    Future<void>? revoked,
   }) async {
     if (!Platform.isWindows) {
       throw UnsupportedError('Private playback unavailable');
     }
+    final before = _generation;
+    if (permitted?.call() == false) {
+      data.fillRange(0, data.length, 0);
+      throw const MediaTransferCancelled();
+    }
     final stream = voice ? null : await SecureVideoSource.open(data);
+    if (permitted != null &&
+        (_disposed || before != _generation || !permitted())) {
+      await stream?.close();
+      data.fillRange(0, data.length, 0);
+      throw const MediaTransferCancelled();
+    }
+    if (revoked != null && stream != null) {
+      // Stop serving ranges immediately even if decoder disposal is queued.
+      unawaited(revoked.then((_) => stream.close()));
+    }
     await _start(
       id: id,
       kind: voice ? MediaMessageKind.voice : MediaMessageKind.video,
@@ -307,11 +373,20 @@ class MediaPlayback extends Notifier<MediaPlaybackState> {
     String? channelId,
     required MediaMessageKind kind,
     required int durationMs,
-    required Future<_PlaybackSource> Function(MediaTransferCancellation) load,
+    required Future<PlaybackSource> Function(MediaTransferCancellation) load,
+    ({
+      String mime,
+      String extension,
+      int Function() sizeBytes,
+      double Function() volume,
+      double Function() rate,
+    })?
+    audio,
     _PreviewRange? previewRange,
     Duration position = Duration.zero,
     bool autoPlay = true,
-  }) async {
+  }) => windowFiles.privateTransfer(() async {
+    // Includes preparation of local short-path copies, even with no download.
     if (_disposed) {
       if (attachment) {
         await (await load(MediaTransferCancellation())).release?.call();
@@ -328,7 +403,9 @@ class MediaPlayback extends Notifier<MediaPlaybackState> {
       phase: MediaPlaybackPhase.loading,
       duration: Duration(milliseconds: durationMs),
       position: position,
-      rate: kind == MediaMessageKind.voice ? _rate : 1,
+      rate: audio?.rate() ?? (kind == MediaMessageKind.voice ? _rate : 1),
+      muted: audio?.volume() == 0,
+      protectedSource: privateAudio != null || privateVideo != null,
     );
     try {
       await _serialize(_release);
@@ -341,7 +418,8 @@ class MediaPlayback extends Notifier<MediaPlaybackState> {
           native = await NativeMediaFile.open(
             File(source.path),
             video: kind == MediaMessageKind.video,
-            maxBytes: kind.maxBytes,
+            maxBytes: audio?.sizeBytes() ?? kind.maxBytes,
+            audioExtension: audio?.extension,
             cancelled: () => cancellation.isCancelled,
           );
         }
@@ -368,7 +446,10 @@ class MediaPlayback extends Notifier<MediaPlaybackState> {
           MediaMessageKind.voice => _VoicePlayback(
             ref.read(mediaAudioPlayerFactoryProvider)(),
             privateAudio == null
-                ? DeviceFileSource(native!.file.path, mimeType: 'audio/mp4')
+                ? DeviceFileSource(
+                    native!.file.path,
+                    mimeType: audio?.mime ?? 'audio/mp4',
+                  )
                 : BytesSource(privateAudio),
           ),
           MediaMessageKind.video => _VideoPlayback(
@@ -410,14 +491,38 @@ class MediaPlayback extends Notifier<MediaPlaybackState> {
                 ? player.controller.value.duration
                 : null,
           );
-        } else if (privateAudio != null && player is _VoicePlayback) {
-          final duration = await player.audio.getDuration();
-          if (!_isCurrent(generation)) return;
-          state = state.withChanges(actualDuration: duration);
+        } else if (player is _VoicePlayback) {
+          if (privateAudio != null || (audio != null && durationMs == 0)) {
+            final duration = await player.audio.getDuration();
+            if (!_isCurrent(generation)) return;
+            state = state.withChanges(actualDuration: duration);
+          }
+          if (audio != null) {
+            if (position > Duration.zero && position < state.duration) {
+              await player.seek(position);
+              if (!_isCurrent(generation)) return;
+            }
+            // A transfer can span a mute/volume change. Apply the latest
+            // setting before resume, even if a platform command was pending.
+            while (_isCurrent(generation)) {
+              final volume = audio.volume();
+              await player.audio.setVolume(volume.clamp(0, 1));
+              if (!_isCurrent(generation)) return;
+              if (volume != audio.volume()) continue;
+              final rate = audio.rate();
+              state = state.withChanges(
+                rate: rates.contains(rate) ? rate : 1,
+                muted: volume == 0,
+              );
+              break;
+            }
+          }
         }
+        if (!_isCurrent(generation)) return;
         if (autoPlay) await player.play();
-        if (player is _VoicePlayback && _rate != 1) {
-          await player.audio.setPlaybackRate(_rate);
+        if (!_isCurrent(generation)) return;
+        if (player is _VoicePlayback && state.rate != 1) {
+          await player.audio.setPlaybackRate(state.rate);
         }
         if (_isCurrent(generation) &&
             state.phase == MediaPlaybackPhase.loading) {
@@ -432,7 +537,7 @@ class MediaPlayback extends Notifier<MediaPlaybackState> {
     } catch (_) {
       await _fail(generation);
     }
-  }
+  });
 
   Future<void> pause() async {
     if (_disposed) return;

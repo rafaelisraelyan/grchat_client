@@ -1,3 +1,5 @@
+import 'message_arrivals.dart';
+
 import 'dart:async';
 import 'dart:typed_data';
 
@@ -541,7 +543,9 @@ class HomeState extends Notifier<HomeData> {
   // reply. Keep the affected rows until the initial page is installed.
   final _duringLoad = <Map<String, dynamic>>[];
   bool _overflow = false;
+  final arrivals = MessageArrivals();
   void _startPage() {
+    arrivals.reset();
     _duringLoad.clear();
     _overflow = false;
   }
@@ -1451,7 +1455,8 @@ class HomeState extends Notifier<HomeData> {
     }
     if ((supported || conn.cacheEndpoint != null) &&
         (scope is ChannelScope || scope is DmScope)) {
-      await repo.messageAction(
+      final revision = arrivals.revision;
+      final ack = await repo.messageAction(
         'message_send',
         text: t,
         requestId: newClientRequestId(),
@@ -1459,6 +1464,11 @@ class HomeState extends Notifier<HomeData> {
         channelId: scope is ChannelScope ? scope.channel.id : null,
         dmId: scope is DmScope ? scope.thread.id : null,
       );
+      if (_isCurrentScope(epoch) &&
+          generation == conn.socketGeneration &&
+          ack['type'] == 'message_sent') {
+        arrivals.confirmed(revision, ack['message_id']);
+      }
     } else if (scope is ChannelScope) {
       await repo.sendChannel(scope.channel.id, t);
     } else if (scope is DmScope) {
@@ -1555,6 +1565,8 @@ class HomeState extends Notifier<HomeData> {
       case 'dms_changed':
       case 'account_changed':
         unawaited(refreshDms());
+      case 'social_membership_changed':
+        unawaited(refresh().catchError((Object _) {}));
       case 'social_changed':
         if (ev['privacy'] == true) unawaited(refreshDms());
       case 'read_changed':
@@ -1569,6 +1581,9 @@ class HomeState extends Notifier<HomeData> {
         final tracked = _syncedReads && !msg.isPost && !msg.isCall;
         if (scope?.key == key) {
           if (state.messages.any((m) => m.id == msg.id)) return;
+          if (!msg.isCall && !msg.isPost && !state.loading) {
+            arrivals.inserted(msg.id);
+          }
           state = state.copyWith(messages: [...state.messages, msg]);
         }
         if (ev['is_saved'] == true) return;
@@ -1639,6 +1654,9 @@ class HomeState extends Notifier<HomeData> {
         _syncAfterPush(ev);
         final deletedId = ev['message_id']?.toString();
         if (deletedId != null) {
+          if (!state.loading && state.messages.any((m) => m.id == deletedId)) {
+            arrivals.removed(deletedId);
+          }
           ref.read(mediaPlaybackProvider.notifier).stopMessage(deletedId);
         }
         state = state.copyWith(

@@ -19,8 +19,14 @@ final class _TlsGate {
 
   int get port => _listener.port;
 
-  static Future<_TlsGate> start(int targetPort) async {
-    final listener = await ServerSocket.bind('127.0.0.1', 0);
+  static Future<_TlsGate> start(
+    int targetPort, {
+    bool mismatchedHost = false,
+  }) async {
+    final listener = await ServerSocket.bind(
+      mismatchedHost ? '127.0.0.2' : '127.0.0.1',
+      0,
+    );
     final gate = _TlsGate(listener);
     listener.listen((client) async {
       gate.accepted++;

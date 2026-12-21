@@ -1,3 +1,5 @@
+import '../widgets/atlas_motion.dart';
+
 import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' show lerpDouble;
@@ -471,7 +473,8 @@ class _CallOverlayHostState extends ConsumerState<CallOverlayHost>
     // pill would strand the call with no way to accept it.
     final mini = call.minimized && call.onAccept == null;
     final previewNow = ref.watch(miniPreviewVisibleProvider);
-    if (_morphCall != call.sessionId) {
+    final entering = _morphCall != call.sessionId;
+    if (entering) {
       final first = _morphCall == null && _settled == null;
       final target = mini ? 1.0 : 0.0;
       _morphCall = call.sessionId;
@@ -595,11 +598,19 @@ class _CallOverlayHostState extends ConsumerState<CallOverlayHost>
                         return true;
                       },
                       child: SizeChangedLayoutNotifier(
-                        child: CallWindow(
-                          key: _measureKey,
-                          call: call,
-                          secs: _secs,
-                          media: _mediaFor(call),
+                        child: AtlasEnter(
+                          ms: 205,
+                          onMount: entering,
+                          trigger: call.sessionId,
+                          alpha: 0,
+                          offset: const Offset(0, 9),
+                          scale: .976,
+                          child: CallWindow(
+                            key: _measureKey,
+                            call: call,
+                            secs: _secs,
+                            media: _mediaFor(call),
+                          ),
                         ),
                       ),
                     ),

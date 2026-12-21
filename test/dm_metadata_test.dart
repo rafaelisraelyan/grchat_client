@@ -332,7 +332,7 @@ void main() {
           ),
         ),
       );
-      expect(find.text('99+'), findsOneWidget);
+      expect(find.text('103'), findsOneWidget);
       expect(find.text('Первая строка Вторая строка'), findsOneWidget);
       expect(t.takeException(), isNull);
     }

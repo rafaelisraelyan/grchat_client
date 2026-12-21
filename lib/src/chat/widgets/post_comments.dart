@@ -4,9 +4,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../widgets/action_hints.dart';
 import '../../app/providers.dart';
 import '../../app/theme.dart';
+import '../../widgets/action_hints.dart';
+import '../../widgets/atlas_motion.dart';
 import '../../widgets/avatar.dart';
 import '../../widgets/esc_pop.dart';
 import '../post_repository.dart';
@@ -757,6 +758,7 @@ class _CommentList extends StatelessWidget {
                   ),
                 ),
                 PopupMenuButton<_CommentAction>(
+                  popUpAnimationStyle: AtlasMotion.menu(context),
                   tooltip: 'Действия с комментарием',
                   onSelected: (action) => onAction(action, comment),
                   enabled: !state.writing && !state.loading,

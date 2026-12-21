@@ -1,16 +1,32 @@
+import 'atlas_motion.dart';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 /// showDialog with Esc-to-close (§81). Drop-in replacement.
-Future<T?> showEscDialog<T>(
-    {required BuildContext context,
-    required Widget Function(BuildContext) builder,
-    bool autofocus = true}) {
+Future<T?> showEscDialog<T>({
+  required BuildContext context,
+  required Widget Function(BuildContext) builder,
+  bool autofocus = true,
+}) {
   return showDialog<T>(
-      context: context,
-      builder: (ctx) =>
-          EscPop(autofocus: autofocus, child: builder(ctx)));
+    context: context,
+    animationStyle: AnimationStyle(
+      duration: AtlasMotion.duration(context, 170),
+      reverseDuration: AtlasMotion.duration(context, 150),
+      curve: AtlasMotion.ease,
+    ),
+    builder: (ctx) => AtlasEnter(
+      ms: 205,
+      alpha: 1,
+      offset: const Offset(0, 9),
+      scale: .976,
+      boundary: true,
+      child: EscPop(autofocus: autofocus, child: builder(ctx)),
+    ),
+  );
 }
+
 /// Closes the enclosing dialog on Esc (§81). Wrap dialog content with it.
 ///
 /// Needs focus somewhere in the subtree to receive the key: pass

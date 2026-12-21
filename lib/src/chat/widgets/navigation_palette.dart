@@ -142,11 +142,13 @@ class UniversalSearchPage extends ConsumerWidget {
     super.key,
     required this.recentKeys,
     required this.onBack,
+    this.backLabel,
     this.onPost,
   });
 
   final List<String> recentKeys;
   final VoidCallback onBack;
+  final String? backLabel;
   final void Function(ChannelScope, String)? onPost;
 
   @override
@@ -162,6 +164,7 @@ class UniversalSearchPage extends ConsumerWidget {
             initialMode: _NavigationMode.places,
             recentKeys: recentKeys,
             onBack: onBack,
+            backLabel: backLabel,
             onPost: onPost,
             onAnswer: (answer) async {
               await _applyNavigationAnswer(context, ref, answer, account);
@@ -180,6 +183,7 @@ class _NavigationPalette extends ConsumerStatefulWidget {
     required this.recentKeys,
     super.key,
     this.onBack,
+    this.backLabel,
     this.onAnswer,
     this.onPost,
   });
@@ -187,6 +191,7 @@ class _NavigationPalette extends ConsumerStatefulWidget {
   final _NavigationMode initialMode;
   final List<String> recentKeys;
   final VoidCallback? onBack;
+  final String? backLabel;
   final void Function(ChannelScope, String)? onPost;
   final ValueChanged<_NavigationAnswer>? onAnswer;
 
@@ -573,7 +578,7 @@ class _NavigationPaletteState extends ConsumerState<_NavigationPalette> {
           children: [
             if (embedded)
               IconButton(
-                tooltip: 'Назад к переписке',
+                tooltip: widget.backLabel ?? 'Назад к переписке',
                 icon: const Icon(Icons.arrow_back),
                 onPressed: widget.onBack,
               ).labelOnly,
@@ -923,6 +928,7 @@ Future<void> showForwardCopy(
   ValueNotifier<bool>? galleryActive,
   bool verified = false,
   List<Message>? selection,
+  PublicationSource? publication,
 }) async {
   final container = ProviderScope.containerOf(context, listen: false);
   final session = container.read(sessionProvider);
@@ -931,9 +937,16 @@ Future<void> showForwardCopy(
   final access = container.read(forwardAccessProvider);
   final generation = connection.socketGeneration;
   final messages = selection ?? [message];
+  if (publication != null &&
+      (!publication.valid ||
+          !identical(publication.post, message) ||
+          selection != null ||
+          galleryActive != null)) {
+    return;
+  }
   final flags = container.read(messageFeaturesProvider).asData?.value;
   if (session == null ||
-      source == null ||
+      (publication == null && source == null) ||
       messages.isEmpty ||
       messages.any((m) => !canForwardMessage(m, flags))) {
     return;
@@ -949,6 +962,7 @@ Future<void> showForwardCopy(
       access,
       galleryActive,
       verified,
+      publication,
     ),
   );
   if (result == null ||
@@ -958,7 +972,8 @@ Future<void> showForwardCopy(
       container.read(forwardAccessProvider) != access ||
       connection.socketGeneration != generation ||
       container.read(homeStateProvider).scope?.key != source ||
-      galleryActive?.value == false) {
+      galleryActive?.value == false ||
+      publication?.valid == false) {
     return;
   }
   final (scope, draft) = result;
@@ -1123,11 +1138,14 @@ class _ForwardCopy extends ConsumerStatefulWidget {
     this.access,
     this.galleryActive,
     this.verified,
+    this.publication,
   );
+  final PublicationSource? publication;
   final ValueNotifier<bool>? galleryActive;
   final bool verified;
   final List<Message> messages;
-  final String account, source;
+  final String account;
+  final String? source;
   final Object connection;
   final int generation, access;
   @override
@@ -1173,16 +1191,21 @@ class _ForwardCopyState extends ConsumerState<_ForwardCopy> {
     super.initState();
     _fetchContacts();
     widget.galleryActive?.addListener(_galleryChanged);
+    widget.publication?.alive.addListener(_galleryChanged);
   }
 
   @override
   void dispose() {
     widget.galleryActive?.removeListener(_galleryChanged);
+    widget.publication?.alive.removeListener(_galleryChanged);
     super.dispose();
   }
 
   void _galleryChanged() {
-    if (widget.galleryActive?.value == false) _dismissStaleForward(context);
+    if (widget.galleryActive?.value == false ||
+        widget.publication?.valid == false) {
+      _dismissStaleForward(context);
+    }
   }
 
   Iterable<_NavigationPlace> _places(HomeData data) sync* {
@@ -1203,7 +1226,12 @@ class _ForwardCopyState extends ConsumerState<_ForwardCopy> {
     };
     for (final p in _availableNavigationPlaces(data, widget.account)) {
       final scope = p.scope;
-      if (p.key == widget.source) continue;
+      if (p.key ==
+          (widget.publication == null
+              ? widget.source
+              : 'c:${widget.publication!.post.channelId}')) {
+        continue;
+      }
       if (scope is DmScope ||
           scope is ChannelScope &&
               (scope.community == null
@@ -1240,6 +1268,11 @@ class _ForwardCopyState extends ConsumerState<_ForwardCopy> {
   }
 
   bool _sourcesPresent(HomeData home) {
+    if (widget.publication case final source?) {
+      return source.valid &&
+          widget.messages.length == 1 &&
+          identical(widget.messages.single, source.post);
+    }
     return widget.messages.every((m) {
       final matching = home.messages.where((v) => v.id == m.id).firstOrNull;
       if (matching != null) return _sameForwardSource(m, matching);
@@ -1524,7 +1557,17 @@ class _ForwardCopyState extends ConsumerState<_ForwardCopy> {
                             overflow: TextOverflow.ellipsis,
                           ),
                           trailing: p == selected
-                              ? Icon(Icons.check_circle, color: colors.accent)
+                              ? AtlasEnter(
+                                  ms: 185,
+                                  alpha: .45,
+                                  scale: .76,
+                                  peak: 1.07,
+                                  peakAt: .65,
+                                  child: Icon(
+                                    Icons.check_circle,
+                                    color: colors.accent,
+                                  ),
+                                )
                               : null,
                           onTap: _sending
                               ? null
@@ -1548,26 +1591,36 @@ class _ForwardCopyState extends ConsumerState<_ForwardCopy> {
                               maxLines: 2,
                               overflow: TextOverflow.ellipsis,
                             )
-                          : Tooltip(
-                              message: '${selected.label}\nОткроется черновик',
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Text(
-                                    selected.label,
-                                    key: const ValueKey('forward.destination'),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                  Text(
-                                    compact
-                                        ? 'В черновик'
-                                        : 'Откроется черновик',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                ],
+                          : AtlasEnter(
+                              ms: 225,
+                              alpha: .45,
+                              scale: .84,
+                              peak: 1.1,
+                              trigger: selected.key,
+                              child: Tooltip(
+                                message:
+                                    '${selected.label}\nОткроется черновик',
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text(
+                                      selected.label,
+                                      key: const ValueKey(
+                                        'forward.destination',
+                                      ),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                    Text(
+                                      compact
+                                          ? 'В черновик'
+                                          : 'Откроется черновик',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ],
+                                ),
                               ),
                             ),
                     ),

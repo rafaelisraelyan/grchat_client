@@ -92,7 +92,7 @@ void main() {
       final moved = t.getRect(find.byKey(_toast));
       expect(moved.center.dx, 190);
       expect(moved.bottom, 600 - 125 - 12);
-      await t.pump(const Duration(milliseconds: 1350));
+      await t.pump(const Duration(milliseconds: 2100));
       expect(find.byKey(_toast), findsOneWidget);
       await t.pump(const Duration(milliseconds: 500));
       await t.pumpAndSettle();

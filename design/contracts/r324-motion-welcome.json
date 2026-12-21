@@ -1,0 +1,44 @@
+{
+  "schema_version": "0.2",
+  "status": "proposed",
+  "id": "grchat.r324-motion-welcome",
+  "revision": 1,
+  "project": "grchat",
+  "component": "grchat.auth",
+  "scenario": "workspace",
+  "requirements": [
+    {
+      "id": "r324-motion-welcome-0",
+      "target": "auth.forgot",
+      "severity": "mandatory",
+      "statement": "Восстановление пароля доступно с клавиатуры и мышью",
+      "check": {
+        "type": "min_hit_target",
+        "min_width": 44,
+        "min_height": 44
+      }
+    },
+    {
+      "id": "r324-motion-welcome-1",
+      "target": "welcome.canvas",
+      "severity": "mandatory",
+      "statement": "Сцена остаётся в левой части широкого окна",
+      "check": {
+        "type": "width_fraction",
+        "min": 0.35,
+        "max": 0.5
+      }
+    },
+    {
+      "id": "r324-motion-welcome-2",
+      "target": "auth.form",
+      "severity": "mandatory",
+      "statement": "Форма сохраняет ширину для ввода",
+      "check": {
+        "type": "width_fraction",
+        "min": 0.3,
+        "max": 0.5
+      }
+    }
+  ]
+}

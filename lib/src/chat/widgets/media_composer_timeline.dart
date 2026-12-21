@@ -1,3 +1,5 @@
+import '../../widgets/atlas_motion.dart';
+
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -253,14 +255,14 @@ class LiveMediaWaveform extends StatefulWidget {
 
 class _LiveMediaWaveformState extends State<LiveMediaWaveform>
     with SingleTickerProviderStateMixin {
-  late final _animation = AnimationController(vsync: this);
+  late final _animation = AnimationController(vsync: this, value: 1);
   Duration _interval = const Duration(milliseconds: 100);
   bool _reduceMotion = false;
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _reduceMotion = MediaQuery.disableAnimationsOf(context);
+    _reduceMotion = AtlasMotion.disabled(context);
     if (_reduceMotion) _animation.stop();
   }
 
@@ -268,7 +270,7 @@ class _LiveMediaWaveformState extends State<LiveMediaWaveform>
   void didUpdateWidget(LiveMediaWaveform oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!widget.running || _reduceMotion) {
-      _animation.stop();
+      _animation.value = 1;
       return;
     }
     final samples = widget.samples;
@@ -333,23 +335,39 @@ class _LiveWaveformPainter extends CustomPainter {
     if (const bool.fromEnvironment('GRCHAT_PROFILE_CAPTURE')) {
       waveformPaintProbe?.call(latest);
     }
-    const spacing = 5.0;
+    // Resample measured peaks on a 70 ms presentation grid. Capture and
+    // stored waveform bins keep their original sampling contract.
+    const count = 66;
+    const step = 70000;
+    final spacing = size.width / count;
     final paint = Paint()
       ..color = color
       ..strokeCap = StrokeCap.round
-      ..strokeWidth = 2;
-    for (var index = samples.length - 1; index >= 0; index--) {
-      final sample = samples[index];
-      final age = (latest - sample.at.inMicroseconds) / 100000;
-      final travel = reduceMotion
-          ? 0.0
-          : progress * interval.inMicroseconds / 100000;
-      final x = size.width - (age + travel + 0.5) * spacing;
-      if (x < 0) break;
-      final peak = index == samples.length - 1 && index > 0
-          ? samples[index - 1].peak +
-                (sample.peak - samples[index - 1].peak) * progress
-          : sample.peak.toDouble();
+      ..strokeWidth = math.min(2.0, spacing * .61);
+    final head =
+        latest -
+        (reduceMotion ? 0 : (interval.inMicroseconds * (1 - progress)).round());
+    int index = samples.length - 1;
+    for (int col = 0; col < count; col++) {
+      final at = head - col * step;
+      while (index > 0 && samples[index].at.inMicroseconds > at) {
+        index--;
+      }
+      final current = samples[index];
+      final start = current.at.inMicroseconds;
+      double peak = start <= at ? current.peak.toDouble() : 0;
+      if (index + 1 < samples.length && start <= at) {
+        final next = samples[index + 1];
+        final duration = next.at.inMicroseconds - start;
+        if (duration > 0) {
+          peak = AtlasMotion.mix(
+            peak,
+            next.peak.toDouble(),
+            ((at - start) / duration).clamp(0, 1),
+          );
+        }
+      }
+      final x = size.width - (col + .5) * spacing;
       final height = (1 + peak / 255 * (size.height - 2)) / 2;
       canvas.drawLine(
         Offset(x, size.height / 2 - height),

@@ -1,0 +1,44 @@
+{
+  "schema_version": "0.2",
+  "status": "proposed",
+  "id": "grchat.r324-small-caption",
+  "revision": 1,
+  "project": "grchat",
+  "component": "grchat.navigation",
+  "scenario": "workspace",
+  "requirements": [
+    {
+      "id": "r324-small-caption-0",
+      "target": "navigation.settings.toolbar",
+      "severity": "mandatory",
+      "statement": "Переход к настройкам не перекрыт",
+      "check": {
+        "type": "min_hit_target",
+        "min_width": 44,
+        "min_height": 44
+      }
+    },
+    {
+      "id": "r324-small-caption-1",
+      "target": "chat.canvas",
+      "severity": "mandatory",
+      "statement": "Сохранена ширина переписки",
+      "check": {
+        "type": "width_fraction",
+        "min": 0.93,
+        "max": 1
+      }
+    },
+    {
+      "id": "r324-small-caption-2",
+      "target": "shell.update",
+      "severity": "mandatory",
+      "statement": "Остаётся компактная кнопка обновления",
+      "check": {
+        "type": "min_hit_target",
+        "min_width": 34,
+        "min_height": 34
+      }
+    }
+  ]
+}

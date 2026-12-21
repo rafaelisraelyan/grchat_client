@@ -204,6 +204,65 @@ Future<void> _mount(WidgetTester t, _Connection conn, Widget body) async {
 }
 
 void main() {
+  for (final supported in [true, false]) {
+    testWidgets('narrow feed keeps one accessible header while scrolling '
+        '(social_v1=$supported)', (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = Size(supported ? 320 : 400, 440);
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      final conn = _Connection(supported: supported)..paged = true;
+      var left = false;
+      var searched = false;
+      await _mount(
+        t,
+        conn,
+        MediaQuery(
+          data: MediaQueryData(textScaler: TextScaler.linear(2)),
+          child: SocialHome(
+            onBack: () => left = true,
+            onSearch: () => searched = true,
+            onPost: (_, _) {},
+          ),
+        ),
+      );
+      final header = find.byKey(const ValueKey('social.header'));
+      final back = find.byKey(const ValueKey('social.back'));
+      final more = find.byKey(const ValueKey('social.more'));
+      expect(header, findsOneWidget);
+      expect(t.getSize(header).height, lessThanOrEqualTo(64));
+      expect(find.text('Лента'), findsOneWidget);
+      expect(find.bySemanticsLabel('Ваше пространство'), findsOneWidget);
+      final before = t.getRect(header);
+      final list = find.byType(ListView);
+      final scroll = t.state<ScrollableState>(
+        find.descendant(of: list, matching: find.byType(Scrollable)).first,
+      );
+      await t.drag(list, const Offset(0, -350));
+      await t.pumpAndSettle();
+      expect(scroll.position.pixels, greaterThan(0));
+      if (supported) {
+        conn.updates.add({'type': 'message_new', 'kind': 'post'});
+        await t.pumpAndSettle();
+        final update = find.byKey(const ValueKey('social.updates'));
+        expect(update.hitTestable(), findsOneWidget);
+        expect(t.getTopLeft(update).dy, greaterThan(before.bottom));
+      }
+      expect(t.getRect(header), before);
+      expect(back.hitTestable(), findsOneWidget);
+      expect(more.hitTestable(), findsOneWidget);
+      await t.tap(more);
+      await t.pumpAndSettle();
+      await t.tap(find.text('Поиск'));
+      await t.pumpAndSettle();
+      expect(searched, isTrue);
+      await t.tap(back);
+      await t.pumpAndSettle();
+      expect(left, isTrue);
+      expect(t.takeException(), isNull);
+    });
+  }
+
   testWidgets('push keeps paged feed and scroll until user refreshes', (
     t,
   ) async {
@@ -319,6 +378,8 @@ void main() {
       await t.pumpAndSettle();
       expect(find.text('В друзьях'), findsOneWidget);
       expect(find.text('Принять'), findsNothing);
+      await t.tap(find.byKey(const ValueKey('social.more')));
+      await t.pumpAndSettle();
       await t.tap(find.text('Пригласить'));
       await t.pumpAndSettle();
       await t.enterText(find.byType(TextField), '@Vera');

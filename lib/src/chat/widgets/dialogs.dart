@@ -1,3 +1,5 @@
+import '../../widgets/atlas_motion.dart';
+import '../publication_source.dart';
 import 'social_home.dart' show requestContact;
 import 'workspace_folder_dialog.dart';
 import 'community_channel_layout.dart';

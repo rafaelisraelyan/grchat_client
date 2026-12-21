@@ -1,0 +1,33 @@
+{
+  "schema_version": "0.2",
+  "status": "proposed",
+  "id": "grchat.r324-motion-player",
+  "revision": 1,
+  "project": "grchat",
+  "component": "grchat.messages",
+  "scenario": "workspace",
+  "requirements": [
+    {
+      "id": "r324-motion-player-0",
+      "target": "player.close",
+      "severity": "mandatory",
+      "statement": "Закрытие доступно",
+      "check": {
+        "type": "min_hit_target",
+        "min_width": 44,
+        "min_height": 44
+      }
+    },
+    {
+      "id": "r324-motion-player-1",
+      "target": "player.toggle",
+      "severity": "mandatory",
+      "statement": "Воспроизведение доступно",
+      "check": {
+        "type": "min_hit_target",
+        "min_width": 44,
+        "min_height": 44
+      }
+    }
+  ]
+}

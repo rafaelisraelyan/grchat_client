@@ -18,6 +18,12 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:grchat_client/main.dart' show GrchatApp;
 import 'package:grchat_client/src/app/appearance.dart';
+import 'package:grchat_client/src/app/file_activity.dart';
+import 'package:grchat_client/src/desktop/shell/native_caption.dart';
+import 'package:grchat_client/src/desktop/shell/shell_activity.dart';
+import 'package:grchat_client/src/media/player/global_player.dart';
+import 'package:grchat_client/src/transport/grchat_connection.dart';
+import 'package:grchat_client/src/update/update_service.dart';
 import 'package:grchat_client/src/app/providers.dart';
 import 'package:grchat_client/src/app/theme.dart';
 import 'package:grchat_client/src/auth/auth_repository.dart';
@@ -53,6 +59,7 @@ import '../test/find_action_hint.dart';
 
 part 'atlas_spatial_capture.dart';
 part 'welcome_evidence.dart';
+part 'r324_shell_capture.dart';
 
 // Exercise the real capability-gated routes without granting any authority
 // to the offline Demo or sending a transfer request.
@@ -137,8 +144,22 @@ void main() {
     final cache = await tester.runAsync(
       () => Directory.systemTemp.createTemp('grchat-redesign-evidence-'),
     );
+    const shell = bool.fromEnvironment('GRCHAT_ATLAS_SHELL');
+    final caption = shell
+        ? (NativeCaption()..value = (height: 38.0, reserved: 146.0))
+        : null;
+    final link = StreamController<ConnStatus>.broadcast();
+    addTearDown(link.close);
     final container = ProviderContainer(
       overrides: [
+        if (shell) ...[
+          updateCenterProvider.overrideWith(_ShellUpdates.new),
+          updateChannelProvider.overrideWith(
+            (_) async => UpdateChannel.release,
+          ),
+          globalPlayerProvider.overrideWith(_ShellPlayer.new),
+          connStatusProvider.overrideWith((_) => link.stream),
+        ],
         mediaDiskCacheProvider.overrideWithValue(
           MediaDiskCache(root: () async => cache!),
         ),
@@ -160,7 +181,7 @@ void main() {
         key: boundary,
         child: UncontrolledProviderScope(
           container: container,
-          child: const GrchatApp(enableDesktopIntegrations: false),
+          child: GrchatApp(enableDesktopIntegrations: false, caption: caption),
         ),
       ),
     );
@@ -186,6 +207,10 @@ void main() {
     expect(home.communities, hasLength(2));
     expect(find.text('Экспедиция'), findsWidgets);
     await capture.save('community', 'dark');
+    if (shell) {
+      await _shellMatrix(tester, capture, container, home, link);
+      return;
+    }
     if (const bool.fromEnvironment('GRCHAT_ATLAS325')) {
       await _workspaceMatrix(tester, capture, container, home);
       return;
@@ -1034,6 +1059,11 @@ class AtlasEvidence {
     'capture.cancel': find.byWidgetPredicate(
       (w) => w is IconButton && w.tooltip == 'Отменить запись',
     ),
+    'auth.submit': find.byKey(const ValueKey('registration.submit')),
+    'auth.theme': find.byWidgetPredicate(
+      (w) => w is IconButton && w.tooltip == 'Выбрать цветовую тему',
+    ),
+    'auth.connection': find.byKey(const ValueKey('auth.connection')),
     'auth.forgot': find.widgetWithText(TextButton, 'Забыл пароль'),
     'auth.already-code': find.widgetWithText(TextButton, 'У меня уже есть код'),
     'auth.back': find.widgetWithText(TextButton, 'Назад ко входу'),
@@ -1192,6 +1222,19 @@ class AtlasEvidence {
       'wizard.title': find.text('О сообществе'),
       'action.next': find.text('Далее'),
       for (final id in [
+        'shell.caption',
+        'shell.update',
+        'shell.status',
+        'shell.media.play',
+        'shell.media.queue',
+        'player.toggle',
+        'player.close',
+        'player.seek',
+        'player.volume',
+        'player.add',
+        'updater.download',
+        'updater.install',
+        'updater.hint',
         'folders.system',
         'folders.new',
         'folder.name',
@@ -1235,6 +1278,23 @@ class AtlasEvidence {
         'scope.results',
         'social.header',
         'social.feed',
+        'social.center.panel',
+        'social.center.close',
+        'social.center.history',
+        'social.center.bell',
+        'social.center.badge',
+        'social.preferences.panel',
+        'social.preferences.close',
+        'social.preferences.reset',
+        'social.density',
+        'moments.editor',
+        'moments.close',
+        'moments.publish',
+        'moments.pause',
+        'moments.exit',
+        'moments.viewer',
+        'moments.strip',
+
         'hub.server',
         'hub.channel',
         'wizard.body',
@@ -1299,6 +1359,11 @@ class AtlasEvidence {
           )
           .first,
       'navigation.settings.toolbar': findActionHint('Настройки приложения'),
+      'chat.header': find.byKey(const ValueKey('chat.header')),
+      'chat.back': find.byKey(const ValueKey('chat.back')),
+      'chat.more': find.byKey(const ValueKey('chat.more')),
+      'chat.editor': find.byKey(const ValueKey('chat.editor')),
+      'social.more': find.byKey(const ValueKey('social.more')),
       'navigation.settings.account': findActionHint('Настройки'),
       'appearance.picker': find.byType(ThemePicker),
       'message.position': find.descendant(
@@ -1322,6 +1387,25 @@ class AtlasEvidence {
       final render = entry.value.evaluate().single.findRenderObject();
       final button =
           const {
+            'chat.back',
+            'chat.more',
+            'social.more',
+            'social.density',
+            'social.center.bell',
+            'social.center.history',
+            'social.preferences.reset',
+            'moments.publish',
+            'moments.exit',
+            'moments.pause',
+            'shell.update',
+            'shell.media.play',
+            'shell.media.queue',
+            'player.toggle',
+            'player.seek',
+            'player.volume',
+            'player.add',
+            'updater.download',
+            'updater.install',
             'saved.open',
             'saved.search',
             'dest.saved',

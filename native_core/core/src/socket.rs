@@ -16,7 +16,7 @@ use zeroize::Zeroizing;
 use crate::{
     Event, Fault,
     client::{Command, Events, REQUEST_TIMEOUT, Recipient, Submission},
-    protocol::{Lines, SignatureGate, encode, new_request_id},
+    protocol::{Lines, ReceivedLine, SignatureGate, encode, new_request_id},
 };
 
 const KEEPALIVE: Duration = Duration::from_secs(45);
@@ -159,10 +159,10 @@ impl Router<'_> {
         }
     }
 
-    fn route(&mut self, line: &mut [u8]) -> Result<(), Fault> {
+    fn route(&mut self, mut line: ReceivedLine<'_>) -> Result<(), Fault> {
         // Verification and routing are deliberately serial on a single socket.
         // Never fan out verification jobs or reconstruct the signed JSON.
-        let id = match self.signatures.verify(line) {
+        let id = match self.signatures.verify(line.bytes()) {
             Ok(id) => id,
             Err(reason) => {
                 tracing::debug!(?reason, "invalid envelope dropped");
@@ -170,7 +170,7 @@ impl Router<'_> {
             }
         };
         let Some(id) = id else {
-            let line = String::from_utf8(line.to_vec()).map_err(|_| Fault::Invalid)?;
+            let line = line.into_text()?;
             return self.events.try_emit(Event::Envelope {
                 generation: self.generation,
                 ticket: None,
@@ -185,7 +185,7 @@ impl Router<'_> {
             let result = if pending.deadline <= Instant::now() {
                 Err(Fault::TimedOut)
             } else {
-                String::from_utf8(line.to_vec()).map_err(|_| Fault::Invalid)
+                line.into_text()
             };
             self.deliver(pending.recipient, result)?;
         } else {
@@ -303,7 +303,7 @@ pub(crate) async fn drive(
             result = reader.read(&mut chunk) => {
                 let len = result.map_err(|_| Fault::Network)?;
                 if len == 0 { return Err(Fault::Network); }
-                lines.feed(&chunk[..len], |line| router.route(line))?;
+                lines.feed_received(&chunk[..len], |line| router.route(line))?;
                 if !lines.incomplete() {
                     partial_deadline = None;
                 } else if partial_deadline.is_none() || chunk[..len].contains(&b'\n') {

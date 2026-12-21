@@ -55,6 +55,10 @@ class RequestBudget {
     'post_get',
     'post_search',
     'content_search',
+    'social_notifications',
+    'social_publications',
+    'moment_page',
+    'moment_get',
     'account_get',
     'avatar_get',
     'community_avatar',
@@ -62,6 +66,8 @@ class RequestBudget {
   static const _separate = {
     'file_chunk',
     'file_read',
+    'moment_read',
+    'moment_put',
     'secure_blob_get',
     'secure_blob_put',
     'secure_status',
@@ -316,7 +322,7 @@ class _Request {
   bool retried = false;
 
   int get cost => switch (type) {
-    'message_send' || 'post_comment_send' => 1,
+    'message_send' || 'post_comment_send' || 'moment_reply' => 1,
     'message_forward' =>
       ((fields['source_message_ids'] is List
                   ? (fields['source_message_ids'] as List).length

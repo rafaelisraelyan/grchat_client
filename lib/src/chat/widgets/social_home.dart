@@ -5,36 +5,87 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/providers.dart';
 import '../../app/theme.dart';
+import '../../transport/client_request_id.dart';
+import '../../widgets/atlas_motion.dart';
+import '../../widgets/toast.dart';
+import '../discovery_repository.dart';
+import '../feed_density.dart';
 import '../home_state.dart';
 import '../models.dart';
-import 'dialogs.dart';
-import 'message_list.dart';
-
-import '../discovery_repository.dart';
 import '../post_repository.dart';
-import '../../transport/client_request_id.dart';
-import '../../widgets/toast.dart';
+import '../post_state.dart';
+import '../publication_source.dart';
+import '../social_publications.dart';
+import 'atlas_unread_badge.dart';
+import 'channel_feed.dart';
+import 'dialogs.dart';
+import 'history_motion.dart';
 import 'message_context.dart';
+import 'message_list.dart';
+import 'post_engagement.dart';
+import 'publication_preferences.dart';
+import 'publication_viewport.dart';
+import 'reaction_motion.dart';
+import 'saved_messages.dart';
+import 'social_moments_strip.dart';
+import 'social_notification_center.dart';
+
+part 'publication_feed.dart';
 
 part 'server_social_feed.dart';
+part 'social_header.dart';
 
 class SocialHome extends ConsumerWidget {
-  const SocialHome({super.key, required this.onBack, required this.onPost});
+  const SocialHome({
+    super.key,
+    required this.onBack,
+    required this.onPost,
+    this.backLabel = 'Вернуться к переписке',
+    this.onSearch,
+    this.onSettings,
+    this.onStart,
+  });
+  final String backLabel;
+  final VoidCallback? onSearch, onSettings, onStart;
   final VoidCallback onBack;
   final void Function(ChannelScope, String) onPost;
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final data = ref.watch(homeStateProvider);
-    final channels = {
-      for (final channel in data.myChannels) channel.id: channel,
-    };
+    final data = ref.watch(homeStateProvider.select((s) => s.myChannels));
+    final channels = {for (final channel in data) channel.id: channel};
     final account = ref.watch(sessionProvider)?.userId;
     final connection = ref.watch(connectionProvider);
     final capabilities = ref.watch(discoveryCapabilitiesProvider);
-    if (capabilities.isLoading) {
-      return const Center(child: CircularProgressIndicator());
+    final features = ref.watch(messageFeaturesProvider);
+    if (capabilities.isLoading ||
+        (capabilities.value?.social == true && features.isLoading)) {
+      return _SocialPage(
+        header: _SocialHeader(
+          home: this,
+          actions: const [
+            SizedBox.square(
+              dimension: 20,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            ),
+          ],
+        ),
+        body: const SizedBox.expand(),
+      );
     }
     if (capabilities.value?.social == true) {
+      final flags = features.value ?? const <String>{};
+      if (flags.contains('social_publications_v') ||
+          flags.contains('social_notifications_v')) {
+        return _PublicationFeed(
+          key: ValueKey((
+            ObjectKey(ref.watch(sessionProvider)),
+            ObjectKey(connection),
+            channels.keys.join(','),
+          )),
+          home: this,
+          channels: channels,
+        );
+      }
       return _ServerSocialFeed(
         key: ValueKey((account, connection, channels.keys.join(","))),
         home: this,
@@ -44,22 +95,15 @@ class SocialHome extends ConsumerWidget {
     return _Digest(
       key: ValueKey((account, connection, channels.keys.join(','))),
       channels: channels,
-      onBack: onBack,
-      onPost: onPost,
+      home: this,
     );
   }
 }
 
 class _Digest extends ConsumerStatefulWidget {
-  const _Digest({
-    super.key,
-    required this.channels,
-    required this.onBack,
-    required this.onPost,
-  });
+  const _Digest({super.key, required this.channels, required this.home});
   final Map<String, Channel> channels;
-  final VoidCallback onBack;
-  final void Function(ChannelScope, String) onPost;
+  final SocialHome home;
   @override
   ConsumerState<_Digest> createState() => _DigestState();
 }
@@ -118,7 +162,7 @@ class _DigestState extends ConsumerState<_Digest> {
   }
 
   Future<void> _open(Channel channel, String id) async {
-    final callback = widget.onPost;
+    final callback = widget.home.onPost;
     final home = ref.read(homeStateProvider.notifier);
     await home.selectStandaloneChannel(channel);
     callback(ChannelScope(null, channel), id);
@@ -173,7 +217,7 @@ class _DigestState extends ConsumerState<_Digest> {
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
             ),
-            trailing: Badge.count(count: item.count),
+            trailing: AtlasUnreadBadge.trailing(item.count),
             onTap: item.tap,
           ),
         if (tab == 0 && events.length > 4)
@@ -181,12 +225,6 @@ class _DigestState extends ConsumerState<_Digest> {
             onPressed: () => setState(() => tab = 2),
             child: const Text('Показать все'),
           ),
-        const SizedBox(height: 18),
-        TextButton.icon(
-          onPressed: () => showServerDialog(context, ref, joining: true),
-          icon: const Icon(Icons.link),
-          label: const Text('Войти по приглашению'),
-        ),
       ],
     );
     return LayoutBuilder(
@@ -196,36 +234,9 @@ class _DigestState extends ConsumerState<_Digest> {
             MediaQuery.textScalerOf(context).scale(14) < 21 &&
             tab == 0;
         final pad = box.maxWidth > 680 ? 26.0 : 14.0;
-        return ListView(
-          padding: EdgeInsets.all(pad),
+        final digest = ListView(
+          padding: EdgeInsets.fromLTRB(pad, 0, pad, pad),
           children: [
-            Row(
-              key: const ValueKey('social.header'),
-              children: [
-                IconButton(
-                  tooltip: 'Вернуться к переписке',
-                  onPressed: widget.onBack,
-                  icon: const Icon(Icons.arrow_back),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    'Ваше пространство',
-                    style: TextStyle(
-                      fontSize: box.maxWidth > 600 ? 26 : 21,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: -.6,
-                    ),
-                  ),
-                ),
-                IconButton(
-                  tooltip: 'Обновить ленту',
-                  onPressed: busy ? null : () => _load(refresh: true),
-                  icon: const Icon(Icons.refresh),
-                ),
-              ],
-            ),
-            const SizedBox(height: 14),
             Wrap(
               spacing: 8,
               runSpacing: 6,
@@ -318,6 +329,20 @@ class _DigestState extends ConsumerState<_Digest> {
               eventList(),
             ],
           ],
+        );
+        return _SocialPage(
+          header: _SocialHeader(
+            home: widget.home,
+            refresh: busy ? null : () => _load(refresh: true),
+            entries: [
+              (
+                icon: Icons.link_rounded,
+                label: 'Войти по приглашению',
+                run: () => showServerDialog(context, ref, joining: true),
+              ),
+            ],
+          ),
+          body: digest,
         );
       },
     );

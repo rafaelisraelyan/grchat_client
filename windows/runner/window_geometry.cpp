@@ -1,6 +1,7 @@
 #include "window_geometry.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 namespace grchat {
@@ -27,8 +28,8 @@ class RegistryStore final : public PlacementStore {
   }
 };
 
-LONG Pixels(LONG dp, UINT dpi) {
-  return (dp * static_cast<LONG>(dpi) + 95) / 96;
+LONG Pixels(double dp, UINT dpi) {
+  return static_cast<LONG>(std::ceil(dp * dpi / 96.0));
 }
 
 struct MonitorSearch {
@@ -69,9 +70,13 @@ PlacementStore& UserPlacementStore() {
   return store;
 }
 
+LONG WindowMetrics::TitlePixels() const {
+  return Pixels(title_dp, dpi);
+}
+
 SIZE WindowMetrics::Minimum() const {
   const LONG width = Pixels(400, dpi) + frame.cx;
-  const LONG height = Pixels(600, dpi) + Pixels(title_dp, dpi) + frame.cy;
+  const LONG height = Pixels(600, dpi) + TitlePixels() + frame.cy;
   return {std::min(width, work.right - work.left),
           std::min(height, work.bottom - work.top)};
 }
@@ -105,7 +110,8 @@ RECT SavedPlacement::Restore(const WindowMetrics& target) const {
   const LONG x = target.work.left + scale(offset.x);
   const LONG y = target.work.top + scale(offset.y);
   return target.Fit({x, y, x + scale(client.cx) + target.frame.cx,
-                     y + scale(client.cy) + target.frame.cy});
+                     y + scale(client.cy) + target.TitlePixels() +
+                         target.frame.cy});
 }
 
 WindowMetrics WindowGeometry::Metrics(HWND window, HMONITOR monitor,
@@ -126,8 +132,39 @@ WindowMetrics WindowGeometry::Metrics(HWND window, HMONITOR monitor,
   const auto ex = static_cast<DWORD>(GetWindowLongPtrW(window, GWL_EXSTYLE));
   AdjustWindowRectExForDpi(&frame, style & ~(WS_MINIMIZE | WS_MAXIMIZE),
                            FALSE, ex, dpi);
+  // The custom frame extends the normal client to the very top. Side and
+  // bottom borders stay native. Saved sizes always exclude any client title.
   return {info.rcWork, dpi,
-          {frame.right - frame.left, frame.bottom - frame.top}};
+          {frame.right - frame.left, frame.bottom - (title_dp_ ? 0 : frame.top)},
+          title_dp_};
+}
+
+bool WindowGeometry::SetTitleHeight(HWND window, double title_dp) {
+  RECT rect{};
+  if (!GetWindowRect(window, &rect)) {
+    return false;
+  }
+  const auto monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+  const auto before = Metrics(window, monitor);
+  title_dp_ = title_dp;
+  const auto after = Metrics(window, monitor);
+  UINT flags = SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE;
+  if (IsZoomed(window) || IsIconic(window)) {
+    flags |= SWP_NOMOVE | SWP_NOSIZE;
+  } else {
+    // Keep the content area stable across activation and fallback. Never
+    // convert an explicitly off-screen window into a visible one here.
+    const bool offscreen = !MonitorFromRect(&rect, MONITOR_DEFAULTTONULL);
+    rect.bottom += after.frame.cy + after.TitlePixels() -
+                   before.frame.cy - before.TitlePixels();
+    rect = after.Fit(rect, dragging_ || offscreen);
+  }
+  if (SetWindowPos(window, nullptr, rect.left, rect.top, rect.right - rect.left,
+                   rect.bottom - rect.top, flags)) {
+    return true;
+  }
+  title_dp_ = before.title_dp;
+  return false;
 }
 
 void WindowGeometry::Constrain(HWND window, MINMAXINFO& info) const {
@@ -227,7 +264,8 @@ void WindowGeometry::Capture(HWND window) {
     value.dpi = GetDpiForWindow(window);
     value.offset = {bounds.left - monitor.rcWork.left,
                     bounds.top - monitor.rcWork.top};
-    value.client = {client.right - client.left, client.bottom - client.top};
+    value.client = {client.right - client.left,
+                    client.bottom - client.top - Pixels(title_dp_, value.dpi)};
   }
   if (!value.Valid() || std::memcmp(&value, &last_, sizeof(value)) == 0) {
     return;

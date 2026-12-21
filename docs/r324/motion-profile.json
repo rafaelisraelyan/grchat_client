@@ -1,0 +1,212 @@
+[
+  {
+    "case": "motionProf1",
+    "source_sha256": "c13299a4747d97c647c33342b607a567b04fd815f8b1e73b45bd3ac378f24282",
+    "report_sha256": "233bb9f0cb71b5be781ddb3e41b1f03f7f0495be72095331921b19a61cc35d14",
+    "fixture": "synthetic motion",
+    "warmup": 1,
+    "measured": 5,
+    "hz": 300.0,
+    "dpr": 1.5,
+    "px": [
+      1658.0,
+      1084.0
+    ],
+    "particles": [
+      3082,
+      3082,
+      3082,
+      3082,
+      3082,
+      3082
+    ],
+    "groups": {
+      "send": {
+        "n": 645,
+        "buildUs95": 595,
+        "rasterUs95": 2292,
+        "totalSpanUs95": 4111,
+        "over16667us": 0,
+        "overDisplayBudget": 7
+      },
+      "incoming": {
+        "n": 397,
+        "buildUs95": 514,
+        "rasterUs95": 1903,
+        "totalSpanUs95": 3555,
+        "over16667us": 0,
+        "overDisplayBudget": 5
+      },
+      "reaction": {
+        "n": 1286,
+        "buildUs95": 577,
+        "rasterUs95": 2871,
+        "totalSpanUs95": 4469,
+        "over16667us": 0,
+        "overDisplayBudget": 12
+      },
+      "delete": {
+        "n": 1074,
+        "buildUs95": 1349,
+        "rasterUs95": 9360,
+        "totalSpanUs95": 18056,
+        "over16667us": 0,
+        "overDisplayBudget": 398
+      },
+      "cleanup": {
+        "n": 1146,
+        "buildUs95": 1151,
+        "rasterUs95": 7770,
+        "totalSpanUs95": 14947,
+        "over16667us": 0,
+        "overDisplayBudget": 418
+      }
+    },
+    "errors": []
+  },
+  {
+    "case": "motionProf2",
+    "source_sha256": "07201e88c700cf83b983d76fca7b2200ebd7835a6b48b182589e61db5c7b2606",
+    "report_sha256": "3325251cdb3ffbc3587c670ad0e707daa52690c702f4ad0f9e330280a2fdf9da",
+    "fixture": "synthetic motion",
+    "warmup": 1,
+    "measured": 5,
+    "hz": 300.0,
+    "dpr": 1.5,
+    "px": [
+      1658.0,
+      1084.0
+    ],
+    "particles": [
+      3082,
+      3082,
+      3082,
+      3082,
+      3082,
+      3082
+    ],
+    "groups": {
+      "send": {
+        "n": 644,
+        "buildUs95": 634,
+        "rasterUs95": 2436,
+        "totalSpanUs95": 4288,
+        "over16667us": 0,
+        "overDisplayBudget": 7
+      },
+      "incoming": {
+        "n": 398,
+        "buildUs95": 599,
+        "rasterUs95": 2182,
+        "totalSpanUs95": 4258,
+        "over16667us": 0,
+        "overDisplayBudget": 5
+      },
+      "reaction": {
+        "n": 1283,
+        "buildUs95": 575,
+        "rasterUs95": 3002,
+        "totalSpanUs95": 4881,
+        "over16667us": 0,
+        "overDisplayBudget": 37
+      },
+      "delete": {
+        "n": 1449,
+        "buildUs95": 617,
+        "rasterUs95": 1758,
+        "totalSpanUs95": 3852,
+        "over16667us": 0,
+        "overDisplayBudget": 5
+      },
+      "cleanup": {
+        "n": 1449,
+        "buildUs95": 490,
+        "rasterUs95": 1669,
+        "totalSpanUs95": 3659,
+        "over16667us": 0,
+        "overDisplayBudget": 5
+      }
+    },
+    "errors": []
+  },
+  {
+    "case": "motionProf5",
+    "source_sha256": "175c0e8b2e5ef0911058fbe76b04f7756b9c93ee642d9db615fcdc0ff2be9a62",
+    "report_sha256": "ff9bcfab39da6ff76326ed7a2cc421e12cd5b26ab48205e72f31373177078221",
+    "fixture": "synthetic motion",
+    "modeledForeground": true,
+    "startWindow": {
+      "lifecycle": null,
+      "focused": true,
+      "visible": false,
+      "minimized": false,
+      "disabled": false
+    },
+    "endWindow": {
+      "lifecycle": "resumed",
+      "focused": true,
+      "visible": false,
+      "minimized": false,
+      "disabled": false
+    },
+    "warmup": 1,
+    "measured": 5,
+    "hz": 300.0,
+    "dpr": 1.5,
+    "px": [
+      1658.0,
+      1084.0
+    ],
+    "particles": [
+      3082,
+      3082,
+      3082,
+      3082,
+      3082,
+      3082
+    ],
+    "groups": {
+      "send": {
+        "n": 648,
+        "buildUs95": 550,
+        "rasterUs95": 2195,
+        "totalSpanUs95": 3949,
+        "over16667us": 0,
+        "overDisplayBudget": 5
+      },
+      "incoming": {
+        "n": 400,
+        "buildUs95": 559,
+        "rasterUs95": 1900,
+        "totalSpanUs95": 3861,
+        "over16667us": 0,
+        "overDisplayBudget": 5
+      },
+      "reaction": {
+        "n": 1282,
+        "buildUs95": 548,
+        "rasterUs95": 2847,
+        "totalSpanUs95": 4535,
+        "over16667us": 0,
+        "overDisplayBudget": 20
+      },
+      "delete": {
+        "n": 1452,
+        "buildUs95": 570,
+        "rasterUs95": 1619,
+        "totalSpanUs95": 3622,
+        "over16667us": 0,
+        "overDisplayBudget": 5
+      },
+      "cleanup": {
+        "n": 1451,
+        "buildUs95": 453,
+        "rasterUs95": 1574,
+        "totalSpanUs95": 3521,
+        "over16667us": 0,
+        "overDisplayBudget": 2
+      }
+    },
+    "errors": []
+  }
+]

@@ -1,6 +1,12 @@
 import 'dart:async';
 
 import 'package:flutter/services.dart';
+
+import '../../widgets/atlas_motion.dart';
+import 'history_motion.dart';
+import 'message_motion.dart';
+import 'reaction_motion.dart';
+
 import 'package:flutter/gestures.dart'
     show kPrimaryMouseButton, kSecondaryMouseButton, PointerDeviceKind;
 
@@ -15,6 +21,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'media_viewer.dart';
 import 'media_thumbnail.dart';
 import 'attachment_save.dart';
+import 'music_actions.dart';
+import '../../media/player/global_player.dart' show isMusicAttachment;
 import 'message_context.dart';
 import 'ordinary_pins.dart';
 import 'post_reaction_picker.dart';
@@ -173,7 +181,7 @@ class MessageListState extends State<MessageList> {
     _timer?.cancel();
     _highlight.value = id;
     _timer = Timer(
-      const Duration(milliseconds: 1300),
+      const Duration(milliseconds: 1800),
       () => _highlight.value = null,
     );
   }
@@ -246,7 +254,7 @@ class MessageListState extends State<MessageList> {
                   CallCard(message: first, myId: widget.myId),
                 )
               else
-                MessageGroup(messages: row.messages, myId: widget.myId),
+                _VisibleRun(messages: row.messages, myId: widget.myId),
             ],
           );
         },
@@ -289,6 +297,56 @@ class _DaySeparator extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// Keep the timestamps of adjacent cards while their intervening row is
+/// being erased. The seam belongs to this sliver element only. No message,
+/// history row, offset or grouping metadata is written back to the model.
+class _VisibleRun extends StatefulWidget {
+  const _VisibleRun({required this.messages, required this.myId});
+  final List<Message> messages;
+  final String myId;
+  @override
+  State<_VisibleRun> createState() => _VisibleRunState();
+}
+
+class _VisibleRunState extends State<_VisibleRun> {
+  final _seams = <String>{};
+  Object? _scope;
+  @override
+  Widget build(BuildContext context) {
+    final motion = context.findAncestorStateOfType<HistoryMotionState>();
+    final messages = widget.messages;
+    if (_scope != motion?.widget.scope) {
+      _seams.clear();
+      _scope = motion?.widget.scope;
+    }
+    _seams.removeWhere((id) => !messages.any((m) => m.id == id));
+    final cards = <Widget>[];
+    int start = 0;
+    for (int i = 1; i <= messages.length; i++) {
+      if (i < messages.length) {
+        final id = messages[i].id;
+        if (motion?.separated(messages[i - 1].id, id) == true) _seams.add(id);
+        if (!_seams.contains(id)) continue;
+      }
+      cards.add(
+        MessageGroup(
+          key: ValueKey(('message.group', messages[start].id)),
+          messages: start == 0 && i == messages.length
+              ? messages
+              : messages.sublist(start, i),
+          myId: widget.myId,
+        ),
+      );
+      start = i;
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: cards,
     );
   }
 }
@@ -347,64 +405,89 @@ class MessageGroup extends ConsumerWidget {
             vertical: 6,
             horizontal: compact ? 2 : 12,
           ),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            mainAxisAlignment: mine
-                ? MainAxisAlignment.end
-                : MainAxisAlignment.start,
-            children: [
-              if (!mine && !compact) ...[
-                Avatar(first.authorNick, radius: 20),
-                const SizedBox(width: 10),
-              ],
-              Flexible(
-                child: Container(
-                  constraints: BoxConstraints(maxWidth: limit),
-                  padding: EdgeInsets.fromLTRB(compact ? 8 : 14, 9, 8, 6),
-                  decoration: BoxDecoration(
-                    color: mine ? c.accentMuted : c.surface,
-                    borderRadius: BorderRadius.only(
-                      topLeft: const Radius.circular(18),
-                      topRight: const Radius.circular(18),
-                      bottomLeft: Radius.circular(mine ? 18 : 4),
-                      bottomRight: Radius.circular(mine ? 4 : 18),
+          child: Align(
+            alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
+            child: HistoryMotionRow(
+              id: first.id,
+              mine: mine,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.end,
+                mainAxisAlignment: mine
+                    ? MainAxisAlignment.end
+                    : MainAxisAlignment.start,
+                children: [
+                  if (!mine && !compact)
+                    HistoryMotionAvatar(
+                      child: Padding(
+                        padding: const EdgeInsets.only(right: 10),
+                        child: Avatar(first.authorNick, radius: 20),
+                      ),
                     ),
-                  ),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          if (mine || direct)
-                            const Spacer()
-                          else
-                            Expanded(
-                              child: Text(
-                                first.authorNick,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  color: c.accent,
-                                  fontWeight: FontWeight.w700,
-                                  fontSize: 14,
+                  Flexible(
+                    child: ArrivalBubble(
+                      id: messages.length == 1 ? first.id : null,
+                      mine: mine,
+                      child: Container(
+                        constraints: BoxConstraints(maxWidth: limit),
+                        padding: EdgeInsets.fromLTRB(compact ? 8 : 14, 9, 8, 6),
+                        decoration: BoxDecoration(
+                          color: mine ? c.accentMuted : c.surface,
+                          borderRadius: BorderRadius.only(
+                            topLeft: const Radius.circular(18),
+                            topRight: const Radius.circular(18),
+                            bottomLeft: Radius.circular(mine ? 18 : 4),
+                            bottomRight: Radius.circular(mine ? 4 : 18),
+                          ),
+                        ),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                if (mine || direct)
+                                  const Spacer()
+                                else
+                                  Expanded(
+                                    child: Text(
+                                      first.authorNick,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        color: c.accent,
+                                        fontWeight: FontWeight.w700,
+                                        fontSize: 14,
+                                      ),
+                                    ),
+                                  ),
+                                Text(
+                                  _hhmm(first.createdAt),
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: c.textMuted,
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                              ],
+                            ),
+                            for (final m in messages)
+                              markMessageViewport(
+                                m.id,
+                                ArrivalBubble(
+                                  id: messages.length == 1 ? null : m.id,
+                                  mine: mine,
+                                  child: _row(list, m, mine),
                                 ),
                               ),
-                            ),
-                          Text(
-                            _hhmm(first.createdAt),
-                            style: TextStyle(fontSize: 12, color: c.textMuted),
-                          ),
-                          const SizedBox(width: 6),
-                        ],
+                          ],
+                        ),
                       ),
-                      for (final m in messages)
-                        markMessageViewport(m.id, _row(list, m, mine)),
-                    ],
+                    ),
                   ),
-                ),
+                ],
               ),
-            ],
+            ),
           ),
         );
       },
@@ -425,7 +508,7 @@ class MessageGroup extends ConsumerWidget {
       builder: (context, id, child) => AnimatedContainer(
         duration: MediaQuery.disableAnimationsOf(context)
             ? Duration.zero
-            : const Duration(milliseconds: 170),
+            : const Duration(milliseconds: 250),
         decoration: BoxDecoration(
           color: GrchatColors.of(context).accent
               .withValues(alpha: id == m.id ? .15 : 0),
@@ -459,12 +542,23 @@ class _MessageRowState extends ConsumerState<_MessageRow> {
   Future<void> _react(PostReaction choice) async {
     if (_reacting) return;
     final m = widget.message;
+    final remove = m.action.mine == choice.name;
+    final effect = ReactionStage.prepare(context, m.id, choice, remove: remove);
     setState(() => _reacting = true);
     try {
       await ref
           .read(homeStateProvider.notifier)
           .reactTo(m, m.action.mine == choice.name ? null : choice.name);
       if (mounted) {
+        final after = ref
+            .read(homeStateProvider)
+            .messages
+            .where((item) => item.id == m.id)
+            .firstOrNull;
+        if (after != null &&
+            after.action.mine == (remove ? null : choice.name)) {
+          effect?.call();
+        }
         ref.read(recentPostReactionsProvider.notifier).record(choice);
       }
     } catch (_) {
@@ -544,68 +638,74 @@ class _MessageRowState extends ConsumerState<_MessageRow> {
             child: LayoutBuilder(
               builder: (context, box) {
                 final overlay = m.attachments.isNotEmpty || box.maxWidth < 240;
-                final content = SizedBox(
-                  width: double.infinity,
-                  child: ConstrainedBox(
-                    constraints: BoxConstraints(minHeight: 38, maxWidth: 760),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        if (m.action.forwarded) ForwardLabel(m),
-                        if (m.action.replyTo != null || m.action.unavailable)
-                          ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 560),
-                            child: ReplyPreview(
-                              m,
-                              onOpenOriginal: widget.onOpenOriginal,
+                final content = historyMotionPart(
+                  m.id,
+                  actions: showActions || _selected.isNotEmpty,
+                  child: SizedBox(
+                    width: double.infinity,
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(minHeight: 38, maxWidth: 760),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (m.action.forwarded) ForwardLabel(m),
+                          if (m.action.replyTo != null || m.action.unavailable)
+                            ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 560),
+                              child: ReplyPreview(
+                                m,
+                                onOpenOriginal: widget.onOpenOriginal,
+                              ),
                             ),
-                          ),
-                        if (m.text.isNotEmpty)
-                          Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 1),
-                            child: _TextLine(
-                              message: m,
-                              onSelection: (text) => _selected = text,
-                              allowQuote: _enabled('message_quote_v'),
-                              onReply: _enabled('message_reply_v')
-                                  ? _reply
-                                  : null,
+                          if (m.text.isNotEmpty)
+                            Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 1),
+                              child: _TextLine(
+                                message: m,
+                                onSelection: (text) => _selected = text,
+                                allowQuote: _enabled('message_quote_v'),
+                                onReply: _enabled('message_reply_v')
+                                    ? _reply
+                                    : null,
+                              ),
                             ),
-                          ),
-                        for (final attachment in m.attachments)
-                          AttachmentView(attachment: attachment, message: m),
-                        if (reactions && m.action.counts.isNotEmpty)
-                          Wrap(
-                            spacing: 4,
-                            runSpacing: 3,
-                            children: [
-                              for (final choice in PostReaction.values)
-                                if ((m.action.counts[choice.name] ?? 0) > 0)
-                                  FilterChip(
-                                    label: Text(
-                                      '${choice.emoji} ${m.action.counts[choice.name]}',
+                          for (final attachment in m.attachments)
+                            AttachmentView(attachment: attachment, message: m),
+                          if (reactions && m.action.counts.isNotEmpty)
+                            Wrap(
+                              spacing: 4,
+                              runSpacing: 3,
+                              children: [
+                                for (final choice in PostReaction.values)
+                                  if ((m.action.counts[choice.name] ?? 0) > 0)
+                                    FilterChip(
+                                      label: ReactionLabel(
+                                        id: m.id,
+                                        choice: choice,
+                                        count: m.action.counts[choice.name]!,
+                                      ),
+                                      tooltip: choice.label,
+                                      labelStyle: TextStyle(
+                                        color: colors.textPrimary,
+                                      ),
+                                      backgroundColor: colors.surfaceElevated,
+                                      selectedColor: colors.surfaceSelected,
+                                      selected: m.action.mine == choice.name,
+                                      showCheckmark: false,
+                                      shape: const StadiumBorder(),
+                                      visualDensity: VisualDensity.compact,
+                                      materialTapTargetSize:
+                                          MaterialTapTargetSize.shrinkWrap,
+                                      onSelected: _reacting
+                                          ? null
+                                          : (_) => _react(choice),
                                     ),
-                                    tooltip: choice.label,
-                                    labelStyle: TextStyle(
-                                      color: colors.textPrimary,
-                                    ),
-                                    backgroundColor: colors.surfaceElevated,
-                                    selectedColor: colors.surfaceSelected,
-                                    selected: m.action.mine == choice.name,
-                                    showCheckmark: false,
-                                    shape: const StadiumBorder(),
-                                    visualDensity: VisualDensity.compact,
-                                    materialTapTargetSize:
-                                        MaterialTapTargetSize.shrinkWrap,
-                                    onSelected: _reacting
-                                        ? null
-                                        : (_) => _react(choice),
-                                  ),
-                            ],
-                          ),
-                      ],
+                              ],
+                            ),
+                        ],
+                      ),
                     ),
                   ),
                 );
@@ -623,54 +723,66 @@ class _MessageRowState extends ConsumerState<_MessageRow> {
                     child: AnimatedOpacity(
                       duration: MediaQuery.disableAnimationsOf(context)
                           ? Duration.zero
-                          : const Duration(milliseconds: 110),
+                          : const Duration(milliseconds: 120),
                       opacity: showActions ? 1 : 0,
-                      child: GrchatSurface(
-                        key: const ValueKey('actions.bar'),
-                        color: GrchatColors.of(context).surfaceElevated,
-                        depth: GrchatDepth.overlay,
-                        radius: 12,
-                        child: Wrap(
-                          children: [
-                            if (reactions)
-                              PostReactionPicker(
-                                enabled: !_reacting,
-                                selected: PostReaction.values
-                                    .asNameMap()[m.action.mine],
-                                recent: () =>
-                                    ref.read(recentPostReactionsProvider),
-                                onSelected: _react,
-                              ),
-                            if (widget.mine &&
-                                !m.action.forwarded &&
-                                m.mediaAttachment == null)
+                      child: AtlasEnter(
+                        trigger: showActions,
+                        enabled: showActions,
+                        onMount: false,
+                        ms: 170,
+                        offset: const Offset(0, 3),
+                        scale: .93,
+                        alpha: 1,
+                        alignment: widget.mine
+                            ? Alignment.centerRight
+                            : Alignment.centerLeft,
+                        child: GrchatSurface(
+                          key: const ValueKey('actions.bar'),
+                          color: GrchatColors.of(context).surfaceElevated,
+                          depth: GrchatDepth.overlay,
+                          radius: 12,
+                          child: Wrap(
+                            children: [
+                              if (reactions)
+                                PostReactionPicker(
+                                  enabled: !_reacting,
+                                  selected: PostReaction.values
+                                      .asNameMap()[m.action.mine],
+                                  recent: () =>
+                                      ref.read(recentPostReactionsProvider),
+                                  onSelected: _react,
+                                ),
+                              if (widget.mine &&
+                                  !m.action.forwarded &&
+                                  m.mediaAttachment == null)
+                                _action(
+                                  Icons.edit_outlined,
+                                  'Изменить',
+                                  () => beginInlineEdit(context, m),
+                                  key: 'actions.edit',
+                                ),
+                              if (_enabled('message_reply_v'))
+                                _action(
+                                  Icons.reply_rounded,
+                                  'Ответить',
+                                  _reply,
+                                  key: 'actions.reply',
+                                ),
+                              if (widget.mine)
+                                _action(
+                                  Icons.delete_outline,
+                                  'Удалить',
+                                  () => _deleteConfirm(context),
+                                  key: 'actions.delete',
+                                ),
                               _action(
-                                Icons.edit_outlined,
-                                'Изменить',
-                                () => beginInlineEdit(context, m),
-                                key: 'actions.edit',
+                                Icons.more_horiz,
+                                'Действия с сообщением',
+                                null,
+                                key: 'actions.more',
                               ),
-                            if (_enabled('message_reply_v'))
-                              _action(
-                                Icons.reply_rounded,
-                                'Ответить',
-                                _reply,
-                                key: 'actions.reply',
-                              ),
-                            if (widget.mine)
-                              _action(
-                                Icons.delete_outline,
-                                'Удалить',
-                                () => _deleteConfirm(context),
-                                key: 'actions.delete',
-                              ),
-                            _action(
-                              Icons.more_horiz,
-                              'Действия с сообщением',
-                              null,
-                              key: 'actions.more',
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
                       ),
                     ),
@@ -702,23 +814,32 @@ class _MessageRowState extends ConsumerState<_MessageRow> {
     VoidCallback? press, {
     required String key,
   }) => Builder(
-    builder: (anchor) => IconButton(
-      key: ValueKey(key),
-      tooltip: hint,
-      style: IconButton.styleFrom(
-        visualDensity: VisualDensity.standard,
-        padding: EdgeInsets.zero,
-        minimumSize: const Size.square(36),
-        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-      ),
-      icon: Icon(icon, size: 19),
-      onPressed:
-          press ??
-          () {
-            final box = anchor.findRenderObject()! as RenderBox;
-            _rowMenu(context, box.localToGlobal(Offset(0, box.size.height)));
-          },
-    ).labelOnly,
+    builder: (anchor) => AtlasInteraction(
+      child: IconButton(
+        key: ValueKey(key),
+        tooltip: hint,
+        style: IconButton.styleFrom(
+          visualDensity: VisualDensity.standard,
+          padding: EdgeInsets.zero,
+          minimumSize: const Size.square(36),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        ),
+        icon: AtlasPart(
+          ms: 160,
+          scale: 1.09,
+          offset: const Offset(0, -1),
+          press: .89,
+          curve: AtlasMotion.touch,
+          child: Icon(icon, size: 19),
+        ),
+        onPressed:
+            press ??
+            () {
+              final box = anchor.findRenderObject()! as RenderBox;
+              _rowMenu(context, box.localToGlobal(Offset(0, box.size.height)));
+            },
+      ).labelOnly,
+    ),
   );
   Future<void> _rowMenu(BuildContext context, Offset at) async {
     final m = widget.message;
@@ -776,6 +897,7 @@ class _MessageRowState extends ConsumerState<_MessageRow> {
     ];
     if (items.isEmpty) return;
     final choice = await showMenu<String>(
+      popUpAnimationStyle: AtlasMotion.menu(context),
       context: context,
       color: colors.surfaceElevated,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
@@ -1159,41 +1281,58 @@ class AttachmentView extends ConsumerWidget {
               : const BoxConstraints(maxWidth: 520, maxHeight: 360),
           child: ClipRRect(
             borderRadius: BorderRadius.circular(tile ? 0 : 14),
-            child: InkWell(
-              key: ValueKey('open.${attachment.fileId}'),
-              onTap: () => showMediaViewer(context, owner, attachment),
-              child: video
-                  ? AspectRatio(
-                      aspectRatio: 16 / 9,
-                      child: VideoAttachmentPreview(attachment),
-                    )
-                  : cached == null
-                  ? fallback()
-                  : Image.memory(
-                      cached,
-                      cacheWidth: 720,
-                      frameBuilder: (context, child, frame, _) =>
-                          frame == null ? fallback() : child,
-                      fit: tile ? BoxFit.cover : BoxFit.contain,
-                      errorBuilder: (_, _, _) => fallback(),
-                    ),
+            child: AtlasInteraction(
+              child: InkWell(
+                key: ValueKey('open.${attachment.fileId}'),
+                onTap: () => showMediaViewer(context, owner, attachment),
+                child: video
+                    ? AtlasPart(
+                        scale: 1.035,
+                        ms: 280,
+                        child: AspectRatio(
+                          aspectRatio: 16 / 9,
+                          child: VideoAttachmentPreview(attachment),
+                        ),
+                      )
+                    : cached == null
+                    ? fallback()
+                    : AtlasPart(
+                        scale: 1.035,
+                        ms: 280,
+                        child: Image.memory(
+                          cached,
+                          cacheWidth: 720,
+                          frameBuilder: (context, child, frame, _) =>
+                              frame == null ? fallback() : child,
+                          fit: tile ? BoxFit.cover : BoxFit.contain,
+                          errorBuilder: (_, _, _) => fallback(),
+                        ),
+                      ),
+              ),
             ),
           ),
         ),
       );
     }
-    return _FileCard(attachment: attachment);
+    return _FileCard(attachment: attachment, owner: owner);
   }
 }
 
 class _FileCard extends StatelessWidget {
-  const _FileCard({required this.attachment});
+  const _FileCard({required this.attachment, this.owner});
+  final Message? owner;
 
   final Attachment attachment;
 
   @override
   Widget build(BuildContext context) {
     final c = GrchatColors.of(context);
+    final music =
+        owner != null &&
+        !owner!.isCall &&
+        owner!.media == null &&
+        (owner!.dmId != null || owner!.channelId != null) &&
+        isMusicAttachment(attachment);
     return Container(
       margin: const EdgeInsets.only(top: 6),
       constraints: const BoxConstraints(maxWidth: 300),
@@ -1206,7 +1345,13 @@ class _FileCard extends StatelessWidget {
       child: LayoutBuilder(
         builder: (context, limits) => Row(
           children: [
-            if (limits.maxWidth >= 164) ...[
+            if (music)
+              MusicActions.message(
+                owner: owner!,
+                file: attachment,
+                menuOnly: limits.maxWidth < 212,
+              )
+            else if (limits.maxWidth >= 164) ...[
               Container(
                 width: 34,
                 height: 34,

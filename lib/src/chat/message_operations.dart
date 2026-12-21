@@ -92,6 +92,7 @@ extension MessageOperations on ChatRepository {
     required bool removeCaption,
     required String comment,
     bool directSave = false,
+    void Function(String)? onConfirmed,
   }) async {
     final dest = _forwardTarget(target);
     final payload = {
@@ -129,6 +130,7 @@ extension MessageOperations on ChatRepository {
     if (result['type'] != 'message_sent' || result['message_id'] is! String) {
       throw GrchatException('OPERATION_PENDING');
     }
+    onConfirmed?.call(result['message_id'] as String);
   }
 
   Future<Map<String, dynamic>> ordinaryPins({

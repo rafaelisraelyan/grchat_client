@@ -8,13 +8,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/providers.dart';
+import '../../app/theme.dart';
 import '../../auth/auth_repository.dart';
 import '../../search/search_address.dart';
 import '../../transport/client_request_id.dart';
+import '../../widgets/atlas_motion.dart';
 import '../../widgets/avatar.dart';
 import '../../widgets/esc_pop.dart';
 import '../home_state.dart';
-import '../../app/theme.dart';
 import 'space_creation.dart';
 
 Future<String?> showCommunitySetup(
@@ -585,6 +586,7 @@ class _CommunitySetupState extends ConsumerState<_CommunitySetup> {
         decoration: InputDecoration(
           labelText: 'Категория ${index + 1}',
           suffixIcon: PopupMenuButton<int>(
+            popUpAnimationStyle: AtlasMotion.menu(context),
             tooltip: 'Действия категории ${index + 1}',
             onSelected: (destination) => _rearrangeCategory(index, destination),
             itemBuilder: (_) => [
@@ -643,6 +645,7 @@ class _CommunitySetupState extends ConsumerState<_CommunitySetup> {
               ),
             ],
             PopupMenuButton<String>(
+              popUpAnimationStyle: AtlasMotion.menu(context),
               tooltip: 'Действия комнаты ${room.name}',
               onSelected: (action) {
                 if (action == 'edit') {

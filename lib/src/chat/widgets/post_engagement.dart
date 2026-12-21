@@ -1,3 +1,5 @@
+import 'reaction_motion.dart';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -32,6 +34,7 @@ class PostEngagementFooter extends ConsumerWidget {
     required this.post,
     required this.canModerate,
     this.onOpenComments,
+    this.onReaction,
     this.discussionSelected = false,
   });
 
@@ -39,6 +42,7 @@ class PostEngagementFooter extends ConsumerWidget {
   final Message post;
   final bool canModerate;
   final VoidCallback? onOpenComments;
+  final ValueChanged<bool>? onReaction;
   final bool discussionSelected;
 
   @override
@@ -61,9 +65,25 @@ class PostEngagementFooter extends ConsumerWidget {
       sessionProvider.select((session) => session?.userId),
     );
     Future<void> react(PostReaction reaction) => _run(context, () async {
+      final remove = stats?.myReaction == reaction;
+      final effect = ReactionStage.prepare(
+        context,
+        post.id,
+        reaction,
+        remove: remove,
+      );
       await actions.react(post.id, reaction);
       if (context.mounted && ref.read(sessionProvider)?.userId == account) {
         ref.read(recentPostReactionsProvider.notifier).record(reaction);
+        final current = ref
+            .read(postEngagementProvider(channelId))
+            .posts[post.id];
+        if (current != null) {
+          if (current.myReaction == (remove ? null : reaction)) {
+            effect?.call();
+          }
+          onReaction?.call(current.myReaction != null);
+        }
       }
     });
     return Padding(
@@ -77,7 +97,11 @@ class PostEngagementFooter extends ConsumerWidget {
               in stats?.reactions.entries ??
                   const <MapEntry<PostReaction, int>>[])
             FilterChip(
-              label: Text('${entry.key.emoji} ${entry.value}'),
+              label: ReactionLabel(
+                id: post.id,
+                choice: entry.key,
+                count: entry.value,
+              ),
               labelStyle: const TextStyle(fontSize: 12),
               visualDensity: VisualDensity.compact,
               materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,

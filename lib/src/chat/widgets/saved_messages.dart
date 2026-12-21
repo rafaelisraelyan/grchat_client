@@ -1,3 +1,5 @@
+import '../publication_source.dart';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -11,6 +13,7 @@ import '../forward_draft.dart';
 import '../home_state.dart';
 import '../models.dart';
 import 'message_list.dart';
+import 'music_actions.dart';
 
 bool isSavedScope(Scope? scope) => scope is DmScope && scope.thread.isSaved;
 
@@ -94,13 +97,28 @@ final _savingProvider = Provider<Set<String>>((ref) {
 
 /// Explicit "В избранное" uses only the authenticated message reference.
 /// It cannot copy bytes, a decryption result or a local metadata snapshot.
-Future<void> saveMessage(BuildContext context, WidgetRef ref, Message m) async {
+Future<void> saveMessage(
+  BuildContext context,
+  WidgetRef ref,
+  Message m, {
+  PublicationSource? publication,
+  VoidCallback? onSaved,
+}) async {
   final session = ref.read(sessionProvider);
   final repo = ref.read(chatRepositoryProvider);
   final connection = ref.read(connectionProvider);
   final generation = connection.socketGeneration;
   final source = ref.read(homeStateProvider).scope?.key;
-  if (session == null || m.isCall || source == null || m.id.isEmpty) return;
+  if (session == null ||
+      m.isCall ||
+      (source == null && publication == null) ||
+      m.id.isEmpty) {
+    return;
+  }
+  if (publication != null &&
+      (!identical(publication.post, m) || !publication.valid)) {
+    return;
+  }
   final access = ref.read(forwardAccessProvider);
   final inProgress = ref.read(_savingProvider);
   if (!inProgress.add(m.id)) return;
@@ -110,12 +128,13 @@ Future<void> saveMessage(BuildContext context, WidgetRef ref, Message m) async {
       ref.read(chatRepositoryProvider) == repo &&
       generation == connection.socketGeneration &&
       access == ref.read(forwardAccessProvider) &&
+      publication?.valid != false &&
       ref.read(homeStateProvider).scope?.key == source;
   try {
     final saved = await repo.openSaved();
     if (!current()) return;
     final target = 'd:${saved.id}';
-    if (source == target) return;
+    if (source == target && publication == null) return;
     final allowed = await repo.previewForward(target, [m]);
     if (!current()) return;
     await repo.forwardBatch(
@@ -128,6 +147,7 @@ Future<void> saveMessage(BuildContext context, WidgetRef ref, Message m) async {
       directSave: true,
     );
     if (context.mounted && current()) {
+      onSaved?.call();
       Toast.success(context, 'Сохранено в «Избранном»');
     }
   } catch (error) {
@@ -209,14 +229,17 @@ class _SavedHistoryState extends ConsumerState<SavedHistory> {
           child: TextField(
             key: const ValueKey('saved.search'),
             onChanged: (s) => setState(() => _query = s),
-            decoration: const InputDecoration(
+            decoration: InputDecoration(
               isDense: true,
-              constraints: BoxConstraints(minHeight: 44),
-              contentPadding: EdgeInsets.symmetric(
+              constraints: const BoxConstraints(minHeight: 44),
+              suffixIcon: _category == SavedCategory.audio
+                  ? const PlayerLauncher()
+                  : null,
+              contentPadding: const EdgeInsets.symmetric(
                 vertical: 13,
                 horizontal: 12,
               ),
-              prefixIcon: Icon(Icons.search, size: 19),
+              prefixIcon: const Icon(Icons.search, size: 19),
               hintText: 'Поиск по тексту и именам файлов',
             ),
           ),

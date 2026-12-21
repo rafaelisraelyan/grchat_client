@@ -1,10 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../widgets/action_hints.dart';
 import '../../app/theme.dart';
 import '../../media/media_playback.dart';
+import '../../media/player/global_player.dart' show globalPlayerProvider;
+import '../../widgets/action_hints.dart';
+import '../../widgets/atlas_motion.dart';
 import '../models.dart';
+import 'music_actions.dart';
 
 class VoiceMessageBubble extends ConsumerWidget {
   const VoiceMessageBubble({
@@ -75,7 +78,16 @@ class VoiceMessageBubble extends ConsumerWidget {
                 padding: EdgeInsets.zero,
                 tapTargetSize: MaterialTapTargetSize.shrinkWrap,
               ),
-              onPressed: () => controller.toggle(message),
+              onPressed: () {
+                final file = message.mediaAttachment;
+                if (file != null &&
+                    (message.dmId != null || message.channelId != null)) {
+                  ref.read(globalPlayerProvider.notifier).play(message, file);
+                } else {
+                  // Unscoped legacy notes have no safe source action.
+                  controller.toggle(message);
+                }
+              },
               icon: Icon(
                 failed
                     ? Icons.refresh
@@ -119,9 +131,18 @@ class VoiceMessageBubble extends ConsumerWidget {
             width: 44,
             child: controls
                 ? PopupMenuButton<double>(
+                    popUpAnimationStyle: AtlasMotion.menu(context),
                     tooltip: 'Скорость воспроизведения',
                     initialValue: rate.toDouble(),
-                    onSelected: (value) => controller.speed(message.id, value),
+                    onSelected: (value) {
+                      if ((message.dmId != null || message.channelId != null) &&
+                          ref.read(globalPlayerProvider).current?.id ==
+                              message.id) {
+                        ref.read(globalPlayerProvider.notifier).setRate(value);
+                      } else {
+                        controller.speed(message.id, value);
+                      }
+                    },
                     itemBuilder: (_) => [
                       for (final option in MediaPlayback.rates)
                         PopupMenuItem(
@@ -142,6 +163,13 @@ class VoiceMessageBubble extends ConsumerWidget {
                       ),
                     ),
                   ).labelOnly
+                : message.mediaAttachment != null &&
+                      (message.dmId != null || message.channelId != null)
+                ? MusicActions.message(
+                    owner: message,
+                    file: message.mediaAttachment!,
+                    menuOnly: true,
+                  )
                 : null,
           ),
         ],

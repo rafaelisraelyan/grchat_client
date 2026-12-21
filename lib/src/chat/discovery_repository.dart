@@ -23,6 +23,14 @@ bool discoveryAccessChanged(Map<String, dynamic> event) =>
 
 typedef DiscoveryPage = ({List<DiscoveryItem> items, String? cursor});
 
+typedef SocialNotificationPage = ({
+  List<DiscoveryItem> items,
+  String? cursor,
+  int pendingCount,
+  int unreadCount,
+  int? nextExpiryMs,
+});
+
 class DiscoveryItem {
   DiscoveryItem(Map<String, dynamic> row)
     : id = row['id'] as String,
@@ -32,6 +40,7 @@ class DiscoveryItem {
       status = row['status'] as String?,
       channelId = row['channel_id'] as String?,
       dmId = row['dm_id'] as String?,
+      targetId = row['target_id'] as String?,
       snippet = row['snippet'] as String? ?? '',
       created = row['created_at'] as String,
       expires = DateTime.tryParse(row['expires_at'] as String? ?? '')
@@ -41,10 +50,41 @@ class DiscoveryItem {
       seen = row['seen'] == true;
 
   final String id, kind, nick, snippet, created;
-  final String? title, status, channelId, dmId;
+  final String? title, status, channelId, dmId, targetId;
   final bool outgoing, activity, seen;
   final DateTime? expires;
   late final DateTime timestamp = DateTime.parse(created);
+
+  bool get incomingPending => status == 'pending' && !outgoing;
+
+  bool get isSocialEdge =>
+      const {'friend', 'group', 'community'}.contains(kind) &&
+      const {
+        'pending',
+        'accepted',
+        'declined',
+        'revoked',
+        'expired',
+        'removed',
+        'joined',
+      }.contains(status);
+
+  /// Keep the exact server version when a read succeeds before the next page.
+  DiscoveryItem.seen(DiscoveryItem item)
+    : id = item.id,
+      kind = item.kind,
+      nick = item.nick,
+      title = item.title,
+      status = item.status,
+      channelId = item.channelId,
+      dmId = item.dmId,
+      targetId = item.targetId,
+      snippet = item.snippet,
+      created = item.created,
+      expires = item.expires,
+      outgoing = item.outgoing,
+      activity = item.activity,
+      seen = true;
 
   // The keyset order is shared with the server, including equal timestamps.
   static int newestFirst(DiscoveryItem a, DiscoveryItem b) {
@@ -61,20 +101,31 @@ class DiscoveryItem {
 }
 
 class DiscoveryRepository {
-  DiscoveryRepository(this.connection, this.session);
+  DiscoveryRepository(GrchatConnection connection, Session session)
+    : this._scoped(connection, session, null);
+  DiscoveryRepository._scoped(this.connection, this._session, this._active);
   final GrchatConnection connection;
-  final Session session;
+  final Session? _session;
+  final bool Function()? _active;
+
+  bool get isActive => _session != null && (_active?.call() ?? true);
+
+  Session get session {
+    if (!isActive) throw StateError('Discovery session changed');
+    return _session!;
+  }
 
   Future<Map<String, dynamic>> _call(
     String command,
     Map<String, Object> fields,
   ) async {
+    final token = session.token;
     final generation = connection.socketGeneration;
     final result = await connection.request(
       command,
-      fields: {...fields, 'session_token': session.token},
+      fields: {...fields, 'session_token': token},
     );
-    if (generation != connection.socketGeneration) {
+    if (!isActive || generation != connection.socketGeneration) {
       throw StateError('Connection changed');
     }
     if (result['type'] != '${command}_ok') {
@@ -147,8 +198,40 @@ class DiscoveryRepository {
     return (items: page, cursor: next);
   }
 
-  Future<void> read(String id) async {
-    await _call('social_read', {'event_id': id});
+  Future<SocialNotificationPage> notifications({
+    bool history = false,
+    String? cursor,
+  }) async {
+    final reply = await _call('social_notifications', {
+      'view': history ? 'history' : 'pending',
+      'cursor': ?cursor,
+    });
+    final pending = reply['pending_count'] as int;
+    final unread = reply['unread_count'] as int;
+    final expiry = reply['next_expiry_ms'] as int?;
+    final items = [
+      for (final row in reply['items'] as List)
+        DiscoveryItem(row as Map<String, dynamic>),
+    ];
+    if (pending < 0 ||
+        unread < 0 ||
+        unread > pending ||
+        (expiry != null && expiry < 0) ||
+        items.length > 50 ||
+        items.any((i) => !i.isSocialEdge || i.incomingPending == history)) {
+      throw const FormatException('Invalid social notification page');
+    }
+    return (
+      items: items,
+      cursor: reply['cursor'] as String?,
+      pendingCount: pending,
+      unreadCount: unread,
+      nextExpiryMs: expiry,
+    );
+  }
+
+  Future<void> read(String id, {String? stamp}) async {
+    await _call('social_read', {'event_id': id, 'event_stamp': ?stamp});
   }
 
   Future<void> send(
@@ -175,9 +258,20 @@ class DiscoveryRepository {
 }
 
 final discoveryRepositoryProvider = Provider<DiscoveryRepository>((ref) {
-  return DiscoveryRepository(
-    ref.watch(connectionProvider),
-    ref.watch(sessionProvider)!,
+  final connection = ref.watch(connectionProvider);
+  final session = ref.watch(sessionProvider);
+  // During logout the provider can be recomputed before the active feed
+  // and inbox widgets unmount. An inactive instance cannot issue a request.
+  if (session == null) {
+    return DiscoveryRepository._scoped(connection, null, null);
+  }
+  return DiscoveryRepository._scoped(
+    connection,
+    session,
+    () =>
+        ref.mounted &&
+        identical(ref.read(sessionProvider), session) &&
+        identical(ref.read(connectionProvider), connection),
   );
 });
 

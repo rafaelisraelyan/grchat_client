@@ -37,6 +37,7 @@ class NativeMediaFile {
     File source, {
     required bool video,
     required int maxBytes,
+    String? audioExtension,
     bool Function()? cancelled,
   }) async {
     final absolute = source.absolute;
@@ -48,10 +49,19 @@ class NativeMediaFile {
     if (length <= 0 || length > maxBytes || cancelled?.call() == true) {
       throw const FileSystemException('Native media source is unavailable');
     }
+    final extension = video ? 'mp4' : audioExtension ?? 'm4a';
+    if (!const {
+      'mp4',
+      'm4a',
+      'mp3',
+      'wav',
+      'flac',
+      'ogg',
+    }.contains(extension)) {
+      throw const FileSystemException('Unsupported native media format');
+    }
     final directory = await createMediaTemporaryDirectory();
-    final target = File.fromUri(
-      directory.uri.resolve(video ? 'm.mp4' : 'm.m4a'),
-    );
+    final target = File.fromUri(directory.uri.resolve('m.$extension'));
     try {
       await _copyBounded(absolute, target, length, cancelled);
       return NativeMediaFile._(target, directory);

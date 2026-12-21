@@ -59,6 +59,11 @@ function Invoke-LabUpdater([string]$id,[string]$mode) {
   $script=if($mode -eq 'interrupt'){'pause.ps1'}else{'apply.ps1'}
   $argv=@('-NoProfile','-ExecutionPolicy','RemoteSigned','-File',$script)
   if($mode -in @('StageOnly','Recover')){$argv+="-$mode"}
+  if ($mode -in @('Activate','interrupt')) {
+    # Model the app's one-shot approval after staging the isolated lab bundle.
+    $approval = [IO.File]::Open("$root/$id/activation.ok",'CreateNew','Write','None')
+    $approval.Dispose()
+  }
   Save-LabState "$id-$mode-before"
   try{
     $job=Start-Process @launch -ArgumentList $argv

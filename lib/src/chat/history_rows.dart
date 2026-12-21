@@ -11,6 +11,10 @@ class HistoryRows {
   void update(List<Message> messages) {
     if (identical(_previous, messages)) return;
     final growth = messages.length - _previous.length;
+    if (growth == 0 && _refreshContent(messages)) {
+      _previous = messages;
+      return;
+    }
     if (_previous.isNotEmpty && growth > 0 && _matches(messages, growth)) {
       older._extend(messages.sublist(0, growth).reversed);
       _split += growth;
@@ -26,6 +30,34 @@ class HistoryRows {
       current._extend(messages.skip(_split));
     }
     _previous = messages;
+  }
+
+  // An edit, a reaction or the removal of a quote can leave all grouping
+  // inputs unchanged. Check every position before reusing a single row.
+  // Never reuse an old message object in place of updated permissions.
+  bool _refreshContent(List<Message> next) {
+    var first = next.length;
+    var last = -1;
+    for (var i = 0; i < next.length; i++) {
+      final old = _previous[i];
+      final item = next[i];
+      if (identical(old, item)) continue;
+      if (old.id != item.id ||
+          old.channelId != item.channelId ||
+          old.dmId != item.dmId ||
+          old.authorId != item.authorId ||
+          old.createdAt != item.createdAt ||
+          old.isCall != item.isCall ||
+          old.action.forwarded != item.action.forwarded) {
+        return false;
+      }
+      if (first == next.length) first = i;
+      last = i;
+    }
+    if (last == -1) return true;
+    if (first < _split) older._replace(next, _split, first, last);
+    if (last >= _split) current._replace(next, _split, first, last);
+    return true;
   }
 
   int _findSplit(List<Message> messages) {
@@ -92,6 +124,30 @@ class HistorySide {
     _index.clear();
   }
 
+  // Both sides store each group's messages in chronological order. Only
+  // the traversal of the groups themselves is reversed on the older side.
+  void _replace(List<Message> source, int split, int first, int last) {
+    var offset = split;
+    for (var i = 0; i < _rows.length; i++) {
+      final row = _rows[i];
+      final count = row.messages.length;
+      final start = reverse ? offset - count : offset;
+      final end = start + count;
+      offset = reverse ? start : end;
+      if (reverse ? end <= first : start > last) break;
+      if (end <= first || start > last) continue;
+      for (var k = start; k < end; k++) {
+        if (identical(source[k], row.messages[k - start])) continue;
+        _rows[i] = HistoryRow._(
+          source.sublist(start, end),
+          row.day,
+          row.anchorId,
+        );
+        break;
+      }
+    }
+  }
+
   // A forward has its own attribution. Do not let a sender's comment,
   // adjacent forward or older page inherit that header in the same bubble.
   static bool _standalone(Message m) => m.isCall || m.action.forwarded;
@@ -110,6 +166,7 @@ class HistorySide {
     }
     DateTime? previousTime;
     DateTime? day;
+    DateTime? boundary;
     var group = <Message>[];
     void finish() {
       if (group.isEmpty) return;
@@ -122,14 +179,21 @@ class HistorySide {
     }
 
     for (final message in pending) {
-      final time = DateTime.tryParse(message.createdAt)?.toLocal();
+      final time = DateTime.tryParse(message.createdAt);
       if (time != null &&
           (day == null ||
-              time.year != day.year ||
-              time.month != day.month ||
-              time.day != day.day)) {
-        finish();
-        day = DateTime(time.year, time.month, time.day);
+              boundary == null ||
+              time.isBefore(day) ||
+              !time.isBefore(boundary))) {
+        final local = time.toLocal();
+        if (day == null ||
+            local.year != day.year ||
+            local.month != day.month ||
+            local.day != day.day) {
+          finish();
+          day = DateTime(local.year, local.month, local.day);
+          boundary = _ordinaryDayEnd(day);
+        }
       }
       if (_standalone(message) ||
           group.length == 12 ||
@@ -145,5 +209,19 @@ class HistorySide {
       previousTime = time;
     }
     finish();
+  }
+
+  // Only reuse a local calendar interval for an ordinary 24-hour day.
+  // Transition days and the end of the representable range use the original
+  // per-message conversion. Never derive tomorrow from a fixed duration.
+  static DateTime? _ordinaryDayEnd(DateTime day) {
+    if (day.year >= 275760 || day.hour != 0 || day.minute != 0) return null;
+    final next = DateTime(day.year, day.month, day.day + 1);
+    if (next.hour != 0 ||
+        next.minute != 0 ||
+        next.difference(day) != const Duration(days: 1)) {
+      return null;
+    }
+    return next;
   }
 }

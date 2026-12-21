@@ -17,6 +17,9 @@ import 'src/desktop/desktop.dart';
 import 'src/desktop/desktop_log.dart';
 import 'src/desktop/tray_backend.dart';
 import 'src/desktop/window.dart';
+import 'src/desktop/shell/desktop_shell.dart';
+import 'src/desktop/shell/native_caption.dart';
+import 'src/update/update_service.dart';
 import 'src/notify/notify.dart';
 import 'src/call/call_state.dart';
 import 'src/call/group_call.dart';
@@ -42,6 +45,10 @@ Future<void> main() async {
       await windowManager.setTitle('GRChat');
     } catch (_) {}
   }
+  final caption = Platform.isWindows && !isolatedStartupCheck
+      ? NativeCaption()
+      : null;
+  await caption?.start();
   final isolated = isolatedStartupConnection();
   final preferences = await loadAppearancePreferences();
   runApp(
@@ -54,7 +61,10 @@ Future<void> main() async {
             return isolated;
           }),
       ],
-      child: GrchatApp(enableDesktopIntegrations: !isolatedStartupCheck),
+      child: GrchatApp(
+        enableDesktopIntegrations: !isolatedStartupCheck,
+        caption: caption,
+      ),
     ),
   );
   if (isolatedStartupCheck && Platform.isWindows) {
@@ -64,7 +74,13 @@ Future<void> main() async {
 }
 
 class GrchatApp extends ConsumerStatefulWidget {
-  const GrchatApp({super.key, this.enableDesktopIntegrations = true});
+  const GrchatApp({
+    super.key,
+    this.enableDesktopIntegrations = true,
+    this.caption,
+  });
+
+  final NativeCaption? caption;
 
   final bool enableDesktopIntegrations;
 
@@ -75,6 +91,9 @@ class GrchatApp extends ConsumerStatefulWidget {
 class _GrchatAppState extends ConsumerState<GrchatApp>
     with WindowListener, WidgetsBindingObserver {
   TrayBackend? _tray;
+  UpdatePoller? _updates;
+  GlobalKey<NavigatorState>? _navigator;
+  Object? _navigatorAccount;
   var _desktopReady = false;
 
   @override
@@ -84,6 +103,16 @@ class _GrchatAppState extends ConsumerState<GrchatApp>
     if (isDesktop && widget.enableDesktopIntegrations) {
       windowManager.addListener(this);
       _initDesktop();
+      if (UpdateCenter.supportsInstall &&
+          widget.caption != null &&
+          !isolatedStartupCheck) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          _updates = UpdatePoller(
+            () => ref.read(updateCenterProvider.notifier).checkInBackground(),
+          )..start();
+        });
+      }
     }
   }
 
@@ -113,6 +142,9 @@ class _GrchatAppState extends ConsumerState<GrchatApp>
       onQuit: () {
         DesktopLog.write('app: quit requested');
         () async {
+          _updates?.dispose();
+          await ref.read(updateCenterProvider.notifier).shutdown();
+          if (!mounted) return;
           await _releaseMessageMedia(discard: true);
           try {
             await ref
@@ -139,6 +171,8 @@ class _GrchatAppState extends ConsumerState<GrchatApp>
 
   @override
   void dispose() {
+    _updates?.dispose();
+    widget.caption?.dispose();
     WidgetsBinding.instance.removeObserver(this);
     if (isDesktop && widget.enableDesktopIntegrations) {
       windowManager.removeListener(this);
@@ -161,6 +195,9 @@ class _GrchatAppState extends ConsumerState<GrchatApp>
   void onWindowClose() async {
     // Logged out (auth screen): real quit. Logged in: hide to tray.
     if (ref.read(sessionProvider) == null) {
+      _updates?.dispose();
+      await ref.read(updateCenterProvider.notifier).shutdown();
+      if (!mounted) return;
       await _releaseMessageMedia(discard: true);
       await destroyWindow();
     } else {
@@ -218,8 +255,17 @@ class _GrchatAppState extends ConsumerState<GrchatApp>
     final account = ref.watch(
       sessionProvider.select((session) => session?.userId),
     );
+    final caption = widget.caption;
+    if (caption != null &&
+        (_navigator == null || account != _navigatorAccount)) {
+      // A new account must never inherit the previous route or overlay stack.
+      _navigatorAccount = account;
+      _navigator = GlobalKey<NavigatorState>();
+    }
+    final navigator = caption == null ? null : _navigator;
     return MaterialApp(
       key: ValueKey(account),
+      navigatorKey: navigator,
       title: 'grchat',
       debugShowCheckedModeBanner: false,
       theme: grchatLight,
@@ -228,7 +274,13 @@ class _GrchatAppState extends ConsumerState<GrchatApp>
       themeAnimationDuration: Duration.zero,
       builder: (context, child) => Listener(
         onPointerSignal: (_) => Tooltip.dismissAllToolTips(),
-        child: child,
+        child: caption == null || navigator == null || child == null
+            ? child
+            : DesktopShell(
+                caption: caption,
+                navigator: navigator,
+                child: child,
+              ),
       ),
       home: const _Root(),
     );

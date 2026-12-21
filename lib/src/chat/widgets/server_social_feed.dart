@@ -344,7 +344,7 @@ class _ServerSocialFeedState extends ConsumerState<_ServerSocialFeed> {
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
             ),
-            trailing: Badge.count(count: row.count),
+            trailing: AtlasUnreadBadge.trailing(row.count),
             onTap: row.tap,
           ),
         if (filter == null && unread.length > 4)
@@ -363,41 +363,16 @@ class _ServerSocialFeedState extends ConsumerState<_ServerSocialFeed> {
             box.maxWidth >= 780 &&
             filter == null &&
             MediaQuery.textScalerOf(context).scale(14) < 21;
-        return Stack(
+        final feed = Stack(
           fit: StackFit.expand,
           children: [
             ListView(
               key: _viewport,
               controller: _scroll,
-              padding: EdgeInsets.all(box.maxWidth > 680 ? 26 : 14),
+              padding: box.maxWidth > 680
+                  ? const EdgeInsets.fromLTRB(26, 0, 26, 26)
+                  : const EdgeInsets.fromLTRB(12, 0, 12, 12),
               children: [
-                Row(
-                  key: const ValueKey('social.header'),
-                  children: [
-                    IconButton(
-                      tooltip: 'Вернуться к переписке',
-                      onPressed: widget.home.onBack,
-                      icon: const Icon(Icons.arrow_back),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        'Ваше пространство',
-                        style: TextStyle(
-                          fontSize: box.maxWidth > 600 ? 26 : 21,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: -.6,
-                        ),
-                      ),
-                    ),
-                    IconButton(
-                      tooltip: 'Обновить ленту',
-                      onPressed: loading ? null : _load,
-                      icon: const Icon(Icons.refresh),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 14),
                 Wrap(
                   spacing: 8,
                   runSpacing: 6,
@@ -420,26 +395,9 @@ class _ServerSocialFeedState extends ConsumerState<_ServerSocialFeed> {
                           _load(reset: true);
                         },
                       ),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 4,
-                      children: [
-                        TextButton.icon(
-                          onPressed: () =>
-                              showServerDialog(context, ref, joining: true),
-                          icon: const Icon(Icons.link),
-                          label: const Text('Войти по приглашению'),
-                        ),
-                        TextButton.icon(
-                          onPressed: _compose,
-                          icon: const Icon(Icons.person_add_alt_1_outlined),
-                          label: const Text('Пригласить'),
-                        ),
-                      ],
-                    ),
                   ],
                 ),
-                const SizedBox(height: 20),
+                const SizedBox(height: 12),
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -537,6 +495,25 @@ class _ServerSocialFeedState extends ConsumerState<_ServerSocialFeed> {
                 ),
               ),
           ],
+        );
+        return _SocialPage(
+          header: _SocialHeader(
+            home: widget.home,
+            refresh: loading ? null : _load,
+            entries: [
+              (
+                icon: Icons.link_rounded,
+                label: 'Войти по приглашению',
+                run: () => showServerDialog(context, ref, joining: true),
+              ),
+              (
+                icon: Icons.person_add_alt_1_outlined,
+                label: 'Пригласить',
+                run: _compose,
+              ),
+            ],
+          ),
+          body: feed,
         );
       },
     );

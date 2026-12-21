@@ -5,13 +5,13 @@ extension AddressedDownloads on FileApi {
     String fileId,
     MediaTransferCancellation cancellation, {
     void Function(double)? onProgress,
-  }) => _withDownload(fileId, () async {
+  }) => _withDownload(fileId, (onProgress) async {
     cancellation._check();
     if (_transfers?.call() != true) return _receiveFile(fileId);
     final output = BytesBuilder(copy: false);
     await _pull(fileId, cancellation, output.add, onProgress: onProgress);
     return output.takeBytes();
-  });
+  }, onProgress: onProgress);
 
   /// The caller owns an unpublished temporary path and its cleanup.
   Future<void> downloadTo(
@@ -19,7 +19,7 @@ extension AddressedDownloads on FileApi {
     File target,
     MediaTransferCancellation cancellation, {
     void Function(double)? onProgress,
-  }) => _withDownload(attachment.fileId, () async {
+  }) => _withDownload(attachment.fileId, (onProgress) async {
     cancellation._check();
     if (_transfers?.call() != true) {
       if (attachment.sizeBytes > 64 * 1024 * 1024) {
@@ -31,7 +31,7 @@ extension AddressedDownloads on FileApi {
         throw GrchatException('INCOMPLETE_DOWNLOAD');
       }
       await target.writeAsBytes(bytes, flush: true);
-      onProgress?.call(1);
+      onProgress(1);
       return;
     }
     if (_conn is NativeGrchatConnection) {
@@ -59,7 +59,7 @@ extension AddressedDownloads on FileApi {
     } finally {
       await output.close();
     }
-  });
+  }, onProgress: onProgress);
 
   Future<void> _pull(
     String fileId,

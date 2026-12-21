@@ -11,6 +11,7 @@ import 'windows_metrics.dart';
 const _timeout = Duration(seconds: 5);
 const _cycles = 2048;
 const _delay = Duration(milliseconds: 350);
+const _cancellable = bool.fromEnvironment('GRCHAT_EXPERIMENTAL_TLS_CANCEL');
 
 /// The listener consumes the first TLS record, but never sends a certificate
 /// or any application data. No external server or trust override is used.
@@ -114,7 +115,11 @@ void main() {
     stdout.writeln(
       jsonEncode({
         'case': 'app-handshake-probe',
-        'implementation': nativeCoreEnabled ? 'rust' : 'dart',
+        'implementation': nativeCoreEnabled
+            ? 'rust'
+            : _cancellable
+            ? 'dart-cancellable'
+            : 'dart',
         'dispose_before_peer_close': 4,
         'release_observed_within_350ms': released,
         'peer_closed_cycle_us': distribution(elapsed),
@@ -122,6 +127,6 @@ void main() {
         'process_after_1250ms': _process(),
       }),
     );
-    if (nativeCoreEnabled) expect(released, 4);
+    if (nativeCoreEnabled || _cancellable) expect(released, 4);
   }, timeout: const Timeout(Duration(minutes: 4)));
 }

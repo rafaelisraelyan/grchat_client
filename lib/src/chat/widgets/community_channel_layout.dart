@@ -6,9 +6,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../widgets/action_hints.dart';
 import '../../app/theme.dart';
 import '../../auth/auth_repository.dart';
+import '../../widgets/action_hints.dart';
+import '../../widgets/atlas_motion.dart';
 import '../../widgets/esc_pop.dart';
 import '../../widgets/toast.dart';
 import '../community_layout.dart';
@@ -729,6 +730,7 @@ class _LayoutActionsState<T> extends State<_LayoutActions<T>> {
         Navigator.of(context).overlay!.context.findRenderObject()! as RenderBox;
     final point = overlay.globalToLocal(details.globalPosition);
     final action = await showMenu<T>(
+      popUpAnimationStyle: AtlasMotion.menu(context),
       context: context,
       position: RelativeRect.fromSize(point & Size.zero, overlay.size),
       items: widget.items(context),
@@ -785,6 +787,7 @@ class _LayoutActionsState<T> extends State<_LayoutActions<T>> {
                     child: SizedBox(
                       height: widget.height,
                       child: PopupMenuButton<T>(
+                        popUpAnimationStyle: AtlasMotion.menu(context),
                         key: _menu,
                         tooltip: widget.tooltip,
                         icon: const Icon(Icons.more_horiz, size: 17),

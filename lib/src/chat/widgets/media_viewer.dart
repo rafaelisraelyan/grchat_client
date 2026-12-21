@@ -1,3 +1,5 @@
+import '../../widgets/atlas_motion.dart';
+
 import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
@@ -8,6 +10,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:video_player/video_player.dart';
 import 'package:window_manager/window_manager.dart';
 
+import '../../app/file_activity.dart';
 import '../../app/providers.dart';
 import '../../app/theme.dart';
 import '../../auth/auth_repository.dart';
@@ -116,7 +119,8 @@ Future<void> showMediaViewer(
     barrierColor: Colors.black.withValues(alpha: .89),
     transitionDuration: MediaQuery.disableAnimationsOf(context)
         ? Duration.zero
-        : const Duration(milliseconds: 165),
+        : const Duration(milliseconds: 205),
+    transitionBuilder: _albumTransition,
     pageBuilder: (context, _, _) => _Viewer(files, start, scope),
   );
 }
@@ -140,7 +144,8 @@ Future<void> showPrivateMediaViewer(
       barrierColor: Colors.black.withValues(alpha: .89),
       transitionDuration: MediaQuery.disableAnimationsOf(context)
           ? Duration.zero
-          : const Duration(milliseconds: 165),
+          : const Duration(milliseconds: 205),
+      transitionBuilder: _albumTransition,
       pageBuilder: (context, _, _) => _Viewer(
         [(owner: null, file: file, entry: null)],
         0,
@@ -154,6 +159,24 @@ Future<void> showPrivateMediaViewer(
   } finally {
     bytes.fillRange(0, bytes.length, 0);
   }
+}
+
+Widget _albumTransition(
+  BuildContext context,
+  Animation<double> a,
+  Animation<double> secondary,
+  Widget child,
+) {
+  final t = AtlasMotion.disabled(context)
+      ? 1.0
+      : AtlasMotion.out.transform(a.value);
+  return Opacity(
+    opacity: t,
+    child: Transform.translate(
+      offset: Offset(0, 9 * (1 - t)),
+      child: Transform.scale(scale: .976 + .024 * t, child: child),
+    ),
+  );
 }
 
 class _Viewer extends ConsumerStatefulWidget {
@@ -194,7 +217,7 @@ class _ViewerState extends ConsumerState<_Viewer> {
   bool get _hasSource => _source != null || _privateReady;
   bool get _voice =>
       widget.privateBytes != null && _item.file.mime.startsWith('audio/');
-  Directory? _imageDirectory;
+  Future<void> Function()? _releaseImage;
   String? _id;
   int _epoch = 0;
   MediaTransferCancellation? _cancellation;
@@ -235,7 +258,7 @@ class _ViewerState extends ConsumerState<_Viewer> {
     _privateImage?.dispose();
     _epoch++;
     _cancellation?.cancel();
-    unawaited(removeMediaTemporaryDirectory(_imageDirectory));
+    unawaited(_releaseImage?.call());
     if (_id case final id?) {
       final player = _player;
       scheduleMicrotask(() => unawaited(player.stopMessage(id)));
@@ -310,7 +333,10 @@ class _ViewerState extends ConsumerState<_Viewer> {
     });
   }
 
-  Future<void> _load(int index) async {
+  Future<void> _load(int index) =>
+      windowFiles.privateTransfer(() => _prepare(index));
+
+  Future<void> _prepare(int index) async {
     if (!mounted ||
         !_active.value ||
         index < 0 ||
@@ -324,11 +350,11 @@ class _ViewerState extends ConsumerState<_Viewer> {
     _progress = null;
     bool current() => mounted && epoch == _epoch;
     final old = _id;
-    final oldImage = _imageDirectory;
+    final releaseImage = _releaseImage;
     _transform.value = Matrix4.identity();
     setState(() {
       _source = null;
-      _imageDirectory = null;
+      _releaseImage = null;
       _index = index;
       _resolvedOwner = null;
       _verified = false;
@@ -339,12 +365,15 @@ class _ViewerState extends ConsumerState<_Viewer> {
     final video = a.mime.startsWith('video/') || _voice;
     Directory? temp;
     try {
-      if (old != null) {
-        await _player.stopMessage(old);
-      } else if (!_blocked) {
-        await _player.pause();
+      try {
+        if (old != null) {
+          await _player.stopMessage(old);
+        } else if (!_blocked) {
+          await _player.pause();
+        }
+      } finally {
+        await releaseImage?.call();
       }
-      await removeMediaTemporaryDirectory(oldImage);
       if (!current()) return;
       if (a.sizeBytes <= 0 || video && _blocked) {
         throw StateError('unavailable');
@@ -481,7 +510,9 @@ class _ViewerState extends ConsumerState<_Viewer> {
         }
         await _player.setAttachmentVolume(id, _volume);
       } else {
-        _imageDirectory = dir;
+        _releaseImage = windowFiles.retainPreview(
+          () => removeMediaTemporaryDirectory(dir),
+        );
         temp = null;
       }
       if (current()) setState(() => _source = file);
@@ -788,66 +819,74 @@ class _ViewerState extends ConsumerState<_Viewer> {
                               _index > 0 ? () => _load(_index - 1) : null,
                             ),
                           Expanded(
-                            child: SizedBox.expand(
-                              key: const ValueKey('viewer.frame'),
-                              child: failed
-                                  ? error
-                                  : !_hasSource
-                                  ? Center(
-                                      child: CircularProgressIndicator(
-                                        value: _progress,
+                            child: AtlasEnter(
+                              ms: 205,
+                              onMount: false,
+                              alpha: 0,
+                              trigger: _hasSource ? _item.file.fileId : null,
+                              enabled: _hasSource && !failed && !_voice,
+                              child: SizedBox.expand(
+                                key: const ValueKey('viewer.frame'),
+                                child: failed
+                                    ? error
+                                    : !_hasSource
+                                    ? Center(
+                                        child: CircularProgressIndicator(
+                                          value: _progress,
+                                        ),
+                                      )
+                                    : _voice
+                                    ? const Center(
+                                        child: Icon(
+                                          Icons.graphic_eq_rounded,
+                                          color: Colors.white,
+                                          size: 72,
+                                        ),
+                                      )
+                                    : widget.circle &&
+                                          !_originalFrame &&
+                                          controller != null
+                                    ? Center(
+                                        child: LayoutBuilder(
+                                          builder: (_, bounds) =>
+                                              CircularVideoViewport(
+                                                controller: controller,
+                                                diameter: bounds
+                                                    .biggest
+                                                    .shortestSide
+                                                    .clamp(1, 420)
+                                                    .toDouble(),
+                                              ),
+                                        ),
+                                      )
+                                    : video
+                                    ? Center(
+                                        child: AspectRatio(
+                                          aspectRatio:
+                                              controller!.value.aspectRatio,
+                                          child: VideoPlayer(controller),
+                                        ),
+                                      )
+                                    : InteractiveViewer(
+                                        transformationController: _transform,
+                                        minScale: 1,
+                                        maxScale: 6,
+                                        child: _privateImage != null
+                                            ? RawImage(
+                                                image: _privateImage,
+                                                fit: BoxFit.contain,
+                                              )
+                                            : Image.file(
+                                                _source!,
+                                                fit: BoxFit.contain,
+                                                cacheWidth: (zoom * 2)
+                                                    .round()
+                                                    .clamp(768, 3072),
+                                                errorBuilder: (_, _, _) =>
+                                                    error,
+                                              ),
                                       ),
-                                    )
-                                  : _voice
-                                  ? const Center(
-                                      child: Icon(
-                                        Icons.graphic_eq_rounded,
-                                        color: Colors.white,
-                                        size: 72,
-                                      ),
-                                    )
-                                  : widget.circle &&
-                                        !_originalFrame &&
-                                        controller != null
-                                  ? Center(
-                                      child: LayoutBuilder(
-                                        builder: (_, bounds) =>
-                                            CircularVideoViewport(
-                                              controller: controller,
-                                              diameter: bounds
-                                                  .biggest
-                                                  .shortestSide
-                                                  .clamp(1, 420)
-                                                  .toDouble(),
-                                            ),
-                                      ),
-                                    )
-                                  : video
-                                  ? Center(
-                                      child: AspectRatio(
-                                        aspectRatio:
-                                            controller!.value.aspectRatio,
-                                        child: VideoPlayer(controller),
-                                      ),
-                                    )
-                                  : InteractiveViewer(
-                                      transformationController: _transform,
-                                      minScale: 1,
-                                      maxScale: 6,
-                                      child: _privateImage != null
-                                          ? RawImage(
-                                              image: _privateImage,
-                                              fit: BoxFit.contain,
-                                            )
-                                          : Image.file(
-                                              _source!,
-                                              fit: BoxFit.contain,
-                                              cacheWidth: (zoom * 2)
-                                                  .round()
-                                                  .clamp(768, 3072),
-                                              errorBuilder: (_, _, _) => error,
-                                            ),
-                                    ),
+                              ),
                             ),
                           ),
                           if (widget.items.length > 1)

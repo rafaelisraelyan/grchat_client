@@ -1,26 +1,27 @@
-import 'dart:ui' as ui;
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../widgets/action_hints.dart';
 import '../../app/theme.dart';
+import '../../widgets/action_hints.dart';
+import '../../widgets/atlas_motion.dart';
 import '../../widgets/avatar.dart';
 import '../../widgets/esc_pop.dart';
 import '../../widgets/toast.dart';
 import '../home_state.dart';
 import '../models.dart';
-import '../post_state.dart';
 import '../post_repository.dart';
-import 'message_list.dart';
-import 'forward_composer.dart';
-import 'saved_messages.dart';
+import '../post_state.dart';
 import 'dialogs.dart';
-import 'publication_tools.dart';
+import 'forward_composer.dart';
 import 'media_viewer.dart' show isGalleryItem;
+import 'message_list.dart';
+import 'publication_tools.dart';
+import 'saved_messages.dart';
 
 /// A broadcast post: standalone content block, not a chat bubble.
 /// The channel can grant editing and removal independently.
@@ -145,7 +146,13 @@ class _PostCardState extends ConsumerState<PostCard> {
                     Row(
                       children: [
                         if (!widget.inChannel) ...[
-                          Avatar(message.authorNick, radius: 17),
+                          AtlasInteraction(
+                            child: AtlasPart(
+                              ms: 180,
+                              scale: 1.08,
+                              child: Avatar(message.authorNick, radius: 17),
+                            ),
+                          ),
                           const SizedBox(width: 8),
                         ],
                         Expanded(
@@ -195,6 +202,7 @@ class _PostCardState extends ConsumerState<PostCard> {
                               opacity: showActions ? 1 : 0,
                               duration: const Duration(milliseconds: 120),
                               child: PopupMenuButton<String>(
+                                popUpAnimationStyle: AtlasMotion.menu(context),
                                 padding: EdgeInsets.zero,
                                 constraints: const BoxConstraints(
                                   minWidth: 168,
@@ -212,7 +220,7 @@ class _PostCardState extends ConsumerState<PostCard> {
                         message.attachments.isNotEmpty)
                       Padding(
                         padding: const EdgeInsets.only(top: 10, bottom: 12),
-                        child: _PostBody(message: message),
+                        child: PostBody(message: message),
                       ),
                     ?widget.engagement,
                   ],
@@ -233,6 +241,7 @@ class _PostCardState extends ConsumerState<PostCard> {
         Overlay.of(context).context.findRenderObject()! as RenderBox;
     final position = overlay.globalToLocal(globalPosition);
     final action = await showMenu<String>(
+      popUpAnimationStyle: AtlasMotion.menu(context),
       context: context,
       position: RelativeRect.fromSize(position & Size.zero, overlay.size),
       items: actions,
@@ -362,8 +371,8 @@ class _PostCardState extends ConsumerState<PostCard> {
   }
 }
 
-class _PostBody extends StatelessWidget {
-  const _PostBody({required this.message});
+class PostBody extends StatelessWidget {
+  const PostBody({super.key, required this.message});
 
   final Message message;
 

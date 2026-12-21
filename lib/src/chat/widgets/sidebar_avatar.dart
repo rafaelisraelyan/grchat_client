@@ -4,9 +4,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../app/theme.dart';
+import 'atlas_unread_badge.dart';
 
-/// The collapsed row has no hidden preview or row-level badge, including
-/// the semantics tree. A name is available by hover, keyboard or screen reader.
+/// Keep the preview private. Hover and focus reveal the name. The unread
+/// count stays attached to the avatar, including in the accessible label.
 class SidebarAvatar extends StatefulWidget {
   const SidebarAvatar({
     super.key,
@@ -15,10 +16,13 @@ class SidebarAvatar extends StatefulWidget {
     required this.selected,
     required this.onTap,
     this.onLongPress,
+    this.unread = 0,
+    this.muted = false,
   });
   final String name;
   final Widget avatar;
-  final bool selected;
+  final bool selected, muted;
+  final int unread;
   final VoidCallback onTap;
   final VoidCallback? onLongPress;
 
@@ -77,10 +81,14 @@ class _SidebarAvatarState extends State<SidebarAvatar> {
   @override
   Widget build(BuildContext context) {
     final colors = GrchatColors.of(context);
+    final scaler = MediaQuery.textScalerOf(context);
+    final badgeHeight = AtlasUnreadBadge.height(scaler);
     return Semantics(
       button: true,
       selected: widget.selected,
       label: widget.name,
+      value: widget.unread > 0 ? 'Непрочитанных ${widget.unread}' : null,
+      hint: widget.muted ? 'Уведомления отключены' : null,
       onTap: _activate,
       onLongPress: widget.onLongPress,
       excludeSemantics: true,
@@ -155,7 +163,7 @@ class _SidebarAvatarState extends State<SidebarAvatar> {
                 duration: MediaQuery.disableAnimationsOf(context)
                     ? Duration.zero
                     : const Duration(milliseconds: 150),
-                height: 58,
+                height: 38 + badgeHeight,
                 decoration: BoxDecoration(
                   color: widget.selected
                       ? colors.surfaceSelected
@@ -163,7 +171,42 @@ class _SidebarAvatarState extends State<SidebarAvatar> {
                   borderRadius: BorderRadius.circular(14),
                 ),
                 alignment: Alignment.center,
-                child: ExcludeSemantics(child: widget.avatar),
+                child: SizedBox(
+                  width: 64,
+                  height: double.infinity,
+                  child: LayoutBuilder(
+                    builder: (context, box) {
+                      final badge = widget.unread > 0
+                          ? AtlasUnreadBadge(
+                              count: widget.unread,
+                              muted: widget.muted,
+                              surround: widget.selected
+                                  ? colors.surfaceSelected
+                                  : colors.bgSidebar,
+                            )
+                          : null;
+                      return Stack(
+                        alignment: Alignment.topCenter,
+                        children: [
+                          Positioned(
+                            top: 7,
+                            width: 44,
+                            height: 44,
+                            child: Center(child: widget.avatar),
+                          ),
+                          if (badge != null)
+                            Positioned(
+                              bottom: 1,
+                              right: 2,
+                              width: badge.width(scaler, box.maxWidth - 8),
+                              height: badgeHeight,
+                              child: badge,
+                            ),
+                        ],
+                      );
+                    },
+                  ),
+                ),
               ),
             ),
           ),

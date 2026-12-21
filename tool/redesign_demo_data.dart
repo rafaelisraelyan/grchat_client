@@ -15,6 +15,7 @@ part 'demo_account.dart';
 part 'demo_enrollment.dart';
 part 'demo_files.dart';
 part 'demo_messages.dart';
+part 'demo_moments.dart';
 part 'demo_social.dart';
 
 typedef _Json = Map<String, dynamic>;
@@ -78,6 +79,7 @@ class DemoConnection extends GrchatConnection {
   final _demoBlocked = <String>{};
   final _demoFiles = _DemoFileState();
   final _demoMessages = _DemoMessageState();
+  _DemoMoments? _demoMoments;
   final _demoSocial = _DemoSocialState();
   var _events = StreamController<_Json>.broadcast();
   final _demoCommunities = <_Json>[];
@@ -277,6 +279,8 @@ class DemoConnection extends GrchatConnection {
 
   @override
   Future<void> dispose() async {
+    _demoMoments?.dispose();
+    _demoMoments = null;
     _demoFiles.dispose();
     if (!_events.isClosed) await _events.close();
     await super.dispose();
@@ -307,6 +311,7 @@ class DemoConnection extends GrchatConnection {
         _enrollmentCommand(type, fields) ??
         _accountCommand(type, fields) ??
         _messageCommand(type, fields) ??
+        _demoMoments?.command(type, fields) ??
         _socialCommand(type, fields) ??
         _fileCommand(type, fields);
     if (response != null) return response;
@@ -318,11 +323,14 @@ class DemoConnection extends GrchatConnection {
     final messages = _messages[key] ?? const <_Json>[];
     switch (type) {
       case 'ping':
-        return const {
+        return {
+          if (_demoMoments != null) 'social_moments_v': 1,
           'type': 'pong',
           'account_v': 1,
           'account_profile_v': 2,
           'social_v': 1,
+          'social_notifications_v': 1,
+          'social_publications_v': 1,
           'content_search_v': 1,
           'message_reply_v': 1,
           'message_quote_v': 1,
@@ -702,6 +710,7 @@ class DemoConnection extends GrchatConnection {
     final sketch = await route.exists()
         ? await route.readAsBytes()
         : (await rootBundle.load('assets/logo-icon.png')).buffer.asUint8List();
+    if (await route.exists()) enableDemoMoments(image: sketch);
     _attach(
       _messages['lena']!.last,
       'sketch',

@@ -4,7 +4,12 @@ part of 'java_fixture_test.dart';
 /// their TLS relays and the Flutter test runner share a single OS process.
 final class _HistoryTimings {
   final latencyUs = <int>[];
+  final projectionUs = <int>[];
+  final readyUs = <int>[];
   int cpuUs = 0;
+  int totalCpuUs = 0;
+  int? initialRss;
+  int lastRss = 0;
   int sentBytes = 0;
   int receivedBytes = 0;
   int maxSampledRss = 0;
@@ -12,21 +17,40 @@ final class _HistoryTimings {
   Future<List<Message>> page(_HistoryPeer peer, String dm, int size) async {
     final sent = peer.gate.sentBytes;
     final received = peer.gate.receivedBytes;
+    initialRss ??= ProcessInfo.currentRss;
     final cpu = processCpuUs();
     final timer = Stopwatch()..start();
     final messages = await peer.chats.historyDm(dm, limit: size);
-    latencyUs.add(timer.elapsedMicroseconds);
-    cpuUs += processCpuUs() - cpu;
+    final delivered = timer.elapsedMicroseconds;
+    // Keep the existing repository-only CPU metric comparable. The total
+    // timer includes this sampling call but the projection timer does not.
+    final deliveredCpu = processCpuUs();
+    final beforeRows = timer.elapsedMicroseconds;
+    final rows = HistoryRows()..update(messages);
+    final ready = timer.elapsedMicroseconds;
+    totalCpuUs += processCpuUs() - cpu;
+    cpuUs += deliveredCpu - cpu;
+    latencyUs.add(delivered);
+    projectionUs.add(ready - beforeRows);
+    readyUs.add(ready);
     sentBytes += peer.gate.sentBytes - sent;
     receivedBytes += peer.gate.receivedBytes - received;
-    final rss = ProcessInfo.currentRss;
+    final rss = lastRss = ProcessInfo.currentRss;
     if (rss > maxSampledRss) maxSampledRss = rss;
+    expect([
+      for (var i = 0; i < rows.current.length; i++) ...rows.current[i].messages,
+    ], messages);
     return messages;
   }
 
   Map<String, Object> summary() => {
     'latency_us': distribution(latencyUs),
+    'prepare_rows_us': distribution(projectionUs),
+    'request_to_rows_us': distribution(readyUs),
     'process_cpu_us': cpuUs,
+    'process_cpu_to_rows_us': totalCpuUs,
+    'initial_process_rss_bytes': initialRss!,
+    'last_process_rss_bytes': lastRss,
     'peak_sampled_process_rss_bytes': maxSampledRss,
     'tls_sent_bytes': sentBytes,
     'tls_received_bytes': receivedBytes,
@@ -158,8 +182,15 @@ final class _HistoryPeer {
   }
 }
 
-// 1,024 UTF-8 bytes with distinct prefixes for the server's duplicate filter.
-String _text(int index) => "${index.toString().padLeft(3, '0')}: ${'Ж' * 509}.";
+// Distinct prefixes for the server's duplicate filter. The larger variant
+// crosses the 256 KiB staging limit without exceeding 2,000 UTF-16 units.
+const _historyBodyBytes = bool.fromEnvironment('GRCHAT_LARGE_HISTORY_PROBE')
+    ? 3072
+    : 1024;
+String _text(int index) {
+  final count = (_historyBodyBytes - 6) ~/ 2;
+  return "${index.toString().padLeft(3, '0')}: ${'Ж' * count}.";
+}
 
 Future<void> _historyProbe() async {
   resetFixturePreferences();
@@ -175,7 +206,8 @@ Future<void> _historyProbe() async {
   );
   final dm = opened['dm_id'] as String;
   final ids = <String>[];
-  expect(utf8.encode(_text(0)), hasLength(1024));
+  expect(utf8.encode(_text(0)), hasLength(_historyBodyBytes));
+  expect(_text(0).length, lessThanOrEqualTo(2000));
   for (var i = 0; i < 100; i++) {
     // At most one write per author per 1.3 seconds. Keep the real scheduler.
     if (i > 0) await Future<void>.delayed(const Duration(milliseconds: 650));
@@ -220,6 +252,7 @@ Future<void> _historyProbe() async {
         'case': 'history-probe',
         'implementation': peer.name,
         'page_size': size,
+        'message_utf8_bytes': _historyBodyBytes,
         'unique_ids': ids.length,
         'verified_incoming_pushes': 50,
         'recovered_confirmations': 1,

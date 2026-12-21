@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 
 import '../call/call_diagnostics.dart';
+import 'cancellable_tls.dart';
 import 'request_budget.dart';
 import 'server_sign.dart';
 
@@ -57,7 +58,7 @@ SecurityContext? devTrustContext({
 /// One JSONL connection: 1 line = 1 JSON. Responses carry `req_id`,
 /// server pushes don't. Matches responses to requests, exposes pushes.
 ///
-/// TLS-only: every connection is a SecureSocket. Certificates are verified
+/// TLS-only: all production connections use dart:io TLS. Certificates are verified
 /// by the platform trust store; `onBadCertificate` is always false. The dev
 /// CA is an explicit debug-only addition (see [devTrustContext]).
 ///
@@ -78,12 +79,21 @@ class GrchatConnection {
     String devCaPath = _devCaFromDefine,
     bool isDebug = kDebugMode,
     this.maxQueuedEnvelopes = 512,
-  }) : _connector =
+  }) : _experimentalContext =
+           connector == null &&
+               const bool.fromEnvironment('GRCHAT_EXPERIMENTAL_TLS_CANCEL') &&
+               !kReleaseMode &&
+               Platform.isWindows
+           ? (() => devTrustContext(isDebug: isDebug, caPath: devCaPath))
+           : null,
+       _connector =
            connector ??
            _secureConnector(devCaPath: devCaPath, isDebug: isDebug),
        _verifier = verifier ?? checkServerEnvelopeSig;
 
   final Connector _connector;
+  final SecurityContext? Function()? _experimentalContext;
+  PendingTls? _opening;
   final EnvelopeVerifier _verifier;
 
   /// Inbound envelope backstop (§29). Signalling order cannot be preserved by
@@ -103,7 +113,7 @@ class GrchatConnection {
         onBadCertificate: (_) => false,
       );
 
-  Socket? _socket;
+  ConnectionWire? _socket;
   StreamSubscription<String>? _sub;
   final _pending = <String, _PendingReq>{};
   // A timed-out reply can still arrive on this socket. Reuse an explicit
@@ -206,15 +216,21 @@ class GrchatConnection {
     // connector was in flight; from here on this attempt owns nothing.
     if (_manualClose || gen != _gen) return;
     _statusCtl.add(ConnStatus.connecting);
-    final Socket sock;
+    final ConnectionWire sock;
+    final context = _experimentalContext;
+    final attempt = _opening = context == null ? null : PendingTls();
     try {
-      sock = await _connector(host, port);
+      sock = attempt == null
+          ? SocketWire(await _connector(host, port))
+          : await attempt.connect(host, port, context!());
     } catch (e) {
       if (gen == _gen) {
         _socket = null;
         _lastConnectError = e;
       }
       return;
+    } finally {
+      if (identical(attempt, _opening)) _opening = null;
     }
     // A connector that resolves LATE must never replace a newer connection.
     if (_manualClose || gen != _gen) {
@@ -227,8 +243,7 @@ class GrchatConnection {
     _socketGen++;
     final inbound = _InboundQueue();
     _inbound = inbound;
-    _sub = sock
-        .cast<List<int>>()
+    _sub = sock.incoming
         .transform(utf8.decoder)
         .transform(const LineSplitter())
         .listen(
@@ -359,7 +374,7 @@ class GrchatConnection {
     }
   }
 
-  bool _send(Socket sock, Map<String, dynamic> msg) {
+  bool _send(ConnectionWire sock, Map<String, dynamic> msg) {
     try {
       sock.write('${jsonEncode(msg)}\n');
       return true;
@@ -368,7 +383,7 @@ class GrchatConnection {
     }
   }
 
-  void _onLine(Socket sock, _InboundQueue inbound, String line) {
+  void _onLine(ConnectionWire sock, _InboundQueue inbound, String line) {
     if (!identical(inbound, _inbound) || line.trim().isEmpty) return;
     if (inbound.queued >= maxQueuedEnvelopes) {
       dlog('inbound queue overflow (${inbound.queued}) - dropping connection');
@@ -436,7 +451,7 @@ class GrchatConnection {
   /// Bound to the socket that produced it: a late `onDone` from an OLD socket
   /// must not clear the new socket, fail its pending requests or start a second
   /// reconnect loop.
-  void _onDone(Socket sock) {
+  void _onDone(ConnectionWire sock) {
     if (!identical(sock, _socket)) return;
     unawaited(_closeSocket());
     if (!_manualClose) {
@@ -447,6 +462,8 @@ class GrchatConnection {
 
   Future<void> _closeSocket() async {
     final sock = _socket;
+    final opening = _opening;
+    _opening = null;
     final sub = _sub;
     // Detach all state before any await or socket callback.
     _socket = null;
@@ -464,6 +481,7 @@ class GrchatConnection {
       request.completer.completeError(StateError('connection closed'));
     }
     try {
+      opening?.cancel();
       sock?.destroy();
       await sub?.cancel();
     } catch (error) {
