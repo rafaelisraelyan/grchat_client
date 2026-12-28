@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../widgets/action_hints.dart';
+import '../../widgets/atlas_motion.dart';
 import '../../app/theme.dart';
 import '../post_repository.dart';
 
@@ -251,11 +252,17 @@ class _PostReactionPickerState extends State<PostReactionPicker> {
                   child: TweenAnimationBuilder<double>(
                     key: ValueKey(_expanded),
                     tween: Tween(begin: 0.0, end: 1.0),
-                    duration: MediaQuery.disableAnimationsOf(context)
-                        ? Duration.zero
-                        : const Duration(milliseconds: 140),
-                    builder: (context, opacity, child) =>
-                        Opacity(opacity: opacity, child: child),
+                    duration: AtlasMotion.duration(context, 145),
+                    curve: AtlasMotion.out,
+                    builder: (context, progress, child) => Transform.scale(
+                      key: const ValueKey('reaction.menu.scale'),
+                      alignment: top < anchor.top
+                          ? Alignment.bottomLeft
+                          : Alignment.topLeft,
+                      transformHitTests: false,
+                      scale: AtlasMotion.mix(.945, 1, progress),
+                      child: Opacity(opacity: progress, child: child),
+                    ),
                     child: Material(
                       color: colors.surfaceElevated,
                       elevation: GrchatDepth.overlay.elevation,
@@ -420,6 +427,7 @@ class _EmojiButton extends StatefulWidget {
 
 class _EmojiButtonState extends State<_EmojiButton> {
   bool _hovered = false;
+  bool _focused = false;
 
   @override
   Widget build(BuildContext context) {
@@ -427,32 +435,37 @@ class _EmojiButtonState extends State<_EmojiButton> {
     return MouseRegion(
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
-      child: IconButton(
-        focusNode: widget.focusNode,
-        isSelected: widget.selected,
-        tooltip: widget.reaction.label,
-        onPressed: widget.onPressed,
-        style: IconButton.styleFrom(
-          fixedSize: const Size.square(44),
-          minimumSize: Size.zero,
-          padding: EdgeInsets.zero,
-          backgroundColor: widget.selected ? colors.surfaceSelected : null,
-          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-        ),
-        icon: AnimatedScale(
-          scale: _hovered ? 1.12 : 1,
-          duration: MediaQuery.disableAnimationsOf(context)
-              ? Duration.zero
-              : const Duration(milliseconds: 120),
-          child: ExcludeSemantics(
-            child: Text(
-              widget.reaction.emoji,
-              style: const TextStyle(fontSize: 23, height: 1),
+      child: Focus(
+        canRequestFocus: false,
+        onFocusChange: (value) => setState(() => _focused = value),
+        child: IconButton(
+          focusNode: widget.focusNode,
+          isSelected: widget.selected,
+          tooltip: widget.reaction.label,
+          onPressed: widget.onPressed,
+          style: IconButton.styleFrom(
+            fixedSize: const Size.square(44),
+            minimumSize: Size.zero,
+            padding: EdgeInsets.zero,
+            backgroundColor: widget.selected ? colors.surfaceSelected : null,
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(8),
             ),
           ),
-        ),
-      ).labelOnly,
+          icon: AnimatedScale(
+            scale: _hovered || _focused ? 1.12 : 1,
+            curve: AtlasMotion.out,
+            duration: AtlasMotion.duration(context, 120),
+            child: ExcludeSemantics(
+              child: Text(
+                widget.reaction.emoji,
+                style: const TextStyle(fontSize: 23, height: 1),
+              ),
+            ),
+          ),
+        ).labelOnly,
+      ),
     );
   }
 }

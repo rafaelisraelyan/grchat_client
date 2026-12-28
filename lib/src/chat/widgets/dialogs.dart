@@ -26,6 +26,7 @@ import '../home_state.dart';
 import '../models.dart';
 import '../chat_repository.dart';
 import '../forward_access.dart';
+import '../forward_pins.dart';
 import '../forward_draft.dart';
 import '../workspace_folders.dart';
 import '../../widgets/avatar.dart';

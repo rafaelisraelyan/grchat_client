@@ -66,6 +66,34 @@ Future<ProviderContainer> _open(
 
 void main() {
   for (final compact in [true, false]) {
+    testWidgets('restore only one hidden publication compact=$compact', (
+      t,
+    ) async {
+      final scope = await _open(t, compact: compact);
+      final rank = scope.read(publicationPreferencesProvider.notifier);
+      DiscoveryItem post(String id) => DiscoveryItem({
+        'id': id,
+        'kind': 'post',
+        'nick': 'private author',
+        'snippet': 'private text',
+        'channel_id': 'source',
+        'created_at': '2026-01-01T00:00:00Z',
+      });
+      rank.configure(const PublicationPreferences(visits: true));
+      rank.hide(post('one'));
+      rank.hide(post('two'));
+      await t.pumpAndSettle();
+      await _tap(t, 'hidden');
+      expect(find.textContaining('private'), findsNothing);
+      await _tap(t, 'restore.one');
+      expect(rank.isHidden(post('one')), isFalse);
+      expect(rank.isHidden(post('two')), isTrue);
+      expect(scope.read(publicationPreferencesProvider).visits, isTrue);
+      await _tap(t, 'restore.two');
+      expect(_key('hidden'), findsNothing);
+      expect(t.takeException(), isNull);
+    });
+
     testWidgets('explicit choices, hide and reset compact=$compact', (
       tester,
     ) async {

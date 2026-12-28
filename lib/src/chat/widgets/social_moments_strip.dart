@@ -327,7 +327,12 @@ class _ProfileStatusState extends State<_ProfileStatus> {
     final revision = ++_revision;
     SocialMoment? item;
     try {
-      if (!await widget.repo.supported()) return;
+      if (!await widget.repo.supported()) {
+        if (mounted && revision == _revision && _item != null) {
+          setState(() => _item = null);
+        }
+        return;
+      }
       if (!mounted || revision != _revision) return;
       item = await widget.repo.statusFor(widget.userId);
     } catch (_) {

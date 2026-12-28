@@ -9,6 +9,46 @@ import 'package:grchat_client/src/chat/widgets/post_reaction_picker.dart';
 import 'find_action_hint.dart';
 
 void main() {
+  for (final reduced in [false, true]) {
+    testWidgets('reaction menu scale respects reduced motion = $reduced', (
+      tester,
+    ) async {
+      tester.binding.platformDispatcher.accessibilityFeaturesTestValue =
+          FakeAccessibilityFeatures(disableAnimations: reduced);
+      addTearDown(
+        tester.binding.platformDispatcher.clearAccessibilityFeaturesTestValue,
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: grchatDark,
+          home: Scaffold(
+            body: Center(
+              child: PostReactionPicker(
+                enabled: true,
+                selected: null,
+                recent: () => const [],
+                onSelected: (_) {},
+              ),
+            ),
+          ),
+        ),
+      );
+      final trigger = tester.widget<IconButton>(find.byType(IconButton).first);
+      trigger.focusNode!.requestFocus();
+      await tester.pump();
+      await tester.pump();
+      double scale() => tester
+          .widget<Transform>(find.byKey(const ValueKey('reaction.menu.scale')))
+          .transform
+          .entry(0, 0);
+      expect(scale(), closeTo(reduced ? 1 : .945, .0001));
+      await tester.pump(const Duration(milliseconds: 145));
+      expect(scale(), 1);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('reaction.menu.scale')), findsNothing);
+    });
+  }
   testWidgets(
     'hover crosses to the picker and wheel expands without scrolling',
     (tester) async {

@@ -177,7 +177,10 @@ class PublicationRanking extends Notifier<PublicationPreferences> {
   static const _sourceLimit = 64;
   static const _postLimit = 256;
   final _visits = <String, int>{};
-  final _hidden = <String>{};
+  // Retain identifiers and timestamps only, never authors, snippets or media.
+  final _hidden = <String, ({String source, DateTime created})>{};
+  List<MapEntry<String, ({String source, DateTime created})>> get hiddenPosts =>
+      _hidden.entries.toList().reversed.toList(growable: false);
   final _reactions = <String, String>{};
   final _saved = <String, String>{};
 
@@ -210,16 +213,19 @@ class PublicationRanking extends Notifier<PublicationPreferences> {
     state = next;
   }
 
-  bool isHidden(DiscoveryItem item) => _hidden.contains(item.id);
+  bool isHidden(DiscoveryItem item) => _hidden.containsKey(item.id);
 
   void hide(DiscoveryItem item) {
-    if (!_post(item) || !_hidden.add(item.id)) return;
-    if (_hidden.length > _postLimit) _hidden.remove(_hidden.first);
+    if (!_post(item) || isHidden(item)) return;
+    _hidden[item.id] = (source: item.channelId!, created: item.timestamp);
+    if (_hidden.length > _postLimit) _hidden.remove(_hidden.keys.first);
     state = state.copyWith();
   }
 
-  void unhide(DiscoveryItem item) {
-    if (_hidden.remove(item.id)) state = state.copyWith();
+  void unhide(DiscoveryItem item) => restoreHidden(item.id);
+
+  void restoreHidden(String id) {
+    if (_hidden.remove(id) != null) state = state.copyWith();
   }
 
   /// Call once on navigation to a currently accessible publication source.
@@ -329,7 +335,7 @@ class PublicationRanking extends Notifier<PublicationPreferences> {
     final saved = _saved.values.toSet();
     final sources = <String, List<_Candidate>>{};
     for (final item in unique.values) {
-      if (_hidden.contains(item.id)) continue;
+      if (_hidden.containsKey(item.id)) continue;
       (sources[item.channelId!] ??= []).add(
         _weigh(item, asOf, reactions, saved),
       );

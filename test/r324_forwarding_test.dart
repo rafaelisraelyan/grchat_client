@@ -9,6 +9,7 @@ import 'package:grchat_client/src/app/theme.dart';
 import 'package:grchat_client/src/auth/auth_repository.dart';
 import 'package:grchat_client/src/chat/chat_repository.dart';
 import 'package:grchat_client/src/chat/forward_draft.dart';
+import 'package:grchat_client/src/chat/forward_pins.dart';
 import 'package:grchat_client/src/chat/home_state.dart';
 import 'package:grchat_client/src/chat/models.dart';
 import 'package:grchat_client/src/chat/widgets/dialogs.dart';
@@ -267,6 +268,27 @@ void main() {
     expect(pending.anonymous, isTrue);
   });
 
+  test(
+    'forward pins follow a contact into a DM and clear at sign out',
+    () async {
+      final connection = _RaceConnection();
+      addTearDown(connection.closeEvents);
+      final app = await createDemoContainer(connection);
+      addTearDown(app.dispose);
+      final pins = app.read(forwardPinsProvider.notifier);
+      pins.toggle('saved');
+      pins.toggle('d:team');
+      pins.toggle('contact:lena');
+      expect(app.read(forwardPinsProvider), ['contact:lena', 'd:team']);
+      pins.replaceContact('contact:lena', 'd:lena');
+      expect(app.read(forwardPinsProvider), ['d:lena', 'd:team']);
+      pins.toggle('d:team');
+      expect(app.read(forwardPinsProvider), ['d:lena']);
+      app.read(sessionProvider.notifier).set(null);
+      expect(app.read(forwardPinsProvider), isEmpty);
+    },
+  );
+
   test('ambiguous commit freezes payload, retry uses same ID, account change clears drafts', () async {
     final connection = _RaceConnection();
     addTearDown(connection.closeEvents);
@@ -485,6 +507,14 @@ void main() {
       await tap(find.text('Выбрать'));
       expect(_key('dest.saved'), findsOneWidget);
       expect(find.text('Отправить'), findsNothing);
+      await tap(_key('forward.pin.d:team'));
+      expect(find.byTooltip('Открепить получателя'), findsOneWidget);
+      expect(_key('forward.destination'), findsNothing);
+      expect(connection.calls('forward_preview'), isEmpty);
+      expect(
+        t.getTopLeft(_key('dest.saved')).dy,
+        lessThan(t.getTopLeft(_key('dest.d:team')).dy),
+      );
       await tap(_key('dest.d:team'));
       expect(connection.calls('message_forward'), isEmpty);
       await tap(_key('forward.confirm'));

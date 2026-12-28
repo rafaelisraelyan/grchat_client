@@ -15,6 +15,7 @@ import '../../widgets/toast.dart';
 import '../home_state.dart';
 import '../models.dart';
 import '../presence_text.dart';
+import 'social_moments_strip.dart';
 
 final _peerPhoto = FutureProvider.autoDispose.family<Uint8List?, DmMember>((
   ref,
@@ -107,6 +108,7 @@ class DmInfoPanel extends ConsumerWidget {
                     ),
                   ),
                   _PeerStatus(peer.userId),
+                  SocialMomentProfileStatus(userId: peer.userId),
                   if (secureAvailable(ref))
                     TextButton.icon(
                       icon: const Icon(Icons.shield_outlined, size: 17),

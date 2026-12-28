@@ -5,6 +5,7 @@ import '../../app/providers.dart';
 import '../../app/theme.dart';
 import '../../auth/auth_repository.dart';
 import '../../transport/grchat_connection.dart';
+import '../home_state.dart';
 import '../social_publications.dart';
 
 Future<void> showPublicationPreferences(BuildContext context) async {
@@ -74,6 +75,26 @@ class _PreferencesState extends ConsumerState<_Preferences> {
     }
     final prefs = ref.watch(publicationPreferencesProvider);
     final action = _pending;
+    final ranking = ref.read(publicationPreferencesProvider.notifier);
+    final hidden = ranking.hiddenPosts;
+    final locale = MaterialLocalizations.of(context);
+    final sources = {
+      if (hidden.isNotEmpty)
+        for (final channel in ref.watch(
+          homeStateProvider.select((h) => h.myChannels),
+        ))
+          channel.id: channel.name,
+    };
+    String describe(String source, DateTime created) {
+      final time = created.toLocal();
+      final date = locale.formatMediumDate(time);
+      final clock = locale.formatTimeOfDay(
+        TimeOfDay.fromDateTime(time),
+        alwaysUse24HourFormat: true,
+      );
+      return "${sources[source] ?? 'Публикация'}\n$date · $clock";
+    }
+
     return LayoutBuilder(
       builder: (context, constraints) {
         final width = constraints.maxWidth;
@@ -193,6 +214,55 @@ class _PreferencesState extends ConsumerState<_Preferences> {
                                       ),
                                     ),
                                     const SizedBox(height: 8),
+                                    if (hidden.isNotEmpty)
+                                      ExpansionTile(
+                                        key: const ValueKey(
+                                          'social.preferences.hidden',
+                                        ),
+                                        tilePadding: EdgeInsets.zero,
+                                        title: Text(
+                                          'Скрытые публикации (${hidden.length})',
+                                        ),
+                                        children: [
+                                          for (final entry in hidden)
+                                            Row(
+                                              key: ValueKey(
+                                                'hidden.${entry.key}',
+                                              ),
+                                              children: [
+                                                Expanded(
+                                                  child: Text(
+                                                    describe(
+                                                      entry.value.source,
+                                                      entry.value.created,
+                                                    ),
+                                                    maxLines: 4,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                    style: theme.bodyMedium,
+                                                  ),
+                                                ),
+                                                IconButton(
+                                                  key: ValueKey(
+                                                    'social.preferences.restore.${entry.key}',
+                                                  ),
+                                                  tooltip:
+                                                      'Вернуть в рекомендации',
+                                                  onPressed: () {
+                                                    if (mounted && _active) {
+                                                      ranking.restoreHidden(
+                                                        entry.key,
+                                                      );
+                                                    }
+                                                  },
+                                                  icon: const Icon(
+                                                    Icons.visibility_outlined,
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                        ],
+                                      ),
                                     OutlinedButton(
                                       key: const ValueKey<String>(
                                         'social.preferences.reset',

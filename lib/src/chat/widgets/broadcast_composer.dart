@@ -26,6 +26,7 @@ import '../chat_repository.dart';
 import '../file_api.dart';
 import '../home_state.dart';
 import '../models.dart';
+import 'album_order.dart';
 import 'media_composer.dart';
 import 'media_composer_timeline.dart' show formatMediaTime;
 
@@ -100,6 +101,26 @@ class ReviewedPublicationFile {
         others,
         side,
       );
+  // Keep the side on the album, never nest a former cover's siblings.
+  ReviewedPublicationFile _rebuild(List<ReviewedPublicationFile> files) {
+    ReviewedPublicationFile copy(
+      ReviewedPublicationFile f, [
+      List<ReviewedPublicationFile> tail = const [],
+      CaptionSide? side,
+    ]) => ReviewedPublicationFile._(
+      f._file,
+      f._size,
+      f._digest,
+      f.previewImage,
+      f.videoThumbnail,
+      tail,
+      side,
+    );
+    return copy(files.first, [
+      for (final item in files.skip(1)) copy(item),
+    ], captionSide);
+  }
+
   AttachmentSource source(String mime) => (
     name: name,
     mime: mime,
@@ -803,6 +824,41 @@ class _BroadcastComposerState extends ConsumerState<BroadcastComposer> {
                           ],
                         ),
                       if (attachment.others.isNotEmpty)
+                        IconButton(
+                          tooltip: 'Порядок вложений',
+                          icon: const Icon(Icons.reorder_rounded),
+                          onPressed: draft.busy
+                              ? null
+                              : () async {
+                                  final files = [
+                                    attachment,
+                                    ...attachment.others,
+                                  ];
+                                  final account = widget.accountId;
+                                  final channel = widget.scope.key;
+                                  final order = await showAlbumOrder(context, [
+                                    for (final file in files)
+                                      (name: file.name, path: file.path),
+                                  ], confirm: 'Готово');
+                                  if (!mounted ||
+                                      order == null ||
+                                      draft.busy ||
+                                      account != widget.accountId ||
+                                      channel != widget.scope.key ||
+                                      !identical(
+                                        draft.attachment,
+                                        attachment,
+                                      )) {
+                                    return;
+                                  }
+                                  draft.setAttachment(
+                                    attachment._rebuild([
+                                      for (final index in order) files[index],
+                                    ]),
+                                  );
+                                },
+                        ),
+                      if (attachment.others.isNotEmpty)
                         PopupMenuButton<ReviewedPublicationFile>(
                           popUpAnimationStyle: AtlasMotion.menu(context),
                           tooltip: 'Убрать отдельное вложение',
@@ -814,18 +870,7 @@ class _BroadcastComposerState extends ConsumerState<BroadcastComposer> {
                             }
                             final list = [attachment, ...attachment.others]
                               ..remove(remove);
-                            final first = list.removeAt(0);
-                            draft.setAttachment(
-                              ReviewedPublicationFile._(
-                                first._file,
-                                first._size,
-                                first._digest,
-                                first.previewImage,
-                                first.videoThumbnail,
-                                list,
-                                attachment.captionSide,
-                              ),
-                            );
+                            draft.setAttachment(attachment._rebuild(list));
                           },
                           itemBuilder: (_) => [
                             for (final item in [

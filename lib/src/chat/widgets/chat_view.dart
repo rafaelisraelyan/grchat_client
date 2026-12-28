@@ -41,6 +41,7 @@ import '../pending_publication.dart';
 import '../post_repository.dart';
 import '../post_state.dart';
 import '../presence_text.dart';
+import 'album_order.dart';
 import 'broadcast_composer.dart';
 import 'channel_feed.dart';
 import 'channel_info.dart';
@@ -3205,7 +3206,8 @@ class ChatViewState extends ConsumerState<ChatView>
   Future<bool> _pickAndSend() async {
     final scope = ref.read(homeStateProvider).scope;
     if (scope == null) return false;
-    final author = ref.read(sessionProvider)?.userId;
+    final author = ref.read(sessionProvider);
+    final connection = ref.read(connectionProvider);
     final input = _input.text;
     DesktopLog.write('picker: requested');
     List<PlatformFile> picked;
@@ -3241,8 +3243,16 @@ class ChatViewState extends ConsumerState<ChatView>
         mounted &&
         !_cancelUpload &&
         ref.read(homeStateProvider).scope?.key == scope.key &&
-        ref.read(sessionProvider)?.userId == author;
+        identical(ref.read(sessionProvider), author) &&
+        identical(ref.read(connectionProvider), connection);
     if (!active()) return false;
+    if (picked.length > 1) {
+      final order = await showAlbumOrder(context, [
+        for (final file in picked) (name: file.name, path: file.path),
+      ], confirm: 'Отправить');
+      if (order == null || !active() || _input.text != input) return false;
+      picked = [for (final index in order) picked[index]];
+    }
     setState(() => _uploading = 0);
     try {
       final arrivals = ref.read(homeStateProvider.notifier).arrivals;

@@ -41,7 +41,7 @@ class _PickedBytes extends XFile {
 }
 
 final class _LocalFile extends PlatformFile {
-  _LocalFile(this.xFile, {this.path});
+  _LocalFile(this.xFile, {this.path, this.name = 'note.txt'});
 
   @override
   final _PickedBytes xFile;
@@ -50,7 +50,7 @@ final class _LocalFile extends PlatformFile {
   final String? path;
 
   @override
-  String get name => 'note.txt';
+  final String name;
 
   @override
   Uri get uri => Uri.parse('memory:$name');
@@ -71,6 +71,21 @@ final class _LocalFile extends PlatformFile {
 class _FilePicker extends FilePickerPlatform {
   PlatformFile? next;
 
+  List<PlatformFile> files = [];
+  @override
+  Future<List<PlatformFile>> pickFiles({
+    String? dialogTitle,
+    String? initialDirectory,
+    FileType type = FileType.any,
+    List<String>? allowedExtensions,
+    Function(FilePickerStatus)? onFileLoading,
+    int compressionQuality = 0,
+    AndroidOptions androidOptions = const AndroidOptions(),
+    DarwinOptions darwinOptions = const DarwinOptions(),
+    WindowsOptions windowsOptions = const WindowsOptions(),
+    LinuxOptions linuxOptions = const LinuxOptions(),
+    WebOptions webOptions = const WebOptions(),
+  }) async => files;
   @override
   Future<PlatformFile?> pickFile({
     String? dialogTitle,
@@ -153,12 +168,20 @@ class _PublicationWire extends GrchatConnection {
   }
 }
 
-Future<_Home> _show(WidgetTester tester, _PublicationWire connection) async {
+Future<_Home> _show(
+  WidgetTester tester,
+  _PublicationWire connection, {
+  bool multi = false,
+}) async {
   addTearDown(connection.dispose);
   await tester.pumpWidget(
     ProviderScope(
       overrides: [
         connectionProvider.overrideWithValue(connection),
+        if (multi)
+          messageFeaturesProvider.overrideWith(
+            (ref) async => {'multi_attachment_v', 'caption_side_v'},
+          ),
         sessionProvider.overrideWith(_Author.new),
         homeStateProvider.overrideWith(_Home.new),
       ],
@@ -193,6 +216,36 @@ void main() {
     addTearDown(() => FilePickerPlatform.instance = original);
     return picker;
   }
+
+  testWidgets(
+    'channel album keeps draft and flat order when removing moved cover',
+    (tester) async {
+      final picker = usePicker();
+      final wire = _PublicationWire();
+      picker.files = [
+        for (final name in ['a.txt', 'b.txt', 'c.txt'])
+          _LocalFile(_PickedBytes(), name: name),
+      ];
+      await _show(tester, wire, multi: true);
+      Future<void> tap(Finder f) async {
+        await tester.tap(f);
+        await tester.pumpAndSettle();
+      }
+
+      await tester.enterText(find.byType(TextField).last, 'Описание');
+      await tap(findActionHint('Прикрепить'));
+      await tap(find.byTooltip('Порядок вложений'));
+      await tap(find.byKey(const ValueKey('album.move.1.-1')));
+      await tap(find.byKey(const ValueKey('album.apply')));
+      expect(find.text('b.txt'), findsOneWidget);
+      await tap(find.text('+2 ▾'));
+      await tap(find.text('b.txt').last);
+      expect(find.text('a.txt'), findsOneWidget);
+      expect(find.text('+1 ▾'), findsOneWidget);
+      expect(find.text('Описание'), findsOneWidget);
+      expect(wire.offers, isEmpty);
+    },
+  );
 
   testWidgets('FIX-11 a missing local document leaves staging intact', (
     tester,

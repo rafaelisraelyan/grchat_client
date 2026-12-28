@@ -1324,6 +1324,9 @@ class _ForwardCopyState extends ConsumerState<_ForwardCopy> {
             .firstOrNull;
         if (thread == null) throw GrchatException('NOT_FOUND');
         dest = DmScope(thread, widget.account);
+        ref
+            .read(forwardPinsProvider.notifier)
+            .replaceContact(selected.key, dest.key);
         _target = dest.key;
       } else {
         dest =
@@ -1372,7 +1375,8 @@ class _ForwardCopyState extends ConsumerState<_ForwardCopy> {
     }
     final folders = ref.watch(workspaceFoldersProvider);
     final colors = GrchatColors.of(context);
-    final places = _places(home)
+    final pins = ref.watch(forwardPinsProvider);
+    final matching = _places(home)
         .where(
           (p) =>
               _matchesPlace(p, _query, folders) &&
@@ -1382,6 +1386,12 @@ class _ForwardCopyState extends ConsumerState<_ForwardCopy> {
                   )),
         )
         .toList();
+    final byKey = {for (final p in matching) p.key: p};
+    final places = [
+      ?byKey.remove('saved'),
+      for (final key in pins) ?byKey.remove(key),
+      ...byKey.values,
+    ];
     final selected = places.where((v) => v.key == _target).firstOrNull;
     final m = widget.messages.first;
     final media = MediaQuery.of(context);
@@ -1556,8 +1566,11 @@ class _ForwardCopyState extends ConsumerState<_ForwardCopy> {
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                           ),
-                          trailing: p == selected
-                              ? AtlasEnter(
+                          trailing: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (p == selected)
+                                AtlasEnter(
                                   ms: 185,
                                   alpha: .45,
                                   scale: .76,
@@ -1566,9 +1579,41 @@ class _ForwardCopyState extends ConsumerState<_ForwardCopy> {
                                   child: Icon(
                                     Icons.check_circle,
                                     color: colors.accent,
+                                    size: 20,
                                   ),
-                                )
-                              : null,
+                                ),
+                              if (p.key != 'saved')
+                                IconButton(
+                                  key: ValueKey('forward.pin.${p.key}'),
+                                  style: IconButton.styleFrom(
+                                    minimumSize: const Size.square(44),
+                                  ),
+                                  tooltip: pins.contains(p.key)
+                                      ? 'Открепить получателя'
+                                      : 'Закрепить получателя',
+                                  icon: Icon(
+                                    pins.contains(p.key)
+                                        ? Icons.push_pin
+                                        : Icons.push_pin_outlined,
+                                    color: pins.contains(p.key)
+                                        ? colors.accent
+                                        : colors.textMuted,
+                                    size: 18,
+                                  ),
+                                  onPressed: _sending
+                                      ? null
+                                      : () {
+                                          if (_valid()) {
+                                            ref
+                                                .read(
+                                                  forwardPinsProvider.notifier,
+                                                )
+                                                .toggle(p.key);
+                                          }
+                                        },
+                                ),
+                            ],
+                          ),
                           onTap: _sending
                               ? null
                               : () {
