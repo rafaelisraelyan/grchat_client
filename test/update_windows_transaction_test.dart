@@ -23,6 +23,19 @@ Future<ProcessResult> powerShell(String script, List<String> args) =>
       workingDirectory: File(script).parent.path,
     );
 
+// The waiting launcher and -DiscardStage append to the same diagnostic log.
+// Retry only Windows ERROR_SHARING_VIOLATION, never the update operation.
+Future<String> readApplyLog(File file) async {
+  for (var attempt = 0; ; attempt++) {
+    try {
+      return await file.readAsString();
+    } on FileSystemException catch (error) {
+      if (error.osError?.errorCode != 32 || attempt >= 20) rethrow;
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+  }
+}
+
 void main() {
   test(
     'Windows update fixtures stage safely and restore a failed launch',
@@ -187,7 +200,7 @@ Compress-Archive -Path (Join-Path $new '*') -DestinationPath (Join-Path $Root 's
             ? await authorize(script)
             : await powerShell(script, options);
         final log = File.fromUri(File(script).parent.uri.resolve('apply.log'));
-        final contents = await log.exists() ? await log.readAsString() : '';
+        final contents = await log.exists() ? await readApplyLog(log) : '';
         expect(
           result.exitCode,
           code,
@@ -269,20 +282,19 @@ Compress-Archive -Path (Join-Path $new '*') -DestinationPath (Join-Path $Root 's
       final waiting = powerShell(cancel, []);
       final cancelLog = File(path('cancel\\apply.log'));
       final approvalDeadline = DateTime.now().add(const Duration(seconds: 10));
-      while (!(await cancelLog.readAsString()).contains(
-            'WAITING for application approval',
-          ) &&
+      while (!(await readApplyLog(cancelLog))
+              .contains('WAITING for application approval') &&
           DateTime.now().isBefore(approvalDeadline)) {
         await Future<void>.delayed(const Duration(milliseconds: 80));
       }
       expect(
-        await cancelLog.readAsString(),
+        await readApplyLog(cancelLog),
         contains('WAITING for application approval'),
       );
       final cancellation = await runCheck(cancel, ['-DiscardStage'], 0);
       expect((await waiting).exitCode, 3);
       expect(
-        await cancelLog.readAsString(),
+        await readApplyLog(cancelLog),
         contains('did not authorize activation'),
       );
       expect(await permit(cancel).exists(), isFalse);
