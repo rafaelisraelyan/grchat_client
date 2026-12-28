@@ -13,6 +13,19 @@ import '../file_api.dart';
 import '../home_state.dart';
 import '../models.dart';
 
+/// Both export paths need a local directory for exclusive file creation.
+Future<Directory?> pickAttachmentDirectory(String title) async {
+  if (Platform.isAndroid) {
+    // A SAF content URI cannot be opened by dart:io. Keep the existing
+    // path-based Android export until there is a SAF writer.
+    // ignore: deprecated_member_use
+    final path = await FilePicker.getDirectoryPath(dialogTitle: title);
+    return path == null ? null : Directory(path);
+  }
+  final uri = await FilePicker.pickDirectory(dialogTitle: title);
+  return uri == null ? null : Directory.fromUri(uri);
+}
+
 String attachmentBasename(String value) {
   final leaf = value.split(RegExp(r'[\\/]')).last;
   var name = leaf
@@ -175,8 +188,8 @@ class _SaveAttachmentButtonState extends ConsumerState<SaveAttachmentButton>
 
     Directory? temporary;
     try {
-      final folder = await FilePicker.getDirectoryPath(
-        dialogTitle: 'Выберите папку для сохранения',
+      final folder = await pickAttachmentDirectory(
+        'Выберите папку для сохранения',
       );
       if (folder == null || !current()) return;
       File source;
@@ -197,7 +210,7 @@ class _SaveAttachmentButtonState extends ConsumerState<SaveAttachmentButton>
       }
       if (!current()) return;
       final saved = await saveNewAttachment(
-        Directory(folder),
+        folder,
         attachment,
         source,
         transfer,

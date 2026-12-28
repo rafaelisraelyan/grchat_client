@@ -13,7 +13,7 @@ import 'package:grchat_client/src/call/room_options.dart';
 import 'package:grchat_client/src/transport/grchat_connection.dart';
 import 'package:grchat_client/src/voice/voice_state.dart';
 import 'package:livekit_client/livekit_client.dart' as lk;
-// Test the real 2.13.1 RoomHardwareManagementMethods on a synthetic engine.
+// Test the real RoomHardwareManagementMethods on a synthetic engine.
 // ignore: implementation_imports
 import 'package:livekit_client/src/core/engine.dart' as sdk;
 // Public ParticipantPermissions uses the generated protobuf enum for sources.
@@ -348,6 +348,9 @@ class _CameraLocal extends _Local {
   }
 }
 
+// The SDK extension writes room.engine.roomOptions directly. Restrict its
+// internal dependency to this test double, without opening a native device.
+// ignore: invalid_use_of_internal_member
 class _Engine extends Fake implements sdk.Engine {
   @override
   lk.RoomOptions roomOptions = const lk.RoomOptions();

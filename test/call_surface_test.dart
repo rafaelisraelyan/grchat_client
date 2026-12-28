@@ -62,6 +62,25 @@ Future<void> _pumpHost(WidgetTester t, ActiveCall? call) async {
 
 void main() {
   group('CallSurface', () {
+    testWidgets('resizing an expanded audio call keeps the same window', (
+      t,
+    ) async {
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.resetDevicePixelRatio);
+      addTearDown(t.view.resetPhysicalSize);
+      t.view.physicalSize = const Size(1440, 900);
+      await _pumpHost(t, _call(outgoing: true, phase: CallPhase.active));
+      final window = t.element(find.byType(CallWindow));
+      for (final width in [900.0, 400.0, 1280.0]) {
+        t.view.physicalSize = Size(width, 600);
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 250));
+        expect(t.takeException(), isNull);
+        expect(t.element(find.byType(CallWindow)), same(window));
+        expect(find.byIcon(Icons.call_end), findsOneWidget);
+      }
+    });
+
     testWidgets('incoming audio is centered, chat stays behind', (t) async {
       await _pumpHost(t, _call(video: false));
       expect(find.text('Входящий аудиозвонок'), findsOneWidget);

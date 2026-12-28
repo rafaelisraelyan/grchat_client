@@ -284,8 +284,9 @@ class _ThemeEditorState extends ConsumerState<ThemeEditor> {
       fileName: 'grchat-theme.json',
       bytes: _document().encode(),
       mimeType: 'application/json',
-      type: FileType.custom,
-      allowedExtensions: const ['json'],
+      darwinOptions: const DarwinOptions(saveExtensions: ['json']),
+      windowsOptions: const WindowsOptions(saveExtensions: ['json']),
+      linuxOptions: const LinuxOptions(saveExtensions: ['json']),
       dialogTitle: 'Экспорт темы GRChat',
     );
     if (result != null && mounted) {

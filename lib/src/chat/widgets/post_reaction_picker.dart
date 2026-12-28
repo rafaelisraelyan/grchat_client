@@ -53,6 +53,18 @@ class _PostReactionPickerState extends State<PostReactionPicker> {
     _trigger.addListener(_triggerFocusChanged);
   }
 
+  @override
+  void didUpdateWidget(PostReactionPicker oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.enabled && !widget.enabled && _portal.isShowing) {
+      // The portal is being rebuilt. Hide its contents immediately and
+      // detach the overlay only once the widget tree has settled.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !widget.enabled) _close();
+      });
+    }
+  }
+
   void _triggerFocusChanged() {
     if (_trigger.hasFocus && !_restoringFocus) _openQuick();
     if (!_trigger.hasFocus) _deferClose();
@@ -176,6 +188,7 @@ class _PostReactionPickerState extends State<PostReactionPicker> {
   }
 
   Widget _buildOverlay(BuildContext context, OverlayChildLayoutInfo info) {
+    if (!widget.enabled) return const SizedBox.shrink();
     final colors = GrchatColors.of(context);
     final overlaySize = info.overlaySize;
     final availableWidth = overlaySize.width - 2 * _margin;
@@ -203,13 +216,20 @@ class _PostReactionPickerState extends State<PostReactionPicker> {
         : anchor.bottom + anchorGap;
     // Keep the quick row on the post even when the trigger follows
     // just one reaction count near its left edge.
-    final left = anchor.left - 40;
+    final left = (anchor.left - 40).clamp(
+      _margin,
+      overlaySize.width - width - _margin,
+    );
+    final origin = Alignment(
+      anchor.center.dx > left + width / 2 ? 1 : -1,
+      top < anchor.top ? 1 : -1,
+    );
 
     return Stack(
       children: [
         Positioned(
           top: top.clamp(_margin, overlaySize.height - height - _margin),
-          left: left.clamp(_margin, overlaySize.width - width - _margin),
+          left: left,
           width: width,
           height: height,
           child: TapRegion(
@@ -256,9 +276,7 @@ class _PostReactionPickerState extends State<PostReactionPicker> {
                     curve: AtlasMotion.out,
                     builder: (context, progress, child) => Transform.scale(
                       key: const ValueKey('reaction.menu.scale'),
-                      alignment: top < anchor.top
-                          ? Alignment.bottomLeft
-                          : Alignment.topLeft,
+                      alignment: origin,
                       transformHitTests: false,
                       scale: AtlasMotion.mix(.945, 1, progress),
                       child: Opacity(opacity: progress, child: child),
@@ -400,6 +418,7 @@ class _PostReactionPickerState extends State<PostReactionPicker> {
       focusNode: first ? _first : null,
       selected: widget.selected == reaction,
       onPressed: () {
+        if (!mounted || !widget.enabled || !_portal.isShowing) return;
         _close(restoreFocus: _focusInPanel);
         widget.onSelected(reaction);
       },
@@ -460,6 +479,9 @@ class _EmojiButtonState extends State<_EmojiButton> {
             child: ExcludeSemantics(
               child: Text(
                 widget.reaction.emoji,
+                // This is the icon inside a 44 dp button. Its accessible
+                // name comes from the label, which still scales normally.
+                textScaler: TextScaler.noScaling,
                 style: const TextStyle(fontSize: 23, height: 1),
               ),
             ),

@@ -365,7 +365,7 @@ class _NavigationPaletteState extends ConsumerState<_NavigationPalette> {
     // search on first use, before either Social Home or full search was opened.
     final capabilities =
         widget.onBack != null ||
-            ref.exists(discoveryCapabilitiesProvider) ||
+            ref.read(discoveryCapabilitiesProvider.exists) ||
             ref.watch(connectionProvider).isOpen
         ? ref.watch(discoveryCapabilitiesProvider)
         : null;

@@ -509,6 +509,18 @@ void main() {
       expect(find.text('Отправить'), findsNothing);
       await tap(_key('forward.pin.d:team'));
       expect(find.byTooltip('Открепить получателя'), findsOneWidget);
+      await t.enterText(_key('forward.search'), 'Антон');
+      await t.pumpAndSettle();
+      await tap(_key('forward.pin.friend:a'));
+      await t.enterText(_key('forward.search'), '');
+      await t.pumpAndSettle();
+      expect(find.byTooltip('Открепить получателя'), findsNWidgets(2));
+      expect(
+        t.getTopLeft(_key('dest.friend:a')).dy,
+        lessThan(t.getTopLeft(_key('dest.d:team')).dy),
+      );
+      await tap(_key('forward.pin.friend:a'));
+      expect(find.byTooltip('Открепить получателя'), findsOneWidget);
       expect(_key('forward.destination'), findsNothing);
       expect(connection.calls('forward_preview'), isEmpty);
       expect(

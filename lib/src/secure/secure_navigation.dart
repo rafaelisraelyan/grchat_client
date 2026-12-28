@@ -145,7 +145,7 @@ final secureInboxProvider =
         }
         if (ref.mounted &&
             flags?.contains('secure_dm_v') == true &&
-            ref.exists(secureCallHubProvider)) {
+            ref.read(secureCallHubProvider.exists)) {
           unawaited(ref.read(secureCallHubProvider)?.discover(revisions));
         }
         return items;

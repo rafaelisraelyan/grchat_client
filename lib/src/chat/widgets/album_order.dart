@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart' show kIsWeb;
@@ -61,8 +62,29 @@ class AlbumOrderDialog extends StatefulWidget {
   State<AlbumOrderDialog> createState() => _AlbumOrderDialogState();
 }
 
+// FileImage normally keys the global cache by path and scale. The picker
+// can return a different image at the same path on the next invocation.
+class _SelectionImage extends FileImage {
+  const _SelectionImage(super.file);
+
+  @override
+  bool operator ==(Object other) => identical(this, other);
+
+  @override
+  int get hashCode => identityHashCode(this);
+}
+
 class _AlbumOrderDialogState extends State<AlbumOrderDialog> {
   late final _order = List.generate(widget.files.length, (i) => i);
+  final _previews = <String, ImageProvider>{};
+
+  @override
+  void dispose() {
+    for (final preview in _previews.values) {
+      unawaited(preview.evict());
+    }
+    super.dispose();
+  }
 
   void _move(int from, int to) {
     if (from == to) return;
@@ -82,10 +104,12 @@ class _AlbumOrderDialogState extends State<AlbumOrderDialog> {
     }
     return ClipRRect(
       borderRadius: BorderRadius.circular(10),
-      child: Image.file(
-        File(path),
+      child: Image(
+        image: _previews.putIfAbsent(
+          path,
+          () => ResizeImage(_SelectionImage(File(path)), width: 112),
+        ),
         fit: BoxFit.cover,
-        cacheWidth: 112,
         excludeFromSemantics: true,
         errorBuilder: (_, _, _) => fallback,
       ),
@@ -190,11 +214,19 @@ class _AlbumOrderDialogState extends State<AlbumOrderDialog> {
                 spacing: 8,
                 children: [
                   TextButton(
+                    style: TextButton.styleFrom(
+                      minimumSize: const Size(64, 44),
+                      visualDensity: VisualDensity.standard,
+                    ),
                     onPressed: () => Navigator.pop(context),
                     child: const Text('Отмена'),
                   ),
                   FilledButton(
                     key: const ValueKey('album.apply'),
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size(64, 44),
+                      visualDensity: VisualDensity.standard,
+                    ),
                     onPressed: () =>
                         Navigator.pop(context, List<int>.unmodifiable(_order)),
                     child: Text(widget.confirm),

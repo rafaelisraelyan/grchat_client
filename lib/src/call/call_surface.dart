@@ -592,9 +592,21 @@ class _CallOverlayHostState extends ConsumerState<CallOverlayHost>
                     autofocus: true,
                     child: NotificationListener<SizeChangedLayoutNotification>(
                       onNotification: (_) {
-                        // Post-layout report (never build): the next flight
-                        // takes off from exactly this box.
-                        _fromSize = _measureKey.currentContext?.size;
+                        // SizeChangedLayoutNotifier fires during layout. Only
+                        // sample the settled window of this session afterwards.
+                        WidgetsBinding.instance.addPostFrameCallback((_) {
+                          if (!mounted ||
+                              _morphCall != call.sessionId ||
+                              _settled != false ||
+                              _morph.value != 0) {
+                            return;
+                          }
+                          final box = _measureKey.currentContext
+                              ?.findRenderObject();
+                          if (box is RenderBox && box.attached && box.hasSize) {
+                            _fromSize = box.size;
+                          }
+                        });
                         return true;
                       },
                       child: SizeChangedLayoutNotifier(

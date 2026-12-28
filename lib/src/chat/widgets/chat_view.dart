@@ -268,7 +268,7 @@ class ChatViewState extends ConsumerState<ChatView>
     });
   }
 
-  void _onScroll() {
+  void _onScroll({bool settledLayout = false}) {
     _queueRead();
     if (!_hasScrollMetrics || _adjustingHistory) return;
     final data = ref.read(homeStateProvider);
@@ -279,7 +279,13 @@ class ChatViewState extends ConsumerState<ChatView>
       // this offset. The position itself is current, the visible rows are not.
       _followsHistoryEnd = position.extentAfter <= _nearHistoryEnd;
       _atHistoryEnd = position.extentAfter <= 1;
-      _sampleLocationAfterLayout(key);
+      if (settledLayout) {
+        // The restored row was measured in this frame. Sampling one frame
+        // later can pick up a different row during a continuous window resize.
+        _rememberLocation(key);
+      } else {
+        _sampleLocationAfterLayout(key);
+      }
       if (_newMessages > 0 && position.extentAfter <= 1) {
         _afterFrame(() {
           if (!mounted || !_hasScrollMetrics || _newMessages == 0) return;
@@ -328,10 +334,14 @@ class ChatViewState extends ConsumerState<ChatView>
       _scrollGeneration == generation &&
       _historyKey(ref.read(homeStateProvider).scope) == key;
 
-  void _finishHistoryScroll(String key, int generation) {
+  void _finishHistoryScroll(
+    String key,
+    int generation, {
+    bool settledLayout = false,
+  }) {
     if (!_isCurrentScroll(key, generation)) return;
     _adjustingHistory = false;
-    _onScroll();
+    _onScroll(settledLayout: settledLayout);
   }
 
   void _moveToLatest(String key, {bool animate = false}) {
@@ -490,10 +500,17 @@ class ChatViewState extends ConsumerState<ChatView>
   }) {
     final generation = ++_scrollGeneration;
     _adjustingHistory = true;
+    var viewport = _historyViewport;
 
     void restore([int attempts = 0]) {
       _afterFrame(() {
         if (!_isCurrentScroll(key, generation)) return;
+        // A live window resize can deliver a new layout every frame. Keep
+        // the original reading anchor while the viewport is still changing.
+        if (viewport != _historyViewport) {
+          viewport = _historyViewport;
+          attempts = 0;
+        }
         if (!_hasScrollMetrics) {
           _finishHistoryScroll(key, generation);
           return;
@@ -512,7 +529,7 @@ class ChatViewState extends ConsumerState<ChatView>
           position.maxScrollExtent,
         );
         if ((target - position.pixels).abs() <= 0.5) {
-          _finishHistoryScroll(key, generation);
+          _finishHistoryScroll(key, generation, settledLayout: exact != null);
         } else {
           _scroll.jumpTo(target);
           restore(attempts + 1);

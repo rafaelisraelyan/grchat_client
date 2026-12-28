@@ -9,6 +9,94 @@ import 'package:grchat_client/src/chat/widgets/post_reaction_picker.dart';
 import 'find_action_hint.dart';
 
 void main() {
+  testWidgets('a pending reaction dismisses an already open picker', (t) async {
+    final selected = <PostReaction>[];
+    final enabled = ValueNotifier(true);
+    addTearDown(enabled.dispose);
+    await t.pumpWidget(
+      MaterialApp(
+        theme: grchatDark,
+        home: Scaffold(
+          body: Center(
+            child: ValueListenableBuilder<bool>(
+              valueListenable: enabled,
+              builder: (_, active, _) => PostReactionPicker(
+                enabled: active,
+                selected: null,
+                recent: () => const [],
+                onSelected: selected.add,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    final trigger = find.byIcon(Icons.add_reaction_outlined);
+    await t.tap(trigger);
+    await t.pumpAndSettle();
+    final menu = find.byKey(const ValueKey('reaction.menu.scale'));
+    expect(menu, findsOneWidget);
+    final oldTarget = t.getCenter(find.text(PostReaction.values.first.emoji));
+    enabled.value = false;
+    await t.pump();
+    await t.tapAt(oldTarget);
+    await t.pumpAndSettle();
+    expect(selected, isEmpty);
+    expect(menu, findsNothing);
+    enabled.value = true;
+    await t.pumpAndSettle();
+    expect(menu, findsNothing);
+    await t.tap(trigger);
+    await t.pumpAndSettle();
+    await t.tap(find.text(PostReaction.values.first.emoji));
+    await t.pumpAndSettle();
+    expect(selected, [PostReaction.values.first]);
+  });
+
+  testWidgets('reaction menu scales from the trigger side at each edge', (
+    t,
+  ) async {
+    for (final position in [
+      Alignment.topRight,
+      Alignment.bottomRight,
+      Alignment.topLeft,
+      Alignment.bottomLeft,
+    ]) {
+      await t.pumpWidget(
+        MaterialApp(
+          theme: grchatLight,
+          home: Scaffold(
+            body: Align(
+              alignment: position,
+              child: PostReactionPicker(
+                key: ValueKey(position),
+                enabled: true,
+                selected: null,
+                recent: () => const [],
+                onSelected: (_) {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await t.tap(find.byIcon(Icons.add_reaction_outlined));
+      await t.pumpAndSettle();
+      for (final expanded in [false, true]) {
+        if (expanded) {
+          await t.tap(find.byKey(const ValueKey('reaction.more')));
+          await t.pumpAndSettle();
+        }
+        final transform = t.widget<Transform>(
+          find.byKey(const ValueKey('reaction.menu.scale')),
+        );
+        expect(transform.alignment, position);
+        expect(transform.transformHitTests, isFalse);
+      }
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await t.pumpAndSettle();
+    }
+  });
+
   for (final reduced in [false, true]) {
     testWidgets('reaction menu scale respects reduced motion = $reduced', (
       tester,

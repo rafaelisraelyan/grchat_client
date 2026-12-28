@@ -79,7 +79,12 @@ bool DecodeFrame(const Value* args, grchat::TitleBarLayout& out) {
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
 
-FlutterWindow::~FlutterWindow() {}
+FlutterWindow::~FlutterWindow() {
+  // WM_QUIT can end the loop while the top-level HWND is still alive.
+  // Detach the title bar and reset the controller before member destruction.
+  // Destroying the child synchronously sends WM_PARENTNOTIFY to this window.
+  Destroy();
+}
 
 bool FlutterWindow::OnCreate() {
   if (!Win32Window::OnCreate()) {
@@ -139,9 +144,7 @@ void FlutterWindow::OnDestroy() {
     window_channel_->SetMethodCallHandler(nullptr);
     window_channel_.reset();
   }
-  if (flutter_controller_) {
-    flutter_controller_ = nullptr;
-  }
+  flutter_controller_.reset();
 
   Win32Window::OnDestroy();
 }
@@ -162,7 +165,9 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
 
   switch (message) {
     case WM_FONTCHANGE:
-      flutter_controller_->engine()->ReloadSystemFonts();
+      if (flutter_controller_ && flutter_controller_->engine()) {
+        flutter_controller_->engine()->ReloadSystemFonts();
+      }
       break;
   }
 

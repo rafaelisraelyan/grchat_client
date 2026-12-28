@@ -1,6 +1,6 @@
 <div align="center">
 
-## GRChat R3.2 Candidate
+## GRChat 1.5.11+1 · Atlas 4.0
 
 В переписке доступны переход к непрочитанному, быстрый ответ и цитата по выделению.
 Видеокружок управляется с поверхности и кольца. Короткие подтверждения GR Toast
@@ -11,9 +11,9 @@
 на втором клиенте и независимо сверьте отпечатки. Меню звонка доступно после
 проверки. Обе стороны должны держать этот чат открытым.
 См. [ограничения](E2EE_QUALIFICATION.md) и [порядок приёмки](MANUAL_ACCEPTANCE.md).
-Этот кандидат не опубликован как обновление.
+В [выпуск Windows Standard](CHANGELOG.md) исследовательские функции не входят.
 
-Функциональная пара для квалификации Windows Release с Java 21, PostgreSQL 18,
+Клиент Windows Release для работы с Java 21, PostgreSQL 18,
 TCP/TLS JSONL v1 и Ed25519. Обычная сборка сохраняет локальный архив MLS.
 Обмен MLS доступен в исследовательской сборке личной переписки Windows с
 одним устройством на участника и требует независимого криптографического аудита.
@@ -31,7 +31,7 @@ TCP/TLS JSONL v1 и Ed25519. Обычная сборка сохраняет ло
   голосовыми комнатами и собственными серверами-сообществами.</p>
 
   <p>
-    <a href="https://github.com/rafaelisraelyan/grchat-releases/releases/latest"><img alt="Windows release v1.5.7" src="https://img.shields.io/badge/Download-v1.5.7-5865F2?style=for-the-badge&amp;logo=windows&amp;logoColor=white" /></a>
+    <a href="https://github.com/rafaelisraelyan/grchat-releases/releases/latest"><img alt="Windows release v1.5.11+1" src="https://img.shields.io/badge/Download-v1.5.11-5865F2?style=for-the-badge&amp;logo=windows&amp;logoColor=white" /></a>
     <a href="ROADMAP.md"><img alt="Development roadmap" src="https://img.shields.io/badge/Roadmap-Feature%20Expansion-394150?style=for-the-badge" /></a>
   </p>
 
@@ -79,15 +79,15 @@ TCP/TLS JSONL v1 и Ed25519. Обычная сборка сохраняет ло
 
 | Канал | Версия |
 | :--- | :--- |
-| Последний опубликованный Windows-релиз | **v1.5.7** |
-| Версия исходников клиента в `master` | `1.5.10+3` |
-| Текущий этап | Feature Expansion / подготовка закрытой беты |
+| Последний опубликованный Windows-релиз | **v1.5.11+1** |
+| Версия исходников клиента в `master` | `1.5.11+1` |
+| Текущий этап | Atlas 4.0 · Windows Standard |
 
-[**↓ Скачать GRChat для Windows (ZIP)**](https://github.com/rafaelisraelyan/grchat-releases/releases/download/v1.5.7/grchat_client-windows.zip) · [Все релизы](https://github.com/rafaelisraelyan/grchat-releases/releases)
+[**↓ Скачать GRChat для Windows (ZIP)**](https://github.com/rafaelisraelyan/grchat-releases/releases/latest/download/grchat_client-windows.zip) · [Все релизы](https://github.com/rafaelisraelyan/grchat-releases/releases)
 
 Распакуйте архив в отдельную папку, сохранив все файлы сборки вместе, и запустите приложение. Для работы требуется доступный совместимый сервер GRChat.
 
-Начиная с v1.5.6 обновления Windows предусматривают проверку подписи Ed25519. SHA-256 и файл подписи доступны на [странице релиза v1.5.7](https://github.com/rafaelisraelyan/grchat-releases/releases/tag/v1.5.7). Для более ранних сборок первоначальное обновление необходимо выполнить вручную.
+Начиная с v1.5.6 обновления Windows предусматривают проверку подписи Ed25519. SHA-256 и файл подписи доступны на [странице релиза v1.5.11+1](https://github.com/rafaelisraelyan/grchat-releases/releases/latest). Для более ранних сборок первоначальное обновление необходимо выполнить вручную.
 
 ### Платформы
 

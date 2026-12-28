@@ -473,7 +473,7 @@ class _Client {
   Future<void> close() async {
     try {
       await controller.leave();
-      if (app.exists(groupCallProvider)) await group.endAll();
+      if (app.read(groupCallProvider.exists)) await group.endAll();
       for (final listener in listeners) {
         await listener.dispose();
       }

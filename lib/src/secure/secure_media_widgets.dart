@@ -10,7 +10,8 @@ import '../app/theme.dart';
 import '../auth/auth_repository.dart';
 import '../chat/file_api.dart';
 import '../chat/models.dart';
-import '../chat/widgets/attachment_save.dart' show attachmentBasename;
+import '../chat/widgets/attachment_save.dart'
+    show attachmentBasename, pickAttachmentDirectory;
 import '../chat/widgets/media_viewer.dart';
 import '../widgets/attachment_index_views.dart' show formatAttachmentSize;
 import '../widgets/toast.dart';
@@ -475,7 +476,7 @@ class _SecureMediaGalleryState extends State<SecureMediaGallery> {
       _progress = 0;
     });
     Uint8List? bytes;
-    String? folder;
+    Directory? folder;
     try {
       if (save || item.kind == SecureMediaKind.document) {
         final approved = await showDialog<bool>(
@@ -498,8 +499,8 @@ class _SecureMediaGalleryState extends State<SecureMediaGallery> {
           ),
         );
         if (approved != true || !current()) return;
-        folder = await FilePicker.getDirectoryPath(
-          dialogTitle: 'Сохранить незашифрованную копию',
+        folder = await pickAttachmentDirectory(
+          'Сохранить незашифрованную копию',
         );
         if (folder == null || !current()) return;
       }
@@ -517,7 +518,7 @@ class _SecureMediaGalleryState extends State<SecureMediaGallery> {
       ).download(item);
       if (!mounted || !current()) return;
       if (folder != null) {
-        await exportSecureCopy(Directory(folder), item.name, bytes, current);
+        await exportSecureCopy(folder, item.name, bytes, current);
         if (mounted && current()) {
           Toast.show(context, 'Копия сохранена без шифрования.');
         }

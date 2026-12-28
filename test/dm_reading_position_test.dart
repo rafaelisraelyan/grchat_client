@@ -708,6 +708,23 @@ void main() {
     );
   });
 
+  testWidgets('DM-01 fast resizes retain the reading anchor', (tester) async {
+    await _open(tester);
+    final position = _position(tester);
+    position.jumpTo(position.maxScrollExtent * .42);
+    await tester.pumpAndSettle();
+    final anchor = _visibleMessage(tester, _recent());
+    for (final width in [900.0, 720.0, 560.0, 480.0, 400.0]) {
+      tester.view.physicalSize = Size(width, 600);
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    await tester.pumpAndSettle();
+    _expectPosition(tester, anchor);
+    tester.view.physicalSize = const Size(1024, 800);
+    await tester.pumpAndSettle();
+    _expectPosition(tester, anchor);
+  });
+
   testWidgets('DM-01 width and height changes retain the reading anchor', (
     tester,
   ) async {

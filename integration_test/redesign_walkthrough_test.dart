@@ -1199,6 +1199,15 @@ class AtlasEvidence {
         .byWidgetPredicate((widget) => widget is PopupMenuItem)
         .hitTestable();
     final regions = {
+      for (final id in [
+        'album.apply',
+        'album.move.0.1',
+        'album.move.1.-1',
+        'reaction.menu.scale',
+        'forward.pin.d:team',
+        'social.preferences.restore.two',
+      ])
+        id: find.byKey(ValueKey(id)),
       for (final id in ['actions.bar', 'actions.more'])
         id: find.descendant(
           of: find.byKey(const ValueKey('dm1')),
@@ -1387,6 +1396,11 @@ class AtlasEvidence {
       final render = entry.value.evaluate().single.findRenderObject();
       final button =
           const {
+            'album.apply',
+            'album.move.0.1',
+            'album.move.1.-1',
+            'forward.pin.d:team',
+            'social.preferences.restore.two',
             'chat.back',
             'chat.more',
             'social.more',

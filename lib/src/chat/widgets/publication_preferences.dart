@@ -85,14 +85,16 @@ class _PreferencesState extends ConsumerState<_Preferences> {
         ))
           channel.id: channel.name,
     };
-    String describe(String source, DateTime created) {
+    String describe(int number, String source, DateTime created) {
       final time = created.toLocal();
-      final date = locale.formatMediumDate(time);
+      final date =
+          '${time.day.toString().padLeft(2, '0')}.'
+          '${time.month.toString().padLeft(2, '0')}.${time.year}';
       final clock = locale.formatTimeOfDay(
         TimeOfDay.fromDateTime(time),
         alwaysUse24HourFormat: true,
       );
-      return "${sources[source] ?? 'Публикация'}\n$date · $clock";
+      return "№$number · ${sources[source] ?? 'Публикация'}\n$date · $clock";
     }
 
     return LayoutBuilder(
@@ -224,7 +226,8 @@ class _PreferencesState extends ConsumerState<_Preferences> {
                                           'Скрытые публикации (${hidden.length})',
                                         ),
                                         children: [
-                                          for (final entry in hidden)
+                                          for (final (index, entry)
+                                              in hidden.indexed)
                                             Row(
                                               key: ValueKey(
                                                 'hidden.${entry.key}',
@@ -233,6 +236,7 @@ class _PreferencesState extends ConsumerState<_Preferences> {
                                                 Expanded(
                                                   child: Text(
                                                     describe(
+                                                      index + 1,
                                                       entry.value.source,
                                                       entry.value.created,
                                                     ),
@@ -246,8 +250,14 @@ class _PreferencesState extends ConsumerState<_Preferences> {
                                                   key: ValueKey(
                                                     'social.preferences.restore.${entry.key}',
                                                   ),
+                                                  style: IconButton.styleFrom(
+                                                    minimumSize:
+                                                        const Size.square(44),
+                                                    visualDensity:
+                                                        VisualDensity.standard,
+                                                  ),
                                                   tooltip:
-                                                      'Вернуть в рекомендации',
+                                                      'Вернуть публикацию №${index + 1} в рекомендации',
                                                   onPressed: () {
                                                     if (mounted && _active) {
                                                       ranking.restoreHidden(

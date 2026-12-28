@@ -85,6 +85,18 @@ void main() {
       await t.pumpAndSettle();
       await _tap(t, 'hidden');
       expect(find.textContaining('private'), findsNothing);
+      expect(
+        find.byTooltip('Вернуть публикацию №1 в рекомендации'),
+        findsOneWidget,
+      );
+      expect(
+        find.byTooltip('Вернуть публикацию №2 в рекомендации'),
+        findsOneWidget,
+      );
+      expect(
+        t.getSize(_key('restore.one')).shortestSide,
+        greaterThanOrEqualTo(44),
+      );
       await _tap(t, 'restore.one');
       expect(rank.isHidden(post('one')), isFalse);
       expect(rank.isHidden(post('two')), isTrue);

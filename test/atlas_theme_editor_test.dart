@@ -62,10 +62,15 @@ class _Picker extends FilePickerPlatform {
     String? dialogTitle,
     String? initialDirectory,
     Function(FilePickerStatus)? onFileSaving,
+    List<String>? allowedExtensions,
+    DarwinOptions darwinOptions = const DarwinOptions(),
     WindowsOptions windowsOptions = const WindowsOptions(),
     LinuxOptions linuxOptions = const LinuxOptions(),
     WebOptions webOptions = const WebOptions(),
   }) async {
+    expect(darwinOptions.saveExtensions, ['json']);
+    expect(windowsOptions.saveExtensions, ['json']);
+    expect(linuxOptions.saveExtensions, ['json']);
     exported = bytes;
     return Uri(scheme: 'memory', path: fileName);
   }
