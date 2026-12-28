@@ -357,7 +357,8 @@ void main() {
             'Use the isolated debug fixture launcher with muted media',
           );
         }
-        await _roomTest(executable, transport);
+        await _roomTest(executable, transport, true);
+        await _roomTest(executable, transport, false);
       });
     }
     return;

@@ -3,7 +3,7 @@ part of 'relay_test.dart';
 // Ordinary (non-private) rooms. Credentials exist only for this process tree.
 // Disabling the capture track before publishing sends silence. DTX is off so
 // that packet counters can demonstrate both directions over the real SFU.
-Future<void> _roomTest(String executable, String transport) async {
+Future<void> _roomTest(String executable, String transport, bool single) async {
   final host = Platform.environment['GRCHAT_QA_LOCAL_V4'];
   if (host == null ||
       InternetAddress.tryParse(host)?.type != InternetAddressType.IPv4) {
@@ -23,7 +23,7 @@ Future<void> _roomTest(String executable, String transport) async {
   );
   final rooms = <lk.Room>[];
   final tracks = <lk.LocalAudioTrack>[];
-  final report = 'ICE sfu $transport media=true';
+  final report = 'ICE sfu $transport media=true single=$single';
   var stage = 'start';
   _Fixture? monitor;
   try {
@@ -32,6 +32,7 @@ Future<void> _roomTest(String executable, String transport) async {
     final sfu = await fixture.read('sfu');
     final tokens = (sfu['tokens'] as List).cast<String>();
     final options = lk.ConnectOptions(
+      singlePeerConnection: single,
       rtcConfiguration: lk.RTCConfiguration(
         iceTransportPolicy: lk.RTCIceTransportPolicy.relay,
         iceServers: [
@@ -111,9 +112,12 @@ Future<void> _roomTest(String executable, String transport) async {
         expect(rx, greaterThan(0));
         expect(after[i].$3, greaterThan(before[i].$3));
       }
-      expect(current['allocations'], greaterThanOrEqualTo(4));
-      expect(current['rtp'], greaterThan(previous['rtp'] as int));
       debugPrint('$report phase=$phase stats=${jsonEncode(current)}');
+      // One relayed transport per room in LiveKit 2.16 single-PC mode.
+      // In legacy mode both publisher and subscriber need one each.
+      final expected = rooms.length * (single ? 1 : 2);
+      expect(current['allocations'], greaterThanOrEqualTo(expected));
+      expect(current['rtp'], greaterThan(previous['rtp'] as int));
     }
 
     await flow('connected');

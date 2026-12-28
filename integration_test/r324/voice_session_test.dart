@@ -112,6 +112,8 @@ class _Lab {
 
   String url(String path) => 'turn:$host:${info[path]['port']}?transport=$path';
   lk.ConnectOptions options(String path) => lk.ConnectOptions(
+    // This fixture injects a synthetic publisher and a native subscriber.
+    singlePeerConnection: false,
     rtcConfiguration: lk.RTCConfiguration(
       iceTransportPolicy: lk.RTCIceTransportPolicy.relay,
       iceServers: [
