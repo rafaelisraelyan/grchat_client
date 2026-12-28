@@ -38,6 +38,8 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     ::DispatchMessage(&msg);
   }
 
+  // Dispose the Flutter plugins while the thread still has a COM apartment.
+  window.Destroy();
   ::CoUninitialize();
   return EXIT_SUCCESS;
 }

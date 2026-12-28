@@ -7,6 +7,9 @@
 #include <memory>
 #include <string>
 
+#include "window_geometry.h"
+#include "window_title_bar.h"
+
 // A class abstraction for a high DPI-aware Win32 Window. Intended to be
 // inherited from by classes that wish to specialize with custom
 // rendering and input handling
@@ -56,6 +59,9 @@ class Win32Window {
   RECT GetClientArea();
 
  protected:
+  bool EnablePlacement();
+  grchat::WindowTitleBar& TitleBar() { return title_bar_; }
+
   // Processes and route salient window messages for mouse handling,
   // size change and DPI. Delegates handling of these to member overloads that
   // inheriting classes can handle.
@@ -91,6 +97,8 @@ class Win32Window {
   static void UpdateTheme(HWND const window);
 
   bool quit_on_close_ = false;
+  grchat::WindowGeometry geometry_;
+  grchat::WindowTitleBar title_bar_{geometry_};
 
   // window handle for top level window.
   HWND window_handle_ = nullptr;

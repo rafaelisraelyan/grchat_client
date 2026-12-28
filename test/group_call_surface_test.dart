@@ -8,6 +8,8 @@ import 'package:grchat_client/src/call/call_state.dart';
 import 'package:grchat_client/src/call/call_surface.dart';
 import 'package:grchat_client/src/call/group_call.dart';
 
+import 'find_action_hint.dart';
+
 /// Group calls through the universal window: ringing, attention,
 /// decline, and the active participant grid. Join/accept need a LiveKit
 /// room and stay in the manual matrix.
@@ -26,26 +28,31 @@ class _FakeGroup extends GroupCallState {
 }
 
 Future<void> _pumpHost(WidgetTester t, ProviderContainer c) async {
-  await t.pumpWidget(UncontrolledProviderScope(
+  await t.pumpWidget(
+    UncontrolledProviderScope(
       container: c,
       child: const MaterialApp(
-          home: Scaffold(
-              body: Stack(children: [
-        Placeholder(),
-        CallOverlayHost(),
-      ])))));
+        home: Scaffold(
+          body: Stack(children: [Placeholder(), CallOverlayHost()]),
+        ),
+      ),
+    ),
+  );
   await t.pump();
 }
 
 ProviderContainer _incomingContainer() {
   final c = ProviderContainer();
   addTearDown(c.dispose);
-  c.read(groupCallProvider.notifier).incoming(
-      callId: 'k1',
-      dmId: 'd1',
-      room: 'grchat_d1',
-      video: true,
-      fromNick: 'Second');
+  c
+      .read(groupCallProvider.notifier)
+      .incoming(
+        callId: 'k1',
+        dmId: 'd1',
+        room: 'grchat_d1',
+        video: true,
+        fromNick: 'Second',
+      );
   return c;
 }
 
@@ -53,10 +60,9 @@ void main() {
   group('GroupCall on universal window', () {
     testWidgets('incoming group video rings with actions', (t) async {
       await _pumpHost(t, _incomingContainer());
-      expect(
-          find.text('Входящий групповой видеозвонок'), findsOneWidget);
-      expect(find.byTooltip('Принять'), findsOneWidget);
-      expect(find.byTooltip('Отклонить'), findsOneWidget);
+      expect(find.text('Входящий групповой видеозвонок'), findsOneWidget);
+      expect(findActionHint('Принять'), findsOneWidget);
+      expect(findActionHint('Отклонить'), findsOneWidget);
       // Chat stays mounted behind the window.
       expect(find.byType(Placeholder), findsOneWidget);
     });
@@ -64,44 +70,50 @@ void main() {
     testWidgets('minimize keeps a ringing window up', (t) async {
       final c = _incomingContainer();
       await _pumpHost(t, c);
-      expect(find.byTooltip('Свернуть'), findsOneWidget);
-      await t.tap(find.byTooltip('Свернуть'));
+      expect(findActionHint('Свернуть'), findsOneWidget);
+      await t.tap(findActionHint('Свернуть'));
       await t.pump();
       // Ringing demands attention: the window stays, only the flag flips.
-      expect(find.text('Входящий групповой видеозвонок'),
-          findsOneWidget);
-      expect(
-          c.read(groupCallProvider)?.minimized, isTrue);
+      expect(find.text('Входящий групповой видеозвонок'), findsOneWidget);
+      expect(c.read(groupCallProvider)?.minimized, isTrue);
     });
 
     testWidgets('decline clears the surface', (t) async {
       final c = _incomingContainer();
       await _pumpHost(t, c);
-      await t.tap(find.byTooltip('Отклонить'));
+      await t.tap(findActionHint('Отклонить'));
       await t.pump();
       expect(find.byType(CallWindow), findsNothing);
       expect(find.byType(MiniCallOverlay), findsNothing);
     });
 
     testWidgets('active group shows the participant grid', (t) async {
-      final c = ProviderContainer(overrides: [
-        sessionProvider.overrideWith(_FakeSession.new),
-        groupCallProvider.overrideWith(() => _FakeGroup(GroupCall(
-            dmId: 'd1',
-            title: 'Команда',
-            room: 'grchat_d1',
-            video: true,
-            outgoing: true,
-            phase: GroupPhase.active,
-            callId: 'k1',
-            peers: [
-              GroupPeer(
-                  identity: 'u2',
-                  name: 'Second',
-                  videoTrack: null,
-                  audioMuted: false),
-            ]))),
-      ]);
+      final c = ProviderContainer(
+        overrides: [
+          sessionProvider.overrideWith(_FakeSession.new),
+          groupCallProvider.overrideWith(
+            () => _FakeGroup(
+              GroupCall(
+                dmId: 'd1',
+                title: 'Команда',
+                room: 'grchat_d1',
+                video: true,
+                outgoing: true,
+                phase: GroupPhase.active,
+                callId: 'k1',
+                peers: [
+                  GroupPeer(
+                    identity: 'u2',
+                    name: 'Second',
+                    videoTrack: null,
+                    audioMuted: false,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      );
       addTearDown(c.dispose);
       await _pumpHost(t, c);
       expect(find.text('Команда'), findsOneWidget);
@@ -112,17 +124,24 @@ void main() {
     });
 
     test('facade maps group title, count and self tile', () {
-      final c = ProviderContainer(overrides: [
-        callStateProvider.overrideWith(() => _FakeDirectCall(null)),
-        groupCallProvider.overrideWith(() => _FakeGroup(GroupCall(
-            dmId: 'd1',
-            title: 'Команда',
-            room: 'grchat_d1',
-            video: true,
-            outgoing: false,
-            phase: GroupPhase.ringing,
-            callId: 'k1'))),
-      ]);
+      final c = ProviderContainer(
+        overrides: [
+          callStateProvider.overrideWith(() => _FakeDirectCall(null)),
+          groupCallProvider.overrideWith(
+            () => _FakeGroup(
+              GroupCall(
+                dmId: 'd1',
+                title: 'Команда',
+                room: 'grchat_d1',
+                video: true,
+                outgoing: false,
+                phase: GroupPhase.ringing,
+                callId: 'k1',
+              ),
+            ),
+          ),
+        ],
+      );
       addTearDown(c.dispose);
       final u = c.read(unifiedCallProvider)!;
       expect(u.kind, CallKind.group);

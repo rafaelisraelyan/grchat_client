@@ -1,0 +1,11 @@
+rust_input: crate::api
+rust_root: bridge
+dart_output: ../lib/src/native_core/generated
+dart_root: ".."
+dart_entrypoint_class_name: GrchatNative
+web: false
+auto_upgrade_dependency: false
+add_mod_to_lib: false
+build_runner: false
+dart_fix: false
+stop_on_error: true

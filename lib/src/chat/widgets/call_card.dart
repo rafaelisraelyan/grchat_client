@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../widgets/action_hints.dart';
 import '../../app/providers.dart';
 import '../../app/theme.dart';
 import '../../call/call_state.dart';
@@ -33,56 +34,72 @@ class CallCard extends ConsumerWidget {
     final call = message.call!;
     final outgoing = message.authorId == myId;
     final myNick = ref.watch(sessionProvider)?.nick;
-    final (title, sub, icon, iconColor) =
-        _describe(outgoing, call, message.authorNick, myNick);
+    final (title, sub, icon, iconColor) = _describe(
+      outgoing,
+      call,
+      message.authorNick,
+      myNick,
+    );
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Row(children: [
-        const Spacer(),
-        Flexible(
-          child: Container(
-            padding:
-                const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            decoration: BoxDecoration(
-              border: Border.all(color: c.borderSubtle),
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Row(mainAxisSize: MainAxisSize.min, children: [
-              Icon(icon, size: 20, color: iconColor),
-              const SizedBox(width: 10),
-              Flexible(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(title,
-                        style: const TextStyle(
+      child: Row(
+        children: [
+          const Spacer(),
+          Flexible(
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                border: Border.all(color: c.borderSubtle),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(icon, size: 20, color: iconColor),
+                  const SizedBox(width: 10),
+                  Flexible(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          title,
+                          style: const TextStyle(
                             fontSize: 13,
-                            fontWeight: FontWeight.w600)),
-                    Text('$sub · ${_hhmm(message.createdAt)}',
-                        style: TextStyle(
-                            fontSize: 12, color: c.textMuted)),
-                  ],
-                ),
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        Text(
+                          '$sub · ${_hhmm(message.createdAt)}',
+                          style: TextStyle(fontSize: 12, color: c.textMuted),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  IconButton(
+                    tooltip: 'Перезвонить',
+                    iconSize: 20,
+                    color: c.accent,
+                    icon: const Icon(Icons.call),
+                    onPressed: () => _callback(context, ref),
+                  ).labelOnly,
+                ],
               ),
-              const SizedBox(width: 6),
-              IconButton(
-                tooltip: 'Перезвонить',
-                iconSize: 20,
-                color: c.accent,
-                icon: const Icon(Icons.call),
-                onPressed: () => _callback(context, ref),
-              ),
-            ]),
+            ),
           ),
-        ),
-        const Spacer(),
-      ]),
+          const Spacer(),
+        ],
+      ),
     );
   }
 
   (String, String, IconData, Color) _describe(
-      bool outgoing, CallInfo call, String peerNick, String? myNick) {
+    bool outgoing,
+    CallInfo call,
+    String peerNick,
+    String? myNick,
+  ) {
     final kind = call.video ? 'Видеозвонок' : 'Звонок';
     switch (call.status) {
       case 'completed':
@@ -96,16 +113,13 @@ class CallCard extends ConsumerWidget {
         if (outgoing) {
           final by = call.endedBy ?? peerNick;
           return (
-            call.video
-                ? '$by отклонил видеозвонок'
-                : '$by отклонил звонок',
+            call.video ? '$by отклонил видеозвонок' : '$by отклонил звонок',
             'отклонён',
             Icons.call_end,
             Colors.grey,
           );
         }
-        final iDeclined =
-            call.endedBy != null && call.endedBy == myNick;
+        final iDeclined = call.endedBy != null && call.endedBy == myNick;
         return (
           iDeclined ? 'Вы отклонили $kind' : 'Пропущенный $kind',
           iDeclined ? 'отклонён' : 'пропущен',
@@ -146,33 +160,38 @@ class CallCard extends ConsumerWidget {
           .toList();
       if (others.isEmpty) return;
       final nick = others.first.nick;
-      final active = ref
-          .read(mediaCoordinatorProvider.notifier)
-          .activeMedia();
-      final groupPeer =
-          active != null && active.kind == MediaSessionKind.direct
-              ? active.label
-              : null;
-      await runMediaStart(context, ref,
-          title: 'Позвонить $nick?',
-          action: 'позвонить',
-          start: () => notifier.startCall(
-              peerNick: nick, video: message.call!.video),
-          label: 'direct $nick',
-          friendlyError: friendlyCallError,
-          groupNicks: groupPeer == null ? null : [groupPeer, nick],
-          groupVideo: message.call!.video,
-          onGroupEscalate: (nicks, v) => ref
-              .read(mediaCoordinatorProvider.notifier)
-              .escalateToGroup(nicks: nicks, video: v));
+      final active = ref.read(mediaCoordinatorProvider.notifier).activeMedia();
+      final groupPeer = active != null && active.kind == MediaSessionKind.direct
+          ? active.label
+          : null;
+      await runMediaStart(
+        context,
+        ref,
+        title: 'Позвонить $nick?',
+        action: 'позвонить',
+        start: () =>
+            notifier.startCall(peerNick: nick, video: message.call!.video),
+        label: 'direct $nick',
+        friendlyError: friendlyCallError,
+        groupNicks: groupPeer == null ? null : [groupPeer, nick],
+        groupVideo: message.call!.video,
+        onGroupEscalate: (nicks, v) => ref
+            .read(mediaCoordinatorProvider.notifier)
+            .escalateToGroup(nicks: nicks, video: v),
+      );
     } else {
-      await runMediaStart(context, ref,
-          title: 'Позвонить в группу?',
-          action: 'позвонить',
-          start: () => notifier.startCall(
-              dmId: scope.thread.id, video: message.call!.video),
-          label: 'group ${scope.thread.id}',
-          friendlyError: friendlyCallError);
+      await runMediaStart(
+        context,
+        ref,
+        title: 'Позвонить в группу?',
+        action: 'позвонить',
+        start: () => notifier.startCall(
+          dmId: scope.thread.id,
+          video: message.call!.video,
+        ),
+        label: 'group ${scope.thread.id}',
+        friendlyError: friendlyCallError,
+      );
     }
   }
 }

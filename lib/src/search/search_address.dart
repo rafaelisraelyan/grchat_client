@@ -29,13 +29,27 @@ ParsedSearchAddress? parseSearchAddress(String input) {
   final slash = t.indexOf('/');
   if (slash <= 0) return null;
   if (t.indexOf('/', slash + 1) >= 0) return null;
-  final type = SearchTargetType.values.asNameMap()[t
-      .substring(0, slash)
-      .toLowerCase()];
+  final type = SearchTargetType.values
+      .asNameMap()[t.substring(0, slash).toLowerCase()];
   if (type == null) return null;
   final query = t.substring(slash + 1).trim();
   if (query.isEmpty) return null;
   return (type: type, query: query);
+}
+
+/// A pasted address outranks the launcher action. Plain names open users.
+ParsedSearchAddress launcherAddress(String input, {bool browse = false}) {
+  final parsed = parseSearchAddress(input);
+  final type =
+      parsed?.type ??
+      (browse ? SearchTargetType.channel : SearchTargetType.user);
+  final query = parsed?.query ?? input.trim();
+  return (
+    type: type,
+    query: type == SearchTargetType.user
+        ? query.replaceFirst(RegExp(r'^@'), '')
+        : query,
+  );
 }
 
 /// Shared alias rules (mirrored by the server, which is authoritative):

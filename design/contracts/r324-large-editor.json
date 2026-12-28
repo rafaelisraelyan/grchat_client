@@ -1,0 +1,44 @@
+{
+  "schema_version": "0.2",
+  "status": "proposed",
+  "id": "grchat.r324-large-editor",
+  "revision": 1,
+  "project": "grchat",
+  "component": "grchat.messages",
+  "scenario": "workspace",
+  "requirements": [
+    {
+      "id": "r324-large-editor-0",
+      "target": "action.attach",
+      "severity": "mandatory",
+      "statement": "Полный размер кнопки вложений",
+      "check": {
+        "type": "min_hit_target",
+        "min_width": 44,
+        "min_height": 44
+      }
+    },
+    {
+      "id": "r324-large-editor-1",
+      "target": "chat.canvas",
+      "severity": "mandatory",
+      "statement": "Переписка остаётся во всю ширину",
+      "check": {
+        "type": "width_fraction",
+        "min": 0.93,
+        "max": 1
+      }
+    },
+    {
+      "id": "r324-large-editor-2",
+      "target": "navigation.settings.toolbar",
+      "severity": "mandatory",
+      "statement": "Сохранён доступ к настройкам",
+      "check": {
+        "type": "min_hit_target",
+        "min_width": 44,
+        "min_height": 44
+      }
+    }
+  ]
+}

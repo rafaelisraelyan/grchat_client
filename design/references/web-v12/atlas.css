@@ -1,0 +1,95 @@
+#home,.onHome>:not(#home),.auth #app,.entryDialog>header button{display:none!important}
+.onHome #home{display:flex!important;flex-direction:column;min-height:0;flex:1}
+#home header{background:var(--top);padding:0 var(--pad);border-bottom:1px solid var(--edge)}
+.homeBody{padding:22px var(--pad) 50px;width:min(760px,100%);margin:0 auto;overflow:auto}
+.homeBody .post,.activity{margin:14px 0 24px}
+.activity{padding:8px;background:var(--left);border-radius:16px}
+.activity>span{padding:12px;color:var(--muted);font-size:.9rem}
+.homeBody .source{justify-content:flex-start;width:100%;text-align:left}
+.homeBody .post small,.discussionLine small{display:flex;align-items:center;gap:6px}
+.homeImage{border-radius:12px;margin:12px 0;max-height:300px;width:100%;object-fit:cover}
+.homeBtn,.cat{width:100%;padding:10px 14px;justify-content:flex-start;text-align:left;color:var(--soft);border-radius:12px;gap:12px;font-size:.9rem}
+.homeBtn svg:first-child{color:var(--acc)}
+.cat{padding:6px 12px;color:var(--muted);font-size:.86rem}
+.homeBtn:hover,.cat:hover,.order .entry:hover,.hits button:hover{background:var(--box)}
+.inviteEntry{margin:14px 10px}.inviteEntry button{width:100%}
+#pin:not(:empty){display:flex;align-items:center;gap:5px}
+#pin button:first-child{min-width:0;flex:1}
+#pin button.tool{width:auto;color:var(--acc);padding:0 6px;font-size:.82rem;background:transparent;gap:6px}
+#quoteSelection{position:fixed;z-index:10;background:var(--acc);color:var(--base);box-shadow:0 4px 20px #0005}
+.forwardLabel,.unreadLine{color:var(--acc);font-size:.85rem;display:flex;margin:4px 0;flex-basis:100%}
+.unreadLine{align-items:center;gap:8px;padding:4px 0}.unreadLine:before,.unreadLine:after{content:'';flex:1;background:var(--sel);height:1px}
+.wrap,.postfoot{flex-wrap:wrap}
+#dialog .entry,.order .entry{width:100%;flex:1;justify-content:flex-start;text-align:left;padding:13px 8px;min-width:0}
+.entry small,.order small{max-width:45%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#dialog select,#dialog input[type=datetime-local]{min-width:0;width:100%;font-size:.91rem;max-width:100%;padding:11px 29px 11px 10px;background-color:var(--box);color:var(--txt);border-radius:11px;border:1px solid var(--edge)}
+#dialog select{appearance:none;background-image:linear-gradient(45deg,transparent 50%,var(--muted) 50%),linear-gradient(135deg,var(--muted) 50%,transparent 50%);background-size:5px 5px;background-position:calc(100% - 15px) center,calc(100% - 10px) center;background-repeat:no-repeat}
+#dialog .teamMember select{width:35%;padding-block:8px}.teamMember small{display:block}
+#dialog .roster{margin-top:12px;align-items:end}#dialog .roster label{width:45%;flex-shrink:0}
+#dialog .teamMember{gap:7px}.roster input{padding:10px 12px}
+#dialog.atlasDialog{max-width:min(565px,95vw);max-height:90dvh;overflow:auto}
+#dialog .hTabs{display:flex;gap:6px;overflow:auto;margin:0 0 14px;scrollbar-width:none}
+.hTabs .picked{color:var(--acc);background:var(--sel)}
+.omni .typed{margin-top:10px}
+.hits{overflow-y:auto;max-height:48dvh;min-height:115px;margin-top:8px}
+.hits .entry,.hits .result,.order .entry{border-radius:10px}
+#dialog .thumb{width:56px;height:46px;object-fit:cover;border-radius:10px}
+.viewAsset{max-height:60dvh;object-fit:contain}
+.discussionLine{border-top:1px solid var(--edge);margin-top:12px;padding-top:10px;display:flex;align-items:center;justify-content:space-between}
+.discussionLine .tool{color:var(--acc);background:transparent;padding:4px;min-height:32px}
+#side.whole{position:absolute;inset:0 0 0 auto;width:calc(100% - 84px - clamp(300px,25.4vw,370px));z-index:5}
+.thread,#commentForm{width:min(100%,700px);margin:0 auto;padding:10px 16px}
+.thread{overflow:auto;flex:1}.comment{border-bottom:1px solid var(--edge);padding:15px 0}.comment p,.thread b{white-space:pre-wrap;overflow-wrap:anywhere}
+.comment p{font-size:.93rem;margin:10px 0}
+#commentForm textarea{resize:vertical;max-height:25vh}
+#commentForm{border-top:1px solid var(--edge)}
+.upload{cursor:pointer;position:relative}
+.extra{margin-top:8px;min-width:0;width:100%}
+#dialog .stack>label.typed{display:flex;flex-direction:column;gap:6px;color:var(--soft);font-size:.9rem}
+#dialog .stack>label.typed .field{font-size:1rem}
+#dialog .disabledText{margin:12px 0;font-size:.9rem;line-height:1.55}
+.themeGrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(144px,1fr));gap:7px}
+.themeChoice{min-width:0;position:relative;cursor:pointer}
+.themeChoice span{display:flex;align-items:center;gap:8px;background:var(--box);padding:12px 10px;border:1px solid transparent;border-radius:11px;font-size:.88rem}
+.themeChoice span:before{content:'';width:14px;height:14px;border-radius:50%;background:var(--ink);flex:none}
+.themeChoice input{opacity:0;position:absolute}
+.themeChoice input:checked+span,.themeChoice input:focus-visible+span{border-color:var(--acc);background:var(--sel);color:var(--acc)}
+#sample{background:var(--base);padding:14px;color:#eff5fa;border-radius:15px}
+#sample p{width:fit-content;background:var(--box);padding:8px 11px;border-radius:12px;font-size:.9rem;margin-top:8px}
+#sample p:last-child{background:var(--bubble);margin-left:auto;display:flex;align-items:center;gap:8px}#sample b,#sample svg{color:var(--acc)}
+#designForm [type=color]{width:58px;height:42px;padding:0;align-self:end}
+#probeBox video{width:100%;object-fit:contain;max-height:220px;border-radius:12px;margin-bottom:8px}
+#probeBox meter{display:block;width:100%;height:24px;margin:7px auto}
+#dialog .copied{position:fixed;bottom:15%;left:50%;transform:translateX(-50%);padding:10px 16px;border-radius:14px;color:var(--base);background:var(--acc)}
+.auth{background:radial-gradient(ellipse at 40% 40%,var(--sel),var(--base) 68%)}.auth .entryDialog::backdrop{background:transparent}.authLinks{margin:16px 0}
+#callLayer{position:fixed;bottom:24px;right:24px;width:min(520px,96vw);max-height:94dvh;overflow:auto;background:var(--left);border:1px solid var(--edge);box-shadow:0 15px 60px #0007;border-radius:20px;z-index:7}
+#callLayer header{padding:14px 18px;min-height:58px;height:auto;touch-action:none;cursor:grab}
+#callLayer header small{display:block}
+.stage{display:grid;place-items:center;position:relative;aspect-ratio:16/10;max-height:54vh;background:radial-gradient(ellipse,var(--sel),var(--rail))}
+.stage video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#101720}
+.stage .local{width:30%;height:35%;border-radius:9px;inset:auto 10px 10px auto;object-fit:cover}
+.callControls{display:flex;justify-content:center;gap:10px;padding:12px 8px 16px}
+.callControls .mini{width:44px;height:44px;border-radius:50%;background:var(--box)}.callControls .mini:last-child{background:#cb414a;color:white}
+#callNote{text-align:center;font-size:.84rem;color:var(--muted);padding:8px 12px 0}
+#callLayer.compactCall{width:min(250px,90vw);border-radius:16px}
+.compactCall .stage,.compactCall #callNote{display:none}.compactCall .callControls{padding:0 8px 10px}
+@media(max-width:1120px){#side.whole{width:100%}}
+@media(max-width:610px){
+ #dialog.atlasDialog{padding:16px;max-height:94dvh}
+ .hTabs .tool{padding:8px 10px}
+ #callLayer{right:2vw;bottom:12px}
+ .homeBody{padding:18px 12px}
+ #top .videoCall{display:none}
+ .broadcast #channelTools{gap:4px}.broadcast #channelTools .tool{padding-inline:9px}
+ .postfoot{gap:6px}.postfoot .reacts{flex:1}
+ #dialog .teamMember select{font-size:.8rem}
+ #dialog .teamMember .grow{min-width:74px}
+}
+@media(max-width:365px){#top [data-a=call]{display:none}#channelTools .tool{font-size:.8rem}#channelTools svg{width:16px}}
+.dropzone{box-shadow:inset 0 2px var(--acc)}.badges .mini{font-size:1.28rem}.badges{gap:4px}.extra .vp-sound{max-width:100%}.extra .vp-round{margin:0 auto}.post .extra .photo{width:100%}#dialog .order .entry{width:0}.order .entry>span{flex:1}.order[draggable]{cursor:grab}
+.vp-speed{padding:4px 6px;min-width:34px;min-height:29px;font-size:.78rem;color:var(--acc);border-radius:11px;background:var(--glow);font-weight:600}
+.vp-round .vp-speed{color:#fff;background:none;pointer-events:auto;font-size:.73rem}
+.vp-sound .vp-plot i{min-width:0}
+#jump small{position:absolute;top:-9px;right:-4px;border-radius:20px;min-width:18px;background:var(--acc);color:var(--base);padding:1px 5px}
+#dialog .stack>label.typed{min-width:0}
+#dialog .teamMember .grow{overflow-wrap:anywhere}

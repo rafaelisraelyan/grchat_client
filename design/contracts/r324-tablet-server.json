@@ -1,0 +1,44 @@
+{
+  "schema_version": "0.2",
+  "status": "proposed",
+  "id": "grchat.r324-tablet-server",
+  "revision": 1,
+  "project": "grchat",
+  "component": "grchat.navigation",
+  "scenario": "workspace",
+  "requirements": [
+    {
+      "id": "r324-tablet-server-0",
+      "target": "action.add",
+      "severity": "mandatory",
+      "statement": "Кнопка создания доступна при открытом дереве",
+      "check": {
+        "type": "min_hit_target",
+        "min_width": 44,
+        "min_height": 44
+      }
+    },
+    {
+      "id": "r324-tablet-server-1",
+      "target": "action.attach",
+      "severity": "mandatory",
+      "statement": "Поле комнаты остаётся доступным",
+      "check": {
+        "type": "min_hit_target",
+        "min_width": 44,
+        "min_height": 44
+      }
+    },
+    {
+      "id": "r324-tablet-server-2",
+      "target": "chat.canvas",
+      "severity": "mandatory",
+      "statement": "Для текста сохранено место",
+      "check": {
+        "type": "width_fraction",
+        "min": 0.6,
+        "max": 0.7
+      }
+    }
+  ]
+}

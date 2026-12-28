@@ -1,0 +1,40 @@
+{
+  "all": [
+    "Начать общение",
+    [
+      "dm",
+      "group",
+      "channel",
+      "server"
+    ]
+  ],
+  "dm": [
+    "Новый чат",
+    [
+      "group",
+      "add"
+    ]
+  ],
+  "channel": [
+    "Каналы",
+    [
+      "channel",
+      "browse"
+    ]
+  ],
+  "server": [
+    "Серверы",
+    [
+      "server",
+      "invite"
+    ]
+  ],
+  "rooms": [
+    "Создать на сервере",
+    [
+      "texts",
+      "voice",
+      "categories"
+    ]
+  ]
+}

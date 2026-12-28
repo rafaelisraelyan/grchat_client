@@ -1,0 +1,44 @@
+{
+  "schema_version": "0.2",
+  "status": "proposed",
+  "id": "grchat.r324-mobile-feed",
+  "revision": 1,
+  "project": "grchat",
+  "component": "grchat.navigation",
+  "scenario": "workspace",
+  "requirements": [
+    {
+      "id": "r324-mobile-feed-0",
+      "target": "social.header",
+      "severity": "mandatory",
+      "statement": "В шапке помещаются действия",
+      "check": {
+        "type": "width_fraction",
+        "min": 0.88,
+        "max": 1
+      }
+    },
+    {
+      "id": "r324-mobile-feed-1",
+      "target": "social.feed",
+      "severity": "mandatory",
+      "statement": "Публикации занимают основную область",
+      "check": {
+        "type": "width_fraction",
+        "min": 0.9,
+        "max": 1
+      }
+    },
+    {
+      "id": "r324-mobile-feed-2",
+      "target": "social.back",
+      "severity": "mandatory",
+      "statement": "Можно вернуться к переписке",
+      "check": {
+        "type": "min_hit_target",
+        "min_width": 44,
+        "min_height": 44
+      }
+    }
+  ]
+}

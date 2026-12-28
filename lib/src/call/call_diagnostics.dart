@@ -42,11 +42,12 @@ String platformTag() {
 /// SDP m-line inventory (§12): which media sections exist and in which
 /// direction. Full SDP is never logged.
 class SdpSummary {
-  SdpSummary(
-      {required this.hasAudio,
-      required this.hasVideo,
-      required this.audioDirs,
-      required this.videoDirs});
+  SdpSummary({
+    required this.hasAudio,
+    required this.hasVideo,
+    required this.audioDirs,
+    required this.videoDirs,
+  });
   final bool hasAudio;
   final bool hasVideo;
   final List<String> audioDirs;
@@ -82,15 +83,15 @@ class SdpSummary {
       }
     }
     return SdpSummary(
-        hasAudio: hasAudio,
-        hasVideo: hasVideo,
-        audioDirs: audioDirs,
-        videoDirs: videoDirs);
+      hasAudio: hasAudio,
+      hasVideo: hasVideo,
+      audioDirs: audioDirs,
+      videoDirs: videoDirs,
+    );
   }
 
   @override
-  String toString() =>
-      'audio=$hasAudio$audioDirs video=$hasVideo$videoDirs';
+  String toString() => 'audio=$hasAudio$audioDirs video=$hasVideo$videoDirs';
 }
 
 /// Pending remote ICE queue (§15): candidates arriving before
@@ -118,24 +119,25 @@ class IceBuffer<T> {
 /// RTT, inbound jitter/loss, decoded vs dropped video frames and the
 /// received frame size. Missing keys stay zero — never guessed.
 class StatsSummary {
-  StatsSummary(
-      {required this.outboundAudioBytes,
-      required this.outboundVideoBytes,
-      required this.inboundAudioBytes,
-      required this.inboundVideoBytes,
-      required this.outboundAudioPackets,
-      required this.outboundVideoPackets,
-      required this.inboundAudioPackets,
-      required this.inboundVideoPackets,
-      required this.selectedCandidateType,
-      required this.rttMs,
-      required this.inboundAudioJitterMs,
-      required this.inboundAudioLost,
-      required this.inboundVideoLost,
-      required this.videoFramesDecoded,
-      required this.videoFramesDropped,
-      required this.videoWidth,
-      required this.videoHeight});
+  StatsSummary({
+    required this.outboundAudioBytes,
+    required this.outboundVideoBytes,
+    required this.inboundAudioBytes,
+    required this.inboundVideoBytes,
+    required this.outboundAudioPackets,
+    required this.outboundVideoPackets,
+    required this.inboundAudioPackets,
+    required this.inboundVideoPackets,
+    required this.selectedCandidateType,
+    required this.rttMs,
+    required this.inboundAudioJitterMs,
+    required this.inboundAudioLost,
+    required this.inboundVideoLost,
+    required this.videoFramesDecoded,
+    required this.videoFramesDropped,
+    required this.videoWidth,
+    required this.videoHeight,
+  });
 
   final int outboundAudioBytes;
   final int outboundVideoBytes;
@@ -175,6 +177,21 @@ class StatsSummary {
     return d == null ? -1 : (d * 1000).round();
   }
 
+  /// A succeeded or nominated pair alone does not establish selection.
+  static Set<String> selectedPairs(List<StatsReport> reports) {
+    final ids = reports
+        .where((r) => r.type == 'transport' || r.type == 'peer-connection')
+        .map((r) => r.values['selectedCandidatePairId'])
+        .whereType<String>()
+        .where((id) => id.isNotEmpty)
+        .toSet();
+    if (ids.isNotEmpty) return ids;
+    return {
+      for (final r in reports)
+        if (r.type == 'candidate-pair' && r.values['selected'] == true) r.id,
+    };
+  }
+
   static StatsSummary summarize(List<StatsReport> reports) {
     var outAudioB = 0;
     var outVideoB = 0;
@@ -194,8 +211,8 @@ class StatsSummary {
     final byId = <String, StatsReport>{};
     for (final r in reports) {
       byId[r.id] = r;
-      final media = r.values['kind']?.toString() ??
-          r.values['mediaType']?.toString();
+      final media =
+          r.values['kind']?.toString() ?? r.values['mediaType']?.toString();
       if (r.type == 'outbound-rtp') {
         if (media == 'audio') {
           outAudioB += _num(r.values, 'bytesSent');
@@ -225,15 +242,14 @@ class StatsSummary {
     }
     var selected = 'unknown';
     var rtt = -1;
+    final ids = selectedPairs(reports);
     for (final r in reports) {
-      if (r.type == 'candidate-pair' &&
-          (r.values['selected'] == true ||
-              r.values['nominated'] == true ||
-              r.values['state'] == 'succeeded')) {
+      if (r.type == 'candidate-pair' && ids.length == 1 && ids.contains(r.id)) {
         final localId = r.values['localCandidateId']?.toString();
         final local = localId == null ? null : byId[localId];
         final type = local?.values['candidateType']?.toString();
-        if (type != null && type.isNotEmpty) {
+        if (type != null &&
+            const {'host', 'srflx', 'prflx', 'relay'}.contains(type)) {
           selected = type;
           rtt = _ms(r.values, 'currentRoundTripTime');
           break;
@@ -241,23 +257,24 @@ class StatsSummary {
       }
     }
     return StatsSummary(
-        outboundAudioBytes: outAudioB,
-        outboundVideoBytes: outVideoB,
-        inboundAudioBytes: inAudioB,
-        inboundVideoBytes: inVideoB,
-        outboundAudioPackets: outAudioP,
-        outboundVideoPackets: outVideoP,
-        inboundAudioPackets: inAudioP,
-        inboundVideoPackets: inVideoP,
-        selectedCandidateType: selected,
-        rttMs: rtt,
-        inboundAudioJitterMs: audioJitter,
-        inboundAudioLost: audioLost,
-        inboundVideoLost: videoLost,
-        videoFramesDecoded: framesDec,
-        videoFramesDropped: framesDrop,
-        videoWidth: width,
-        videoHeight: height);
+      outboundAudioBytes: outAudioB,
+      outboundVideoBytes: outVideoB,
+      inboundAudioBytes: inAudioB,
+      inboundVideoBytes: inVideoB,
+      outboundAudioPackets: outAudioP,
+      outboundVideoPackets: outVideoP,
+      inboundAudioPackets: inAudioP,
+      inboundVideoPackets: inVideoP,
+      selectedCandidateType: selected,
+      rttMs: rtt,
+      inboundAudioJitterMs: audioJitter,
+      inboundAudioLost: audioLost,
+      inboundVideoLost: videoLost,
+      videoFramesDecoded: framesDec,
+      videoFramesDropped: framesDrop,
+      videoWidth: width,
+      videoHeight: height,
+    );
   }
 }
 
@@ -276,8 +293,7 @@ String buildDebugSummary({
   required bool remoteVideo,
   required StatsSummary stats,
 }) {
-  final short =
-      callId.length > 8 ? callId.substring(0, 8) : callId;
+  final short = callId.length > 8 ? callId.substring(0, 8) : callId;
   return 'Platform: $platform Role: $role call=$short\n'
       'Local: audio tracks=$localAudioTracks video tracks=$localVideoTracks\n'
       'Peer: signaling=$signalingState iceGathering=$iceGatheringState '
@@ -297,21 +313,23 @@ String buildDebugSummary({
       '${stats.videoWidth}x${stats.videoHeight}';
 }
 
-/// Short ICE candidate digest: protocol + type + host/family.
-/// Host addresses are LAN by construction; public IPs are reduced to
-/// the family. No credentials, no ports.
+/// Never echo a remote address, hostname or unrecognised token.
 String iceDigest(String? candidate) {
   final c = candidate ?? '';
-  final typ =
-      RegExp(r'typ\s+(\S+)').firstMatch(c)?.group(1) ?? '?';
-  final proto =
-      RegExp(r'^\S+\s+\d+\s+(\S+)').firstMatch(c)?.group(1) ?? '?';
-  if (typ == '?' && proto == '?') return '?/?/?';
-  if (typ == 'host') {
-    final parts = c.split(RegExp(r'\s+'));
-    final host = parts.length >= 5 ? parts[4] : '?';
-    return '$proto/$typ/$host';
-  }
-  final v6 = RegExp(r'([0-9a-fA-F]{0,4}:){2,}').hasMatch(c);
-  return '$proto/$typ/${v6 ? 'v6' : 'v4'}';
+  final typ = RegExp(r'\btyp\s+(host|srflx|prflx|relay)\b')
+      .firstMatch(c)
+      ?.group(1);
+  final proto = RegExp(
+    r'^\S+\s+\d+\s+(udp|tcp)\s+',
+    caseSensitive: false,
+  ).firstMatch(c)?.group(1)?.toLowerCase();
+  if (typ == null || proto == null) return '?/?/?';
+  final parts = c.split(RegExp(r'\s+'));
+  final address = parts.length >= 5 ? InternetAddress.tryParse(parts[4]) : null;
+  final family = address == null
+      ? 'name'
+      : address.type == InternetAddressType.IPv6
+      ? 'v6'
+      : 'v4';
+  return '$proto/$typ/$family';
 }

@@ -11,27 +11,63 @@ import 'dart:io';
 /// before); it exists to stop our own instances from stealing frames from
 /// each other.
 abstract final class CameraLock {
-  static RandomAccessFile? _raf;
+  static final _lock = CameraReservation(
+    File(
+      '${Directory.systemTemp.path}${Platform.pathSeparator}'
+      'grchat_camera.lock',
+    ),
+  );
 
-  static File get _file =>
-      File('${Directory.systemTemp.path}${Platform.pathSeparator}'
-          'grchat_camera.lock');
+  static CameraReservation get shared => _lock;
 
-  /// Tries to take exclusive ownership. False = another grchat instance
-  /// currently owns the camera path, use audio-only.
-  static bool acquire() {
-    if (_raf != null) return true; // already ours
+  static bool acquire({Object? owner}) => _lock.acquire(owner: owner);
+  static Future<bool> acquireForNote(Object owner, bool Function() cancelled) =>
+      _lock.acquireForNote(owner, cancelled);
+  static void release({Object? owner}) => _lock.release(owner: owner);
+}
+
+/// A call can reacquire its own lock across switch-off and switch-on.
+/// A video note has a unique token. Late cleanup in either path must not
+/// free the other path's lock, even though they share a process and file.
+final class CameraReservation {
+  CameraReservation(this._file);
+
+  final File _file;
+  RandomAccessFile? _raf;
+  Object? _owner;
+
+  // On Windows a terminated process can signal exit before the OS releases
+  // its file locks. Give cleanup one bounded turn without touching hardware.
+  Future<bool> acquireForNote(Object owner, bool Function() cancelled) async {
+    if (cancelled()) return false;
+    if (acquire(owner: owner)) return true;
+    if (_raf != null) return false;
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+    return !cancelled() && acquire(owner: owner);
+  }
+
+  /// Tries to take exclusive ownership. A conflict leaves the file alone.
+  /// The calling workflow decides how to present an unavailable camera.
+  bool acquire({Object? owner}) {
+    if (_raf != null) return identical(_owner, owner);
+    RandomAccessFile? opened;
     try {
-      final raf = _file.openSync(mode: FileMode.write);
-      raf.lockSync(FileLock.exclusive);
-      _raf = raf;
+      opened = _file.openSync(mode: FileMode.append);
+      opened.lockSync(FileLock.exclusive);
+      _raf = opened;
+      _owner = owner;
       return true;
     } catch (_) {
+      try {
+        opened?.closeSync();
+      } catch (_) {}
       return false;
     }
   }
 
-  static void release() {
+  void release({Object? owner}) {
+    if (!identical(_owner, owner)) return;
+    _owner = null;
     final raf = _raf;
     _raf = null;
     if (raf == null) return;
@@ -41,8 +77,6 @@ abstract final class CameraLock {
     try {
       raf.closeSync();
     } catch (_) {}
-    try {
-      _file.deleteSync();
-    } catch (_) {}
+    // Keep the lock path stable while another process may be opening it.
   }
 }

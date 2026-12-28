@@ -1,0 +1,35 @@
+{
+  "revision": 1,
+  "schema_version": "0.2",
+  "status": "proposed",
+  "scenario": "workspace",
+  "id": "contract.r32.toast",
+  "component": "r32.toast",
+  "requirements": [
+    {
+      "statement": "Уведомление остаётся внутри активного чата.",
+      "check": {
+        "container": "chat.canvas",
+        "tolerance": 0,
+        "type": "contains"
+      },
+      "id": "check.gr-toast",
+      "severity": "mandatory",
+      "target": "gr-toast"
+    },
+    {
+      "statement": "Кнопка вложения расположена ниже уведомления с зазором.",
+      "check": {
+        "min": 8,
+        "reference": "gr-toast",
+        "type": "gap",
+        "direction": "below",
+        "max": 36
+      },
+      "id": "check.action.attach",
+      "severity": "mandatory",
+      "target": "action.attach"
+    }
+  ],
+  "project": "grchat"
+}

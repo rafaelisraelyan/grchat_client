@@ -1,0 +1,67 @@
+// Flutter adaptation example, not a compiled dependency.
+// Pass the active state of the existing focusable button. Keep tap, keyboard,
+// semantics, border, background and text on that button. Stack order comes
+// from launcher/layers.json. Do not mount both full.svg and split layers.
+import 'package:flutter/widgets.dart';
+
+class AtlasCardArt extends StatelessWidget {
+  const AtlasCardArt({
+    super.key,
+    required this.active,
+    required this.background,
+    required this.layers,
+    required this.details,
+  });
+
+  final bool active;
+  final Widget background;
+  final List<Widget> layers;
+  // Zero-based indices of entries ending with "-detail.svg" in objectLayers.
+  final Set<int> details;
+
+  @override
+  Widget build(BuildContext context) {
+    final reduce = MediaQuery.disableAnimationsOf(context);
+    final target = active && !reduce ? 1.0 : 0.0;
+    final duration = Duration(milliseconds: reduce ? 0 : 320);
+    return ExcludeSemantics(
+      child: IgnorePointer(
+        child: ClipRect(
+          child: Stack(fit: StackFit.expand, children: [
+            background,
+            TweenAnimationBuilder<double>(
+              tween: Tween<double>(begin: 0.0, end: target),
+              duration: duration,
+              curve: const Cubic(.2, .8, .2, 1),
+              builder: (_, t, child) => Transform.translate(
+                offset: Offset(0, -2 * t),
+                child: Transform.scale(scale: 1 + .05 * t, child: child),
+              ),
+              child: Stack(fit: StackFit.expand, children: [
+                for (var i = 0; i < layers.length; i++)
+                  if (!details.contains(i))
+                    layers[i]
+                  else
+                    TweenAnimationBuilder<double>(
+                      duration: duration,
+                      tween: Tween<double>(begin: 0.0, end: target),
+                      curve: const Cubic(.25, .1, .25, 1),
+                      builder: (_, t, child) => Transform.translate(
+                        offset: Offset(3 * t, -3 * t),
+                        child: child,
+                      ),
+                      child: layers[i],
+                    ),
+              ]),
+            ),
+          ]),
+        ),
+      ),
+    );
+  }
+}
+
+// Use inside a bounded picture rectangle. All layer widgets must use
+// identical viewBox size, fit and alignment. Keep one stable key per card.
+// active = hovered || keyboardFocusVisible. Use the existing app policy if
+// it also offers its own animation setting. Test in the project's Flutter SDK.

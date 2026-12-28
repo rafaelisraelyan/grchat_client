@@ -111,7 +111,8 @@ void WindowClassRegistrar::UnregisterWindowClass() {
   class_registered_ = false;
 }
 
-Win32Window::Win32Window() {
+Win32Window::Win32Window()
+    : geometry_(FlutterDesktopGetDpiForMonitor, grchat::UserPlacementStore()) {
   ++g_active_window_count;
 }
 
@@ -150,7 +151,11 @@ bool Win32Window::Create(const std::wstring& title,
 }
 
 bool Win32Window::Show() {
-  return ShowWindow(window_handle_, SW_SHOWNORMAL);
+  return ShowWindow(window_handle_, geometry_.FirstShowCommand());
+}
+
+bool Win32Window::EnablePlacement() {
+  return geometry_.EnablePlacement(window_handle_);
 }
 
 // static
@@ -167,7 +172,17 @@ LRESULT CALLBACK Win32Window::WndProc(HWND const window,
     EnableFullDpiSupportIfAvailable(window);
     that->window_handle_ = window;
   } else if (Win32Window* that = GetThisFromHandle(window)) {
-    return that->MessageHandler(window, message, wparam, lparam);
+    // window_manager can consume close, exit-size-move and min/max messages.
+    // Save before closing and apply tracking limits after plugin defaults.
+    if (const auto result = that->title_bar_.Handle(message, wparam, lparam)) {
+      return *result;
+    }
+    that->geometry_.Observe(window, message, wparam);
+    const auto result = that->MessageHandler(window, message, wparam, lparam);
+    if (message == WM_GETMINMAXINFO && lparam) {
+      that->geometry_.Constrain(window, *reinterpret_cast<MINMAXINFO*>(lparam));
+    }
+    return result;
   }
 
   return DefWindowProc(window, message, wparam, lparam);
@@ -188,13 +203,8 @@ Win32Window::MessageHandler(HWND hwnd,
       return 0;
 
     case WM_DPICHANGED: {
-      auto newRectSize = reinterpret_cast<RECT*>(lparam);
-      LONG newWidth = newRectSize->right - newRectSize->left;
-      LONG newHeight = newRectSize->bottom - newRectSize->top;
-
-      SetWindowPos(hwnd, nullptr, newRectSize->left, newRectSize->top, newWidth,
-                   newHeight, SWP_NOZORDER | SWP_NOACTIVATE);
-
+      geometry_.DpiChanged(hwnd, LOWORD(wparam),
+                           *reinterpret_cast<const RECT*>(lparam));
       return 0;
     }
     case WM_SIZE: {
@@ -203,6 +213,7 @@ Win32Window::MessageHandler(HWND hwnd,
         // Size and position the child window.
         MoveWindow(child_content_, rect.left, rect.top, rect.right - rect.left,
                    rect.bottom - rect.top, TRUE);
+        title_bar_.ChildResized();
       }
       return 0;
     }
@@ -222,6 +233,7 @@ Win32Window::MessageHandler(HWND hwnd,
 }
 
 void Win32Window::Destroy() {
+  title_bar_.Detach();
   OnDestroy();
 
   if (window_handle_) {
@@ -241,6 +253,7 @@ Win32Window* Win32Window::GetThisFromHandle(HWND const window) noexcept {
 void Win32Window::SetChildContent(HWND content) {
   child_content_ = content;
   SetParent(content, window_handle_);
+  title_bar_.Attach(window_handle_, content);
   RECT frame = GetClientArea();
 
   MoveWindow(content, frame.left, frame.top, frame.right - frame.left,

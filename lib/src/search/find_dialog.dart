@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../widgets/action_hints.dart';
 import '../widgets/avatar.dart';
 import '../widgets/toast.dart';
 import 'search_address.dart';
@@ -22,6 +23,8 @@ class FindDialog extends StatefulWidget {
   const FindDialog({
     super.key,
     this.initialType = SearchTargetType.channel,
+    this.initialQuery = '',
+    this.communityOnly = false,
     required this.search,
     required this.onOpenServer,
     required this.onOpenChannel,
@@ -31,6 +34,8 @@ class FindDialog extends StatefulWidget {
   });
 
   final SearchTargetType initialType;
+  final String initialQuery;
+  final bool communityOnly;
   final FindSearchApi search;
   final Future<void> Function(ServerHit hit) onOpenServer;
   final Future<void> Function(ChannelHit hit) onOpenChannel;
@@ -44,8 +49,10 @@ class FindDialog extends StatefulWidget {
 
 /// Public for widget tests.
 class FindDialogState extends State<FindDialog> {
-  late SearchTargetType _type = widget.initialType;
-  final _query = TextEditingController();
+  late SearchTargetType _type = widget.communityOnly
+      ? SearchTargetType.server
+      : widget.initialType;
+  late final _query = TextEditingController(text: widget.initialQuery);
   bool _loading = false;
   String? _error;
   ServerHit? _server;
@@ -60,11 +67,11 @@ class FindDialogState extends State<FindDialog> {
   }
 
   String get _placeholder => switch (_type) {
-        SearchTargetType.channel => 'Код канала',
-        SearchTargetType.server => 'Код сервера',
-        SearchTargetType.bot => 'Код бота',
-        SearchTargetType.user => 'Никнейм',
-      };
+    SearchTargetType.channel => 'Код канала',
+    SearchTargetType.server => 'Код сервера',
+    SearchTargetType.bot => 'Код бота',
+    SearchTargetType.user => 'Никнейм',
+  };
 
   void _setType(SearchTargetType t) {
     if (_type == t) return;
@@ -83,6 +90,7 @@ class FindDialogState extends State<FindDialog> {
     if (v.contains('/')) {
       final p = parseSearchAddress(v);
       if (p != null) {
+        if (widget.communityOnly && p.type != SearchTargetType.server) return;
         _pasting = true;
         setState(() {
           _type = p.type;
@@ -92,8 +100,7 @@ class FindDialogState extends State<FindDialog> {
           _userNick = null;
         });
         _query.text = p.query;
-        _query.selection =
-            TextSelection.collapsed(offset: p.query.length);
+        _query.selection = TextSelection.collapsed(offset: p.query.length);
         _pasting = false;
       }
     }
@@ -147,135 +154,182 @@ class FindDialogState extends State<FindDialog> {
     final server = _server;
     final channel = _channel;
     final userNick = _userNick;
+    final colors = Theme.of(context).colorScheme;
     return AlertDialog(
-      title: const Text('Найти в GRChat'),
+      scrollable: true,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 20),
+      title: Text(
+        widget.communityOnly ? 'Каталог сообществ' : 'Найти в GRChat',
+      ),
       content: SizedBox(
-        width: 380,
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          SegmentedButton<SearchTargetType>(
-            segments: const [
-              ButtonSegment(
-                  value: SearchTargetType.channel, label: Text('Канал')),
-              ButtonSegment(
-                  value: SearchTargetType.server, label: Text('Сервер')),
-              ButtonSegment(
-                  value: SearchTargetType.bot,
-                  label: Text('Бот'),
-                  enabled: false),
-              ButtonSegment(
-                  value: SearchTargetType.user,
-                  label: Text('Пользователь')),
+        width: 484,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (!widget.communityOnly) ...[
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  children: [
+                    for (final (type, label) in const [
+                      (SearchTargetType.channel, 'Канал'),
+                      (SearchTargetType.server, 'Сервер'),
+                      (SearchTargetType.bot, 'Бот'),
+                      (SearchTargetType.user, 'Пользователь'),
+                    ])
+                      ChoiceChip(
+                        label: Text(label),
+                        selected: _type == type,
+                        selectedColor: colors.secondaryContainer,
+                        showCheckmark: false,
+                        onSelected: type == SearchTargetType.bot
+                            ? null
+                            : (_) => _setType(type),
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
             ],
-            selected: {_type},
-            onSelectionChanged: (s) => _setType(s.first),
-          ),
-          const SizedBox(height: 12),
-          if (_type == SearchTargetType.bot)
-            const Text('Боты появятся позже.',
-                style: TextStyle(color: Colors.grey))
-          else
-            Row(children: [
-              Container(
-                padding: const EdgeInsets.symmetric(
-                    horizontal: 10, vertical: 15),
-                decoration: BoxDecoration(
-                  color: Theme.of(context)
-                      .dividerColor
-                      .withValues(alpha: 0.25),
-                  borderRadius: const BorderRadius.horizontal(
-                      left: Radius.circular(4)),
+            if (_type == SearchTargetType.bot)
+              const Text(
+                'Боты появятся позже.',
+                style: TextStyle(color: Colors.grey),
+              )
+            else
+              TextField(
+                controller: _query,
+                autofocus: true,
+                decoration: InputDecoration(
+                  prefixIcon: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    child: Center(
+                      widthFactor: 1,
+                      child: Text(
+                        prefixOf(_type),
+                        style: TextStyle(color: colors.primary),
+                      ),
+                    ),
+                  ),
+                  hintText: _placeholder,
                 ),
-                child: Text(prefixOf(_type),
-                    style: const TextStyle(fontWeight: FontWeight.w700)),
+                onChanged: _onChanged,
+                onSubmitted: (_) => _search(),
+                textInputAction: TextInputAction.search,
               ),
-              Expanded(
-                child: TextField(
-                  controller: _query,
-                  decoration: InputDecoration(
-                      hintText: _placeholder,
-                      border: const OutlineInputBorder(
-                          borderRadius: BorderRadius.horizontal(
-                              right: Radius.circular(4)))),
-                  onChanged: _onChanged,
-                  onSubmitted: (_) => _search(),
-                  textInputAction: TextInputAction.search,
+            if (_loading) ...[
+              const SizedBox(height: 12),
+              const CircularProgressIndicator(),
+            ],
+            if (_error != null) ...[
+              const SizedBox(height: 8),
+              Semantics(
+                liveRegion: true,
+                child: Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(12),
+                    color: colors.error.withValues(alpha: .1),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(Icons.error_outline, color: colors.error),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          _error!,
+                          style: TextStyle(color: colors.onSurface),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
-            ]),
-          if (_loading) ...[
-            const SizedBox(height: 12),
-            const CircularProgressIndicator(),
+            ],
+            if (server != null) ...[
+              const SizedBox(height: 8),
+              _ResultCard(
+                avatarName: server.name,
+                title: server.name,
+                subtitle:
+                    '${server.isPrivate ? 'Приватный сервер' : 'Сервер'}'
+                    '${server.membersCount > 0 ? ' · ${server.membersCount} уч.' : ''}',
+                actionLabel: resultActionLabel(
+                  SearchTargetType.server,
+                  joined: server.isMember,
+                  isPrivate: server.isPrivate,
+                ),
+                actionEnabled: server.isMember || !server.isPrivate,
+                onAction: () => _act(
+                  () => server.isMember
+                      ? widget.onOpenServer(server)
+                      : widget.onJoinServer(server),
+                ),
+                onCopy: () {
+                  Clipboard.setData(ClipboardData(text: server.address));
+                  Toast.success(context, 'Адрес скопирован');
+                },
+              ),
+            ],
+            if (channel != null) ...[
+              const SizedBox(height: 8),
+              _ResultCard(
+                avatarName: channel.name,
+                title: channel.name,
+                subtitle:
+                    '${channel.type == 'voice' ? 'Голосовой канал' : 'Канал'}'
+                    '${channel.isPrivate ? ' · приватный' : ''}'
+                    '${channel.subscribersCount > 0 ? ' · ${channel.subscribersCount} подп.' : ''}',
+                actionLabel: resultActionLabel(
+                  SearchTargetType.channel,
+                  joined: channel.hasAccess,
+                  isPrivate: channel.isPrivate,
+                ),
+                actionEnabled: channel.hasAccess || !channel.isPrivate,
+                onAction: () => _act(
+                  () => channel.hasAccess
+                      ? widget.onOpenChannel(channel)
+                      : widget.onSubscribeChannel(channel),
+                ),
+                onCopy: () {
+                  Clipboard.setData(ClipboardData(text: channel.address));
+                  Toast.success(context, 'Адрес скопирован');
+                },
+              ),
+            ],
+            if (userNick != null) ...[
+              const SizedBox(height: 8),
+              _ResultCard(
+                avatarName: userNick,
+                title: userNick,
+                subtitle: '@$userNick',
+                actionLabel: resultActionLabel(
+                  SearchTargetType.user,
+                  joined: false,
+                  isPrivate: false,
+                ),
+                actionEnabled: true,
+                onAction: () => _act(() => widget.onWriteUser(userNick)),
+                onCopy: () {
+                  Clipboard.setData(
+                    ClipboardData(
+                      text: addressOf(SearchTargetType.user, userNick),
+                    ),
+                  );
+                  Toast.success(context, 'Адрес скопирован');
+                },
+              ),
+            ],
           ],
-          if (_error != null) ...[
-            const SizedBox(height: 8),
-            Text(_error!, style: const TextStyle(color: Colors.red)),
-          ],
-          if (server != null) ...[
-            const SizedBox(height: 8),
-            _ResultCard(
-              avatarName: server.name,
-              title: server.name,
-              subtitle:
-                  '${server.isPrivate ? 'Приватный сервер' : 'Сервер'}'
-                  '${server.membersCount > 0 ? ' · ${server.membersCount} уч.' : ''}',
-              actionLabel: resultActionLabel(SearchTargetType.server,
-                  joined: server.isMember, isPrivate: server.isPrivate),
-              actionEnabled:
-                  server.isMember || !server.isPrivate,
-              onAction: () => _act(() => server.isMember
-                  ? widget.onOpenServer(server)
-                  : widget.onJoinServer(server)),
-              onCopy: () {
-                Clipboard.setData(ClipboardData(text: server.address));
-                Toast.show(context, 'Адрес скопирован');
-              },
-            ),
-          ],
-          if (channel != null) ...[
-            const SizedBox(height: 8),
-            _ResultCard(
-              avatarName: channel.name,
-              title: channel.name,
-              subtitle:
-                  '${channel.type == 'voice' ? 'Голосовой канал' : 'Канал'}'
-                  '${channel.isPrivate ? ' · приватный' : ''}'
-                  '${channel.subscribersCount > 0 ? ' · ${channel.subscribersCount} подп.' : ''}',
-              actionLabel: resultActionLabel(SearchTargetType.channel,
-                  joined: channel.hasAccess, isPrivate: channel.isPrivate),
-              actionEnabled:
-                  channel.hasAccess || !channel.isPrivate,
-              onAction: () => _act(() => channel.hasAccess
-                  ? widget.onOpenChannel(channel)
-                  : widget.onSubscribeChannel(channel)),
-              onCopy: () {
-                Clipboard.setData(ClipboardData(text: channel.address));
-                Toast.show(context, 'Адрес скопирован');
-              },
-            ),
-          ],
-          if (userNick != null) ...[
-            const SizedBox(height: 8),
-            _ResultCard(
-              avatarName: userNick,
-              title: userNick,
-              subtitle: '@$userNick',
-              actionLabel: resultActionLabel(SearchTargetType.user,
-                  joined: false, isPrivate: false),
-              actionEnabled: true,
-              onAction: () => _act(() => widget.onWriteUser(userNick)),
-              onCopy: () {
-                Clipboard.setData(ClipboardData(
-                    text: addressOf(SearchTargetType.user, userNick)));
-                Toast.show(context, 'Адрес скопирован');
-              },
-            ),
-          ],
-        ]),
+        ),
       ),
       actions: [
         TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Закрыть')),
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Закрыть'),
+        ),
         if (_type != SearchTargetType.bot)
           FilledButton(onPressed: _search, child: const Text('Найти')),
       ],
@@ -308,36 +362,49 @@ class _ResultCard extends StatelessWidget {
       padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
         border: Border.all(
-            color: Theme.of(context).dividerColor.withValues(alpha: 0.5)),
-        borderRadius: BorderRadius.circular(8),
+          color: Theme.of(context).dividerColor.withValues(alpha: 0.5),
+        ),
+        color: Theme.of(context).colorScheme.surfaceContainerHigh,
+        borderRadius: BorderRadius.circular(14),
       ),
-      child: Row(children: [
-        Avatar(avatarName, radius: 18),
-        const SizedBox(width: 10),
-        Expanded(
-          child: Column(
+      child: Row(
+        children: [
+          Avatar(avatarName, radius: 18),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text(title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontWeight: FontWeight.w700)),
-                Text(subtitle,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                        fontSize: 12, color: Colors.grey)),
-              ]),
-        ),
-        IconButton(
+                Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontWeight: FontWeight.w700),
+                ),
+                Text(
+                  subtitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          IconButton(
             tooltip: 'Копировать адрес',
             icon: const Icon(Icons.copy, size: 18),
-            onPressed: onCopy),
-        FilledButton.tonal(
+            onPressed: onCopy,
+          ).labelOnly,
+          FilledButton.tonal(
             onPressed: actionEnabled ? onAction : null,
-            child: Text(actionLabel)),
-      ]),
+            child: Text(actionLabel),
+          ),
+        ],
+      ),
     );
   }
 }

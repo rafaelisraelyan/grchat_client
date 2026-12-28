@@ -1,0 +1,44 @@
+{
+  "schema_version": "0.2",
+  "status": "proposed",
+  "id": "grchat.r324-mobile",
+  "revision": 1,
+  "project": "grchat",
+  "component": "grchat.navigation",
+  "scenario": "workspace",
+  "requirements": [
+    {
+      "id": "r324-mobile-0",
+      "target": "navigation.settings.toolbar",
+      "severity": "mandatory",
+      "statement": "Доступны настройки из чата",
+      "check": {
+        "type": "min_hit_target",
+        "min_width": 44,
+        "min_height": 44
+      }
+    },
+    {
+      "id": "r324-mobile-1",
+      "target": "action.attach",
+      "severity": "mandatory",
+      "statement": "Вложения доступны в чате",
+      "check": {
+        "type": "min_hit_target",
+        "min_width": 44,
+        "min_height": 44
+      }
+    },
+    {
+      "id": "r324-mobile-2",
+      "target": "chat.canvas",
+      "severity": "mandatory",
+      "statement": "Используется ширина окна",
+      "check": {
+        "type": "width_fraction",
+        "min": 0.93,
+        "max": 1
+      }
+    }
+  ]
+}

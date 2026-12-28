@@ -1,0 +1,66 @@
+.broadcast #bottom:has(#publisher){max-width:900px;padding-inline:clamp(10px,2.4vw,36px)}
+#publisher{width:100%;min-width:0;background:var(--box);border:1px solid color-mix(in srgb,var(--muted) 18%,transparent);border-radius:19px;container-type:inline-size;transition:border-color .16s}
+#publisher:focus-within{border-color:color-mix(in srgb,var(--acc) 52%,transparent)}
+.pubLine{display:flex;align-items:flex-end;gap:3px;padding:8px 10px;min-height:60px}
+.pubLine>button{height:42px;width:39px;position:relative}
+.pubLine>button:hover,.pubBell[aria-pressed=true]{color:var(--acc);background:var(--raised)}
+.pubFrom{border-radius:50%}
+.pubFrom .av{border-radius:50%;transition:transform .18s}
+.pubFrom:hover .av{transform:scale(1.08)}
+#pubText{padding:9px 5px;flex:1;min-width:0;line-height:24px;min-height:42px;max-height:min(160px,24dvh);resize:none;overflow:auto;outline:none}
+#pubText::placeholder{color:var(--muted)}
+.pubQueue.hasQueue:after{content:'';position:absolute;top:7px;right:6px;border-radius:50%;width:7px;height:7px;background:var(--acc);box-shadow:0 0 0 2px var(--box)}
+.pubLine>.pubSend{width:42px;border-radius:50%;background:var(--acc);color:var(--base);margin-left:3px}
+.pubLine>.pubSend:hover{background:var(--acc);color:var(--base);filter:brightness(1.08)}
+.pubSend svg{animation:swapPostIcon .16s ease-out}
+@keyframes swapPostIcon{from{transform:scale(.75);opacity:.2}}
+#pubSummary{display:flex;gap:6px;align-items:center;overflow-x:auto;scrollbar-width:thin;padding:9px 11px 0}
+.pubChip{display:flex;align-items:center;gap:6px;height:34px;background:var(--left);border-radius:10px;padding:0 10px;color:var(--soft);font-size:.875rem;flex:none;max-width:min(230px,85%)}
+.pubChip svg{flex:none}
+.pubChip .mini{margin-right:-8px}
+button.pubChip:hover{color:var(--acc)}
+#publisher.ready .pubCircle,#publisher:not(.ready) .pubOptions{display:none}
+#bottom.inStudio #publisher{visibility:hidden}
+@container(max-width:570px){
+ .pubLine{gap:0;min-height:52px;padding:5px}
+ .pubLine>button{width:36px}
+ .pubLine .pubSend{width:40px;height:40px;margin-bottom:1px}
+ .pubQueue,#publisher .pubCircle{display:none}
+ #publisher:not(.ready) .pubOptions{display:inline-flex}
+ #pubText{padding-inline:4px}
+}
+@container(max-width:405px){.pubLine .pubBell{display:none}}
+@container(max-width:335px){.pubLine .pubFrom{display:none}}
+@media(prefers-reduced-motion:reduce){.pubSend svg{animation:none}.pubFrom .av{transition:none}}
+
+/* The same two placement options appear in the composer, editor and preview. */
+#pubPosition{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:9px 11px 0}
+.captionSwitch{display:flex;align-items:stretch;gap:3px;padding:3px;border-radius:13px;background:var(--base);min-width:0}
+.captionSwitch button,.pubPreview{
+ display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:36px;
+ font-size:.875rem;line-height:1.2;border-radius:10px;padding:5px 11px;color:var(--soft);
+ transition:background .16s ease,color .16s ease
+}
+.captionSwitch button{flex:1 0 auto}
+.captionSwitch svg,.pubPreview svg{flex:none}
+.captionSwitch [data-v=bottom] svg{transform:scaleY(-1)}
+.captionSwitch button:hover,.pubPreview:hover{background:var(--raised);color:var(--txt)}
+.captionSwitch button[aria-pressed=true]{color:var(--acc);background:var(--sel)}
+.pubPreview{color:var(--acc);flex:none}
+.postPreview .captionSwitch{margin-bottom:14px}
+.postPreview .post{margin-bottom:12px}
+#dialog .captionSwitch{background:var(--box)}
+#dialog .captionSwitch button[aria-pressed=true]{box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--acc) 36%,transparent)}
+@container(max-width:455px){
+ #pubPosition{padding:7px 7px 0}
+ #pubPosition .captionSwitch{flex:auto}
+ .pubPreview{width:40px;height:40px}
+ .pubPreview span{display:none}
+ .captionSwitch button{flex:1 1 0;padding-inline:4px;gap:5px}
+}
+@container(max-width:340px){.captionSwitch svg{display:none}}
+@media(max-width:440px){
+ #dialog .captionSwitch button{flex:1 1 0;gap:4px;padding-inline:3px;min-height:40px}
+}
+@media(max-width:365px){#dialog .captionSwitch svg{display:none}}
+@media(prefers-reduced-motion:reduce){.captionSwitch button,.pubPreview{transition:none}}

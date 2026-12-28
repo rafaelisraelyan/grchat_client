@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:livekit_client/livekit_client.dart';
+import 'package:livekit_client/livekit_client.dart' hide Session;
 import 'package:riverpod/riverpod.dart';
 
 import '../app/providers.dart';
@@ -10,6 +10,7 @@ import 'call_api.dart';
 import 'call_diagnostics.dart';
 import 'call_state.dart' show callNoticeProvider, callStateProvider;
 import 'call_tones.dart';
+import 'ordinary_room_media.dart';
 import 'room_options.dart';
 import 'media_session.dart';
 import 'sfu_marker.dart';
@@ -108,44 +109,40 @@ final groupCallApiProvider = Provider<CallApi>((ref) {
   return CallApi(ref.watch(connectionProvider), s);
 });
 
+// Ordinary group calls retain their own factory and signalling owner.
+final groupRoomFactoryProvider = Provider<Room Function()>((ref) => newRoom);
+
 class GroupCallState extends Notifier<GroupCall?> {
   Room? _room;
+  Session? _owner;
+  OrdinaryRoomMedia? _media;
   EventsListener<RoomEvent>? _roomEvents;
   StreamSubscription<Map<String, dynamic>>? _pushSub;
+  int _revision = 0;
+  bool _connecting = false;
+  Future<void>? _closing;
+  // A recipient can end the call after server fan-out but before the
+  // caller's offer reply. Track only the IDs seen during that request.
+  Set<String>? _endedDuringOffer;
 
-  /// LIVE camera device change in the SFU room (§switch-camera): the SDK
-  /// restarts the published track on the named device - no renegotiation,
-  /// no republish; false means there is no live room (then the settings
-  /// row silently waits for the next join).
+  bool _owns(Room room) =>
+      ref.mounted &&
+      identical(_room, room) &&
+      identical(_owner, ref.read(sessionProvider));
+
+  bool _current(int revision, Session owner) =>
+      ref.mounted &&
+      revision == _revision &&
+      identical(owner, ref.read(sessionProvider));
+
   Future<bool> switchVideoDevice(String deviceId) async {
-    final room = _room;
-    if (room == null) return false;
-    try {
-      await room.setVideoInputDevice(
-        MediaDevice(deviceId, deviceId, 'videoinput', null),
-      );
-      dlog('group video device switched: $deviceId');
-      return true;
-    } catch (e) {
-      dlog('group video device switch failed: $e');
-      return false;
-    }
+    if (state?.phase != GroupPhase.active) return false;
+    return await _media?.switchVideoDevice(deviceId) ?? false;
   }
 
-  /// Same for the microphone input.
   Future<bool> switchMicDevice(String deviceId) async {
-    final room = _room;
-    if (room == null) return false;
-    try {
-      await room.setAudioInputDevice(
-        MediaDevice(deviceId, deviceId, 'audioinput', null),
-      );
-      dlog('group mic device switched: $deviceId');
-      return true;
-    } catch (e) {
-      dlog('group mic device switch failed: $e');
-      return false;
-    }
+    if (state?.phase != GroupPhase.active) return false;
+    return await _media?.switchMicDevice(deviceId) ?? false;
   }
 
   /// Level sampler for the stabilized pill preview (§38): 8 Hz, guarded
@@ -154,20 +151,40 @@ class GroupCallState extends Notifier<GroupCall?> {
   final SpeakerStabilizer _speakerFocus = SpeakerStabilizer();
 
   @override
-  GroupCall? build() => null;
+  GroupCall? build() {
+    final account = ref.container.listen(sessionProvider, (_, _) {
+      unawaited(_leaveRoom());
+      state = null;
+    });
+    ref.onDispose(account.close);
+    ref.onDispose(() {
+      unawaited(_leaveRoom());
+      unawaited(_pushSub?.cancel());
+    });
+    return null;
+  }
 
   void ensureListening() {
     _pushSub ??= ref.read(connectionProvider).pushes.listen(_onPush);
   }
 
-  VideoTrack? get localVideoTrack {
-    final pubs = _room?.localParticipant?.videoTrackPublications;
-    if (pubs == null) return null;
-    for (final p in pubs) {
-      final t = p.track;
-      if (t is VideoTrack && !p.muted) return t;
+  VideoTrack? get localVideoTrack => _media?.localVideoTrack;
+
+  // Group calls are explicitly started or accepted with audio. Joining a
+  // voice channel remains listen-only. A later grant never restarts either.
+  Future<void> _startMedia(Room room, bool video) async {
+    final media = _media;
+    if (media == null || !_owns(room)) return;
+    if (media.canPublishMicrophone && state?.muted != true) {
+      await media.toggleMute();
+      if (!_owns(room)) return;
+      if (media.muted && media.canPublishMicrophone && state?.muted != true) {
+        throw GrchatException('MIC_UNAVAILABLE');
+      }
     }
-    return null;
+    if (video && _owns(room) && state?.cameraOff != true) {
+      await media.toggleCamera();
+    }
   }
 
   /// Outgoing group call: join the SFU room first, then ring the members
@@ -177,25 +194,31 @@ class GroupCallState extends Notifier<GroupCall?> {
     required String title,
     required bool video,
   }) async {
-    if (state != null) return;
+    if (state != null || _connecting) return;
     if (ref.read(callStateProvider) != null) {
       ref.read(callNoticeProvider.notifier).show('Занято');
       return;
     }
+    final owner = ref.read(sessionProvider);
+    if (owner == null) throw GrchatException('NOT_AUTHENTICATED');
     final api = ref.read(groupCallApiProvider);
-    final creds = await api.livekitToken(dmId);
-    final room = newRoom();
+    final createRoom = ref.read(groupRoomFactoryProvider);
+    final openCamera = ref.read(ordinaryCameraFactoryProvider);
+    final revision = ++_revision;
+    _connecting = true;
+    bool current() => _current(revision, owner);
     try {
-      _attach(room);
+      final closing = _closing;
+      if (closing != null) await closing;
+      if (!current()) return;
+      final creds = await api.livekitToken(dmId);
+      if (!current()) return;
+      final room = createRoom();
+      _attach(room, owner, openCamera);
       await room.connect(creds.url, creds.token);
-      await room.localParticipant?.setMicrophoneEnabled(true);
-      if (video) {
-        try {
-          await room.localParticipant?.setCameraEnabled(true);
-        } catch (e) {
-          dlog('group camera failed: $e');
-        }
-      }
+      if (!current() || !_owns(room)) return;
+      await _startMedia(room, video);
+      if (!current() || !_owns(room)) return;
       state = GroupCall(
         dmId: dmId,
         title: title,
@@ -203,24 +226,48 @@ class GroupCallState extends Notifier<GroupCall?> {
         video: video,
         outgoing: true,
         phase: GroupPhase.active,
+        muted: _media!.muted,
+        cameraOff: _media!.cameraOff,
       );
       _startLevels();
       _syncPeers();
+      final ended = _endedDuringOffer = <String>{};
       try {
+        ensureListening();
         final callId = await api.offer(
           dmId: dmId,
           sdp: buildSfuMarker(creds.room, video),
         );
-        state = state?.copyWith(callId: callId);
-      } catch (e) {
-        // Invite failed (e.g. everyone offline): stay in the room so a
-        // late joiner still lands; the error is shown, not thrown.
-        dlog('group invite failed: $e');
-        ref.read(callNoticeProvider.notifier).show(friendlyGroupError(e));
+        if (!current()) {
+          // A local hangup can beat the offer's assigned signalling ID.
+          if (ref.mounted &&
+              identical(owner, ref.read(sessionProvider)) &&
+              state?.callId != callId) {
+            await api.hangup(callId);
+          }
+          return;
+        }
+        final active = state;
+        if (active == null) return;
+        if (ended.contains(callId)) {
+          await _serverEnded(active);
+          return;
+        }
+        state = active.copyWith(callId: callId);
+      } catch (error) {
+        if (!current()) return;
+        // A failed invite still allows a late participant to join this room.
+        dlog('group invite failed: ${error.runtimeType}');
+        ref.read(callNoticeProvider.notifier).show(friendlyGroupError(error));
+      } finally {
+        if (identical(_endedDuringOffer, ended)) _endedDuringOffer = null;
       }
-    } catch (e) {
+    } catch (_) {
+      if (!current()) return;
       await _leaveRoom();
       rethrow;
+    } finally {
+      if (current()) _connecting = false;
     }
   }
 
@@ -245,7 +292,7 @@ class GroupCallState extends Notifier<GroupCall?> {
       } catch (_) {}
       return;
     }
-    if (state != null) {
+    if (state != null || _connecting) {
       // Busy in another group call: decline quietly.
       try {
         ref
@@ -255,7 +302,7 @@ class GroupCallState extends Notifier<GroupCall?> {
       } catch (_) {}
       return;
     }
-    dlog('group incoming room=$room from=$fromNick');
+    dlog('group incoming');
     state = GroupCall(
       dmId: dmId,
       title: _dmTitle(dmId),
@@ -279,63 +326,75 @@ class GroupCallState extends Notifier<GroupCall?> {
 
   Future<void> acceptIncoming() async {
     final cur = state;
-    if (cur == null || cur.outgoing || cur.phase != GroupPhase.ringing) {
+    if (cur == null ||
+        cur.outgoing ||
+        cur.phase != GroupPhase.ringing ||
+        _connecting) {
       return;
     }
+    final owner = ref.read(sessionProvider);
+    if (owner == null) return;
     final api = ref.read(groupCallApiProvider);
-    final room = newRoom();
+    final createRoom = ref.read(groupRoomFactoryProvider);
+    final openCamera = ref.read(ordinaryCameraFactoryProvider);
+    final revision = ++_revision;
+    _connecting = true;
+    bool current() => _current(revision, owner);
     try {
-      _attach(room);
+      final closing = _closing;
+      if (closing != null) await closing;
+      if (!current()) return;
       final creds = await api.livekitToken(cur.dmId);
+      if (!current()) return;
+      final room = createRoom();
+      _attach(room, owner, openCamera);
       await room.connect(creds.url, creds.token);
-      await room.localParticipant?.setMicrophoneEnabled(true);
-      if (cur.video) {
-        try {
-          await room.localParticipant?.setCameraEnabled(true);
-        } catch (e) {
-          dlog('group camera failed: $e');
-        }
-      }
-      state = cur.copyWith(phase: GroupPhase.active);
+      if (!current() || !_owns(room)) return;
+      await _startMedia(room, cur.video);
+      if (!current() || !_owns(room)) return;
+      state = state?.copyWith(
+        phase: GroupPhase.active,
+        muted: _media!.muted,
+        cameraOff: _media!.cameraOff,
+      );
       _startLevels();
       _syncPeers();
-      // Acknowledge over signaling so the caller tracks + records.
-      // The marker sdp is convention only; media lives in the room.
       await api.answer(
         callId: cur.callId!,
         accept: true,
         sdp: buildSfuMarker(cur.room, cur.video),
       );
-    } catch (e) {
+    } catch (_) {
+      if (!current()) return;
       await decline();
       rethrow;
+    } finally {
+      if (current()) _connecting = false;
     }
   }
 
-  Future<void> decline() async {
-    final cur = state;
-    if (cur == null) return;
-    if (cur.callId != null) {
-      try {
-        await ref
-            .read(groupCallApiProvider)
-            .answer(callId: cur.callId!, accept: false);
-      } catch (_) {}
-    }
-    await _leaveRoom();
-    state = null;
-  }
+  Future<void> decline() => _end(decline: true);
+  Future<void> hangup() => _end(decline: false);
 
-  Future<void> hangup() async {
-    final cur = state;
-    if (cur == null) return;
-    if (cur.callId != null) {
+  Future<void> _end({required bool decline}) async {
+    final callId = state?.callId;
+    final owner = ref.read(sessionProvider);
+    final closing = _leaveRoom();
+    state = null;
+    // Local capture shutdown must not wait on a signalling round trip.
+    if (callId != null &&
+        ref.mounted &&
+        identical(owner, ref.read(sessionProvider))) {
       try {
-        await ref.read(groupCallApiProvider).hangup(cur.callId!);
+        final api = ref.read(groupCallApiProvider);
+        if (decline) {
+          await api.answer(callId: callId, accept: false);
+        } else {
+          await api.hangup(callId);
+        }
       } catch (_) {}
     }
-    await _leaveRoom();
-    state = null;
+    await closing;
   }
 
   /// User-facing end blip: a live room audibly ended. Read-only wrt state;
@@ -355,7 +414,11 @@ class GroupCallState extends Notifier<GroupCall?> {
   /// ([exceptPendingId]) is left alone. Idempotent (§38).
   Future<void> endAll({String? exceptPendingId}) async {
     final cur = state;
-    if (cur == null) return;
+    if (cur == null) {
+      if (_connecting) await _leaveRoom();
+      await _closing;
+      return;
+    }
     if (!cur.outgoing &&
         cur.phase == GroupPhase.ringing &&
         cur.callId == exceptPendingId) {
@@ -369,23 +432,26 @@ class GroupCallState extends Notifier<GroupCall?> {
   }
 
   Future<void> toggleMute() async {
-    final cur = state;
-    if (cur == null) return;
-    final muted = !cur.muted;
-    try {
-      await _room?.localParticipant?.setMicrophoneEnabled(!muted);
-    } catch (_) {}
-    _patchIfSame(cur, (live) => live.copyWith(muted: muted));
+    final live = state;
+    if (live == null) return;
+    if (live.phase == GroupPhase.ringing) {
+      // Pre-answer toggles express intent only. Never open a ringing device.
+      state = live.copyWith(muted: !live.muted);
+      if (!live.muted) await _media?.mute();
+      return;
+    }
+    await _media?.toggleMute();
   }
 
   Future<void> toggleCamera() async {
-    final cur = state;
-    if (cur == null || !cur.video) return;
-    final off = !cur.cameraOff;
-    try {
-      await _room?.localParticipant?.setCameraEnabled(!off);
-    } catch (_) {}
-    _patchIfSame(cur, (live) => live.copyWith(cameraOff: off));
+    final live = state;
+    if (live == null || !live.video) return;
+    if (live.phase == GroupPhase.ringing) {
+      state = live.copyWith(cameraOff: !live.cameraOff);
+      if (!live.cameraOff) await _media?.disableCamera();
+      return;
+    }
+    await _media?.toggleCamera();
   }
 
   void setMinimized(bool minimized) {
@@ -406,18 +472,48 @@ class GroupCallState extends Notifier<GroupCall?> {
     state = patch(live);
   }
 
-  void _attach(Room room) {
+  void _attach(Room room, Session owner, OpenRoomCamera openCamera) {
     _room = room;
-    _roomEvents?.dispose();
-    _roomEvents = room.createListener();
-    _roomEvents!
+    _owner = owner;
+    final events = _roomEvents = room.createListener();
+    _media = OrdinaryRoomMedia(
+      room,
+      events,
+      openCamera: openCamera,
+      current: () => _owns(room),
+      micLocked: () => false,
+      changed: () {
+        final media = _media;
+        final live = state;
+        if (live == null || media == null || live.phase != GroupPhase.active) {
+          return;
+        }
+        _patchIfSame(
+          live,
+          (cur) => cur.copyWith(muted: media.muted, cameraOff: media.cameraOff),
+        );
+      },
+      stopFailed: () async {
+        if (!_owns(room)) return;
+        ref
+            .read(callNoticeProvider.notifier)
+            .show('Не удалось остановить устройство. Звонок завершён.');
+        await hangup();
+      },
+      cameraUnavailable: () => ref
+          .read(callNoticeProvider.notifier)
+          .show('Не удалось включить камеру. Проверьте выбранное устройство.'),
+    );
+    events
       ..on<ParticipantConnectedEvent>((_) => _syncPeers())
       ..on<ParticipantDisconnectedEvent>((_) => _syncPeers())
       ..on<TrackSubscribedEvent>((_) => _syncPeers())
       ..on<TrackUnsubscribedEvent>((_) => _syncPeers())
       ..on<TrackMutedEvent>((_) => _syncPeers())
       ..on<TrackUnmutedEvent>((_) => _syncPeers())
-      ..on<RoomDisconnectedEvent>((_) => _onRoomLost());
+      ..on<RoomDisconnectedEvent>((_) {
+        if (_owns(room)) _onRoomLost();
+      });
   }
 
   void _syncPeers() {
@@ -518,38 +614,61 @@ class GroupCallState extends Notifier<GroupCall?> {
     state = null;
   }
 
-  Future<void> _leaveRoom() async {
+  Future<void> _leaveRoom() {
+    _endedDuringOffer = null;
+    _revision++;
+    _connecting = false;
+    if (_closing case final pending?) return pending;
+    final leaving = _releaseRoom();
+    return _closing = leaving.whenComplete(() => _closing = null);
+  }
+
+  Future<void> _releaseRoom() async {
+    final room = _room;
+    final events = _roomEvents;
+    final media = _media;
+    _room = null;
+    _owner = null;
+    _roomEvents = null;
+    _media = null;
     _levelTimer?.cancel();
     _levelTimer = null;
     _speakerFocus.reset();
     try {
-      _roomEvents?.dispose();
-    } catch (_) {}
-    _roomEvents = null;
-    try {
-      await _room?.disconnect();
+      await media?.close();
     } catch (_) {}
     try {
-      await _room?.dispose();
+      await events?.dispose();
     } catch (_) {}
-    _room = null;
+    try {
+      await room?.disconnect();
+    } catch (_) {}
+    try {
+      await room?.dispose();
+    } catch (_) {}
+  }
+
+  Future<void> _serverEnded(GroupCall call) {
+    dlog('group ended by signaling');
+    final closing = _leaveRoom();
+    state = null;
+    // A torn-down live room is audible. A dismissed bare ring is silent.
+    if (call.phase == GroupPhase.active) {
+      ref.read(callTonesProvider).endBlip();
+    }
+    return closing;
   }
 
   void _onPush(Map<String, dynamic> ev) {
-    switch (ev['type']?.toString()) {
-      case 'call_ended':
-        final cur = state;
-        if (cur == null || cur.callId == null || ev['call_id'] != cur.callId) {
-          return;
-        }
-        dlog('group ended by signaling');
-        // A torn-down live room is audible; a dismissed bare ring is not.
-        if (cur.phase == GroupPhase.active) {
-          ref.read(callTonesProvider).endBlip();
-        }
-        _leaveRoom();
-        state = null;
+    if (ev['type'] != 'call_ended') return;
+    final cur = state;
+    final id = ev['call_id'];
+    if (cur == null || id is! String || id.isEmpty) return;
+    if (cur.callId == null) {
+      if (cur.outgoing) _endedDuringOffer?.add(id);
+      return;
     }
+    if (cur.callId == id) unawaited(_serverEnded(cur));
   }
 }
 
@@ -565,6 +684,7 @@ String friendlyGroupError(Object e) {
       'NOT_FOUND' => 'Чат не найден',
       'BAD_NICK' => 'Проверьте ник',
       'ALREADY_IN_CALL' => 'Вы уже сейчас в звонке',
+      'MIC_UNAVAILABLE' => 'Не удалось включить микрофон',
       _ => 'Не вышло позвонить',
     };
   }

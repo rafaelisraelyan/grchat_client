@@ -1,0 +1,44 @@
+{
+  "schema_version": "0.2",
+  "status": "proposed",
+  "id": "grchat.r324-media-strip",
+  "revision": 1,
+  "project": "grchat",
+  "component": "grchat.messages",
+  "scenario": "workspace",
+  "requirements": [
+    {
+      "id": "r324-media-strip-0",
+      "target": "chat.canvas",
+      "severity": "mandatory",
+      "statement": "Сохранена ширина переписки",
+      "check": {
+        "type": "width_fraction",
+        "min": 0.55,
+        "max": 0.76
+      }
+    },
+    {
+      "id": "r324-media-strip-1",
+      "target": "shell.media.play",
+      "severity": "mandatory",
+      "statement": "Доступна пауза или продолжение",
+      "check": {
+        "type": "min_hit_target",
+        "min_width": 32,
+        "min_height": 32
+      }
+    },
+    {
+      "id": "r324-media-strip-2",
+      "target": "shell.media.queue",
+      "severity": "mandatory",
+      "statement": "Доступ к очереди",
+      "check": {
+        "type": "min_hit_target",
+        "min_width": 34,
+        "min_height": 32
+      }
+    }
+  ]
+}

@@ -1,0 +1,44 @@
+{
+  "schema_version": "0.2",
+  "status": "proposed",
+  "id": "grchat.r324-preferences",
+  "revision": 1,
+  "project": "grchat",
+  "component": "grchat.navigation",
+  "scenario": "workspace",
+  "requirements": [
+    {
+      "id": "r324-preferences-0",
+      "target": "social.preferences.panel",
+      "severity": "mandatory",
+      "statement": "Настройки видны в отдельной панели",
+      "check": {
+        "type": "width_fraction",
+        "min": 0.27,
+        "max": 0.85
+      }
+    },
+    {
+      "id": "r324-preferences-1",
+      "target": "social.preferences.close",
+      "severity": "mandatory",
+      "statement": "Пользователь может вернуться к публикациям",
+      "check": {
+        "type": "min_hit_target",
+        "min_width": 44,
+        "min_height": 44
+      }
+    },
+    {
+      "id": "r324-preferences-2",
+      "target": "social.preferences.reset",
+      "severity": "mandatory",
+      "statement": "У настроек есть действие сброса",
+      "check": {
+        "type": "min_hit_target",
+        "min_width": 44,
+        "min_height": 44
+      }
+    }
+  ]
+}
